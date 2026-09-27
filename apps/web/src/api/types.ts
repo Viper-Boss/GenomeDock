@@ -157,6 +157,9 @@ export interface UsageStatus {
   counts: UsageCounts | null; counts_updated_at: string | null; counts_error: string | null
   topics: { key: string; topic: string; expiry_days: number; duration_blocks: number }[]
   interval_hours: number
+  pending_since: string | null; chain_height: number | null; own_expires_at: number | null
+  rpc_node: string | null; custom_nodes: string[]; discovered_nodes: number
+  nodes_updated_at: string | null; nodes_from_env: boolean
 }
 
 export interface Dashboard {

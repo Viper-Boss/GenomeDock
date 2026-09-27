@@ -67,6 +67,11 @@ impl AppConfig {
         self.data_dir.join("nkn_identity.json")
     }
 
+    /// Reachable NKN nodes found on the network (cache).
+    pub fn nkn_nodes_path(&self) -> PathBuf {
+        self.data_dir.join("nkn_nodes.json")
+    }
+
     /// All installer opt-out marker files to check at start-up.
     pub fn usage_optout_files(&self) -> Vec<PathBuf> {
         let mut v = self.usage_optout_markers.clone();

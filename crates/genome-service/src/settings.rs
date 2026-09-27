@@ -133,6 +133,8 @@ pub struct UsageStatsSettings {
     /// last applied, so a later "turn on" in the app is not overridden again
     /// on the next start, while a new "no" in a later installer is honoured.
     pub installer_optout_seen: Option<String>,
+    /// NKN nodes added by the user (tried first).
+    pub rpc_nodes: Vec<String>,
 }
 
 impl UsageStatsSettings {
