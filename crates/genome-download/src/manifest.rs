@@ -104,7 +104,7 @@ pub fn candidates<'a>(m: &'a Manifest, g: &BuildGuess) -> Vec<&'a Resource> {
             (r, score)
         })
         .collect();
-    v.sort_by(|a, b| b.1.cmp(&a.1));
+    v.sort_by_key(|a| std::cmp::Reverse(a.1));
     v.into_iter().map(|(r, _)| r).collect()
 }
 

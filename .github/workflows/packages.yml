@@ -31,7 +31,7 @@ jobs:
         run: echo "version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
       - uses: pnpm/action-setup@v4
         with:
-          version: 10
+          package_json_file: apps/web/package.json
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -58,7 +58,7 @@ jobs:
           install: >-
             base-devel make perl curl unzip
             mingw-w64-x86_64-gcc mingw-w64-x86_64-zlib mingw-w64-x86_64-bzip2
-            mingw-w64-x86_64-xz mingw-w64-x86_64-libdeflate
+            mingw-w64-x86_64-xz mingw-w64-x86_64-libdeflate mingw-w64-x86_64-libgnurx
       - name: Build samtools/bgzip/tabix (static, pinned + verified)
         shell: msys2 {0}
         env:
@@ -82,7 +82,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: pnpm/action-setup@v4
         with:
-          version: 10
+          package_json_file: apps/web/package.json
       - uses: actions/setup-node@v4
         with:
           node-version: 22
