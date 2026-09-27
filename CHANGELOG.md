@@ -1,0 +1,15 @@
+# Changelog
+
+## 0.1.0 — 2026-09-27
+
+First public preview.
+
+- File registry (zero copy) with format detection and SAM header parsing.
+- Reference genomes: import, faidx, per-sequence MD5, fail-closed matching, official catalogue.
+- Jobs: CRAM↔BAM, FASTQ extraction, BAM↔SAM, VCF→BGZF, indexes, quickcheck, flagstat, stats,
+  coverage, SHA-256; atomic outputs, cancel/retry, restart recovery.
+- Downloads via aria2: HTTPS/FTP/magnet/torrent, BT with official web seeds, daily upload quota.
+- Task-manager style resource monitor shown only while jobs run.
+- Anonymous usage counts (24 h / 30 d / 90 d) via NKN, opt-in.
+- Light/dark themes, Chinese/English UI.
+- Packages: Windows NSIS/MSI, fnOS x86/ARM64 fpk, Docker.
