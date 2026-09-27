@@ -1,0 +1,83 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<script setup lang="ts">
+import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { ArrowLeftRight, BarChart3, Box, Database, Download, Folder, Home, ListChecks, Settings, ShieldCheck } from 'lucide-vue-next'
+import Logo from './Logo.vue'
+import { useApp } from '../stores/app'
+import { useLive } from '../stores/live'
+import { bytes } from '../utils/format'
+
+const props = defineProps<{ volumeTotal?: number | null; volumeAvailable?: number | null; open?: boolean }>()
+defineEmits<{ navigate: [] }>()
+const { t } = useI18n()
+const app = useApp()
+const live = useLive()
+
+const activeJobs = computed(
+  () => Object.values(live.jobs).filter((j) => ['queued', 'running', 'verifying', 'cancel_requested', 'cancelling'].includes(j.state)).length,
+)
+const items = computed(() => [
+  { to: '/', icon: Home, label: t('nav.dashboard') },
+  { to: '/files', icon: Folder, label: t('nav.files') },
+  { to: '/convert', icon: ArrowLeftRight, label: t('nav.convert') },
+  { to: '/references', icon: Database, label: t('nav.references') },
+  { to: '/downloads', icon: Download, label: t('nav.downloads'), badge: live.downloads?.active || 0, soft: true },
+  { to: '/jobs', icon: ListChecks, label: t('nav.jobs'), badge: activeJobs.value },
+  { to: '/explorer', icon: BarChart3, label: t('nav.explorer'), soon: true },
+  { to: '/tools', icon: Box, label: t('nav.tools') },
+  { to: '/settings', icon: Settings, label: t('nav.settings') },
+])
+const used = computed(() => (props.volumeTotal && props.volumeAvailable !== null && props.volumeAvailable !== undefined ? props.volumeTotal - props.volumeAvailable : null))
+const pct = computed(() => (used.value !== null && props.volumeTotal ? used.value / props.volumeTotal : 0))
+</script>
+
+<template>
+  <nav class="sidebar" :class="{ open }">
+    <div class="brand">
+      <Logo :size="40" />
+      <div>
+        <div class="bn">GenomeDock</div>
+        <div class="bt">{{ t('app.tagline') }}</div>
+        <div class="bv">v{{ app.about?.version ?? '' }}</div>
+      </div>
+    </div>
+    <router-link v-for="i in items" :key="i.to" :to="i.to" class="nav" :class="{ soon: i.soon }" @click="$emit('navigate')">
+      <component :is="i.icon" :size="19" />
+      <span class="ellipsis">{{ i.label }}</span>
+      <span v-if="i.soon" class="tag gray">{{ t('nav.soon') }}</span>
+      <span v-else-if="i.badge" class="badge" :class="{ soft: i.soft }">{{ i.badge }}</span>
+    </router-link>
+    <div class="spacer" />
+    <div class="storage">
+      <div class="small muted">{{ t('dash.volume') }}</div>
+      <div class="progress" :title="t('dash.volume')"><div :style="{ width: (pct * 100).toFixed(1) + '%' }" /></div>
+      <div class="row small num">
+        <span>{{ bytes(used) }} / {{ bytes(volumeTotal) }}</span><span class="spacer" /><span>{{ (pct * 100).toFixed(0) }}%</span>
+      </div>
+      <div class="local small"><ShieldCheck :size="14" /> {{ t('app.localOnly') }}</div>
+    </div>
+  </nav>
+</template>
+
+<style scoped>
+.sidebar { width: 240px; flex: none; background: var(--card); border-right: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; padding: 18px 14px; height: 100vh; position: sticky; top: 0; overflow-y: auto; }
+.brand { display: flex; gap: 10px; align-items: center; padding: 0 6px 16px; }
+.bn { font-size: 20px; font-weight: 750; color: var(--deep); line-height: 1.1; }
+.bt { font-size: 12.5px; color: var(--text); }
+.bv { font-size: 11px; color: var(--text-3); }
+.nav { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; color: var(--text); font-weight: 550; font-size: 15px; }
+.nav:hover { background: var(--primary-soft); text-decoration: none; }
+.nav.router-link-exact-active, .nav.router-link-active:not([href="/"]) { background: var(--primary-soft); color: var(--primary); }
+.nav.soon { color: var(--text-2); }
+.nav .tag { margin-left: auto; height: 18px; font-size: 10.5px; padding: 0 5px; }
+.badge { margin-left: auto; min-width: 20px; height: 20px; border-radius: 99px; background: var(--primary); color: var(--primary-ink); font-size: 12px; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; font-weight: 650; }
+.badge.soft { background: var(--success-soft); color: var(--success); }
+.spacer { flex: 1; min-height: 12px; }
+.storage { display: flex; flex-direction: column; gap: 6px; padding: 10px 8px 0; }
+.local { display: flex; align-items: center; gap: 6px; color: var(--success); margin-top: 6px; }
+@media (max-width: 1023px) {
+  .sidebar { position: fixed; left: 0; top: 0; z-index: 60; transform: translateX(-100%); transition: transform .2s; box-shadow: var(--shadow-lg); }
+  .sidebar.open { transform: none; }
+}
+</style>

@@ -1,0 +1,11 @@
+/target/
+node_modules/
+apps/web/dist/
+apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/resources/engines/
+packaging/**/build/
+dist-packages/
+*.fpk
+*.log
+.DS_Store
+genomedock-data/

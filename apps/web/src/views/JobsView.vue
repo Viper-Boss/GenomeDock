@@ -1,0 +1,172 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { useRoute, useRouter } from 'vue-router'
+import { ListChecks, RotateCcw, Square } from 'lucide-vue-next'
+import JobStateTag from '../components/JobState.vue'
+import JobProgress from '../components/JobProgress.vue'
+import CopyText from '../components/CopyText.vue'
+import { api } from '../api/client'
+import type { Job, JobEvent } from '../api/types'
+import { useApp } from '../stores/app'
+import { useLive } from '../stores/live'
+import { bytes, dateTime, elapsed } from '../utils/format'
+
+const { t, locale } = useI18n()
+const route = useRoute()
+const router = useRouter()
+const app = useApp()
+const live = useLive()
+const group = ref('all')
+const list = ref<Job[]>([])
+const selectedId = ref<string | null>((route.query.id as string) || null)
+const events = ref<JobEvent[]>([])
+const loading = ref(true)
+
+async function load() {
+  try {
+    const r = await api.get<{ items: Job[] }>(`/api/v1/jobs?group=${group.value}&page_size=100`)
+    list.value = r.items
+    if (!selectedId.value && r.items.length) selectedId.value = r.items[0].id
+  } catch (e) {
+    app.fail(e)
+  } finally {
+    loading.value = false
+  }
+}
+async function loadEvents() {
+  if (!selectedId.value) return
+  try {
+    events.value = await api.get<JobEvent[]>(`/api/v1/jobs/${selectedId.value}/events`)
+  } catch {
+    events.value = []
+  }
+}
+onMounted(load)
+watch(group, load)
+watch(selectedId, (id) => {
+  loadEvents()
+  if (id) router.replace({ query: { id } })
+}, { immediate: true })
+let pending = false
+watch(() => live.jobTick, () => {
+  // merge live updates; refresh the list when a new job appears
+  if (Object.keys(live.jobs).some((id) => !list.value.find((j) => j.id === id)) && !pending) {
+    pending = true
+    setTimeout(() => {
+      pending = false
+      load()
+    }, 400)
+  }
+  const s = selectedId.value && live.jobs[selectedId.value]
+  if (s && ['completed', 'failed', 'cancelled', 'interrupted'].includes(s.state)) loadEvents()
+})
+
+const rows = computed(() => list.value.map((j) => live.jobs[j.id] ?? j))
+const job = computed(() => rows.value.find((j) => j.id === selectedId.value) ?? null)
+const active = computed(() => job.value && !['completed', 'failed', 'cancelled', 'interrupted'].includes(job.value.state))
+const stderr = computed(() => events.value.filter((e) => e.message_code === 'tool_stderr').flatMap((e) => e.detail as string[]))
+const timeline = computed(() => events.value.filter((e) => e.message_code !== 'tool_stderr'))
+const diag = computed(() =>
+  job.value
+    ? JSON.stringify({ id: job.value.id, kind: job.value.kind, state: job.value.state, stage: job.value.stage, error: job.value.error_code, message: job.value.error_message, command: job.value.command_summary, tools: job.value.tool_versions?.samtools?.version, version: app.about?.version }, null, 1)
+    : '',
+)
+
+async function cancel() {
+  if (!job.value || !confirm(t('jobs.cancelConfirm'))) return
+  try {
+    await api.post(`/api/v1/jobs/${job.value.id}/cancel`)
+  } catch (e) {
+    app.fail(e)
+  }
+}
+async function retry() {
+  if (!job.value) return
+  try {
+    const j = await api.post<Job>(`/api/v1/jobs/${job.value.id}/retry`)
+    selectedId.value = j.id
+    load()
+  } catch (e) {
+    app.fail(e)
+  }
+}
+</script>
+
+<template>
+  <div class="page">
+    <div class="page-head"><div><h1>{{ t('jobs.title') }}</h1><p>{{ t('jobs.subtitle') }}</p></div></div>
+    <div class="tabs">
+      <button v-for="g in ['all', 'running', 'waiting', 'completed', 'failed']" :key="g" :class="{ active: group === g }" @click="group = g">{{ t('jobs.' + g) }}</button>
+    </div>
+    <div class="split">
+      <section class="card" style="padding: 0">
+        <div v-if="loading" class="skeleton" style="height: 200px; margin: 16px" />
+        <div v-else-if="!rows.length" class="empty"><ListChecks :size="40" class="icon" />{{ t('jobs.empty') }}</div>
+        <div v-else class="table-wrap">
+          <table class="table">
+            <thead><tr><th>{{ t('common.name') }}</th><th>{{ t('jobs.progress') }}</th><th>{{ t('common.status') }}</th><th>{{ t('jobs.elapsed') }}</th></tr></thead>
+            <tbody>
+              <tr v-for="j in rows" :key="j.id" class="clickable" :class="{ selected: j.id === selectedId }" @click="selectedId = j.id">
+                <td><div class="ellipsis" style="max-width: 300px">{{ j.title }}</div><div class="small faint">{{ dateTime(j.created_at, locale) }} · {{ j.stage ?? '' }}</div></td>
+                <td><JobProgress :job="j" /></td>
+                <td><JobStateTag :state="j.state" /></td>
+                <td class="num small">{{ elapsed(j.started_at, j.finished_at) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card detail">
+        <div v-if="!job" class="empty small">{{ t('jobs.select') }}</div>
+        <div v-else class="stack">
+          <div class="row wrap"><b style="font-size: 16px">{{ job.title }}</b><span class="spacer" /><JobStateTag :state="job.state" /></div>
+          <JobProgress :job="job" />
+          <div class="row">
+            <button v-if="active" class="btn sm danger" @click="cancel"><Square :size="14" />{{ t('common.cancel') }}</button>
+            <button v-if="['failed', 'cancelled', 'interrupted'].includes(job.state)" class="btn sm" @click="retry"><RotateCcw :size="14" />{{ t('common.retry') }}</button>
+          </div>
+          <dl class="kv">
+            <dt>ID</dt><dd class="mono small">{{ job.id }}</dd>
+            <dt>{{ t('jobs.stage') }}</dt><dd>{{ job.stage ?? '—' }}</dd>
+            <dt>{{ t('jobs.input') }}</dt><dd>{{ job.input_redacted ?? '—' }}</dd>
+            <dt>{{ t('jobs.output') }}</dt><dd>{{ job.output_redacted ?? '—' }}</dd>
+            <dt>{{ t('jobs.written') }}</dt><dd class="num">{{ bytes(job.bytes_written) }}</dd>
+            <dt>{{ t('jobs.created') }}</dt><dd>{{ dateTime(job.created_at, locale) }}</dd>
+            <dt>{{ t('jobs.elapsed') }}</dt><dd class="num">{{ elapsed(job.started_at, job.finished_at) }}</dd>
+            <dt>{{ t('jobs.tools') }}</dt><dd class="small">samtools {{ job.tool_versions?.samtools?.version ?? '—' }} <span class="faint">{{ job.tool_versions?.samtools?.detail ?? '' }}</span></dd>
+          </dl>
+          <div v-if="job.error_message" class="notice err small"><b>{{ job.error_code }}</b>&nbsp;{{ job.error_message }}</div>
+          <template v-if="job.command_summary">
+            <b>{{ t('jobs.command') }}</b>
+            <pre class="code">{{ job.command_summary }}</pre>
+          </template>
+          <template v-if="job.result">
+            <b>{{ t('jobs.result') }}</b>
+            <pre class="code">{{ JSON.stringify(job.result, null, 2) }}</pre>
+          </template>
+          <b>{{ t('jobs.timeline') }}</b>
+          <ol class="tl">
+            <li v-for="e in timeline" :key="e.id"><span class="faint small num">{{ dateTime(e.time, locale) }}</span> <span>{{ e.new_state ? t('jobs.state.' + e.new_state) : e.message_code.replace('stage:', '▸ ') }}</span></li>
+          </ol>
+          <template v-if="stderr.length">
+            <b>{{ t('jobs.log') }}</b>
+            <pre class="code log">{{ stderr.join('\n') }}</pre>
+          </template>
+          <div class="field"><label>{{ t('jobs.copyDiag') }}</label><CopyText :text="diag" mono /></div>
+        </div>
+      </section>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.split { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.detail { position: sticky; top: 76px; max-height: calc(100vh - 100px); overflow: auto; }
+.code { background: var(--card-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; max-height: 260px; overflow: auto; }
+.log { max-height: 200px; }
+.tl { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+@media (max-width: 1100px) { .split { grid-template-columns: minmax(0, 1fr); } .detail { position: static; max-height: none; } }
+</style>

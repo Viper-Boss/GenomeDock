@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Viper-Boss and GenomeDock contributors
+
+//! HTTP API (`/api/v1`), server-sent events and the embedded web UI.
+//! The same router serves the desktop app (loopback + token) and the NAS
+//! build (LAN + admin session).
+
+pub mod auth;
+mod handlers;
+
+use crate::auth::{AuthMode, LoginLimiter, CSRF_HEADER, SESSION_COOKIE};
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::{header, HeaderValue, Method, StatusCode, Uri};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use genome_core::{AppError, ErrorCode};
+use genome_service::App;
+use rust_embed::RustEmbed;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use tower_http::cors::{AllowOrigin, CorsLayer};
+
+#[derive(Clone)]
+pub struct ApiState {
+    pub app: Arc<App>,
+    pub auth: AuthMode,
+    pub limiter: Arc<LoginLimiter>,
+}
+
+pub struct ApiError(pub AppError);
+
+impl From<AppError> for ApiError {
+    fn from(e: AppError) -> Self {
+        ApiError(e)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let status = StatusCode::from_u16(self.0.code.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        if status.is_server_error() {
+            tracing::warn!(code = %self.0.code, detail = ?self.0.detail, "request failed");
+        }
+        (status, Json(self.0)).into_response()
+    }
+}
+
+pub type ApiResult<T> = Result<Json<T>, ApiError>;
+
+#[derive(RustEmbed)]
+#[folder = "../../apps/web/dist/"]
+#[allow_missing = true]
+#[exclude = ".gitkeep"]
+struct WebAssets;
+
+async fn static_files(uri: Uri) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    let path = if path.is_empty() { "index.html" } else { path };
+    if let Some(f) = WebAssets::get(path) {
+        let mime = mime_guess::from_path(path).first_or_octet_stream();
+        let cache = if path.starts_with("assets/") {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        };
+        return (
+            [
+                (header::CONTENT_TYPE, mime.as_ref().to_string()),
+                (header::CACHE_CONTROL, cache.to_string()),
+            ],
+            f.data.into_owned(),
+        )
+            .into_response();
+    }
+    if path.starts_with("api/") {
+        return ApiError(AppError::not_found()).into_response();
+    }
+    // SPA fallback
+    match WebAssets::get("index.html") {
+        Some(f) => (
+            [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()),
+                (header::CACHE_CONTROL, "no-cache".to_string()),
+            ],
+            f.data.into_owned(),
+        )
+            .into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            "GenomeDock web UI is not built. Run `pnpm -C apps/web build`.",
+        )
+            .into_response(),
+    }
+}
+
+fn is_public(path: &str) -> bool {
+    path == "/health" || path.starts_with("/api/v1/auth/") || !path.starts_with("/api/")
+}
+
+async fn guard(State(s): State<ApiState>, req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    let method = req.method().clone();
+    // CSRF: every state-changing API call must carry the custom header and,
+    // if the browser sends Origin, it must match the Host.
+    if path.starts_with("/api/") && !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        if req.headers().get(CSRF_HEADER).is_none() {
+            return ApiError(AppError::new(ErrorCode::Forbidden).with_detail("missing X-GenomeDock header"))
+                .into_response();
+        }
+        if matches!(s.auth, AuthMode::Session) {
+            if let (Some(origin), Some(host)) = (req.headers().get(header::ORIGIN), req.headers().get(header::HOST)) {
+                let o = origin.to_str().unwrap_or("");
+                let h = host.to_str().unwrap_or("-");
+                let same = o
+                    .strip_prefix("http://")
+                    .or_else(|| o.strip_prefix("https://"))
+                    .is_some_and(|rest| rest == h);
+                if !same {
+                    return ApiError(AppError::new(ErrorCode::Forbidden).with_detail("cross-origin request"))
+                        .into_response();
+                }
+            }
+        }
+    }
+    if is_public(&path) {
+        return next.run(req).await;
+    }
+    let ok = match &s.auth {
+        AuthMode::Token(t) => req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .is_some_and(|v| auth::ct_eq(v, t)),
+        AuthMode::Session => match session_token(&req) {
+            Some(tok) => {
+                let h = auth::token_hash(&tok);
+                s.app
+                    .db
+                    .call(move |c| genome_storage::auth::touch_session(c, &h))
+                    .await
+                    .unwrap_or(false)
+            }
+            None => false,
+        },
+    };
+    if !ok {
+        return ApiError(AppError::new(ErrorCode::Unauthorized)).into_response();
+    }
+    next.run(req).await
+}
+
+pub(crate) fn session_token(req: &Request) -> Option<String> {
+    req.headers()
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find_map(|v| auth::cookie_value(v, SESSION_COOKIE).map(String::from))
+}
+
+async fn security_headers(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    h.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    res
+}
+
+pub fn router(state: ApiState) -> Router {
+    use handlers as h;
+    let api = Router::new()
+        .route("/about", get(h::about))
+        .route("/auth/status", get(h::auth_status))
+        .route("/auth/setup", post(h::auth_setup))
+        .route("/auth/login", post(h::auth_login))
+        .route("/auth/logout", post(h::auth_logout))
+        .route("/account/password", post(h::change_password))
+        .route("/account/sessions", get(h::list_sessions))
+        .route("/account/sessions/{prefix}", delete(h::revoke_session))
+        .route("/dashboard", get(h::dashboard))
+        .route("/files", get(h::list_files))
+        .route("/files/register", post(h::register_files))
+        .route("/files/{id}", get(h::file_detail))
+        .route("/files/{id}/check", post(h::check_file))
+        .route("/files/{id}/registration", delete(h::remove_file))
+        .route("/files/{id}/match", post(h::match_file))
+        .route("/files/{id}/reference", put(h::bind_reference))
+        .route("/fs/browse", get(h::browse))
+        .route("/fs/discover", post(h::discover))
+        .route("/references", get(h::list_references))
+        .route("/references/catalog", get(h::catalog))
+        .route("/references/import", post(h::import_reference))
+        .route("/references/download", post(h::download_reference))
+        .route("/references/match", post(h::match_reference))
+        .route("/references/{id}", delete(h::delete_reference))
+        .route("/references/{id}/contigs", get(h::reference_contigs))
+        .route("/jobs", get(h::list_jobs).post(h::create_job))
+        .route("/jobs/{id}", get(h::get_job))
+        .route("/jobs/{id}/events", get(h::job_events))
+        .route("/jobs/{id}/cancel", post(h::cancel_job))
+        .route("/jobs/{id}/retry", post(h::retry_job))
+        .route("/downloads", get(h::list_downloads).post(h::add_download))
+        .route("/downloads/upload-quota/today", get(h::quota_today))
+        .route("/downloads/{id}", delete(h::remove_download))
+        .route("/downloads/{id}/pause", post(h::pause_download))
+        .route("/downloads/{id}/resume", post(h::resume_download))
+        .route("/downloads/thunder-link", post(h::thunder_link))
+        .route("/settings/{key}", get(h::get_settings).put(h::put_settings))
+        .route("/engines", get(h::engines))
+        .route("/engines/reprobe", post(h::reprobe))
+        .route("/monitor", get(h::monitor))
+        .route("/usage-stats", get(h::usage_status).put(h::usage_set))
+        .route("/usage-stats/refresh", post(h::usage_refresh))
+        .route("/onboarding", get(h::onboarding).post(h::onboarding_complete))
+        .route("/events", get(h::events));
+
+    let mut r = Router::new()
+        .route("/health", get(h::health))
+        .nest("/api/v1", api)
+        .fallback(static_files)
+        .layer(middleware::from_fn_with_state(state.clone(), guard))
+        .layer(middleware::from_fn(security_headers))
+        .with_state(state.clone());
+    if matches!(state.auth, AuthMode::Token(_)) {
+        // Desktop: the Tauri webview origin talks to the loopback API.
+        let allowed = [
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+        ];
+        r = r.layer(
+            CorsLayer::new()
+                .allow_origin(AllowOrigin::list(allowed.iter().map(|o| HeaderValue::from_static(o))))
+                .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
+                .allow_headers([
+                    header::AUTHORIZATION,
+                    header::CONTENT_TYPE,
+                    header::HeaderName::from_static(CSRF_HEADER),
+                ]),
+        );
+    }
+    r
+}
+
+/// Serve until `shutdown` resolves.
+pub async fn serve(
+    listener: tokio::net::TcpListener,
+    state: ApiState,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
+    axum::serve(listener, app).with_graceful_shutdown(shutdown).await
+}
+
+pub(crate) fn client_ip(ci: &ConnectInfo<SocketAddr>) -> std::net::IpAddr {
+    ci.0.ip()
+}

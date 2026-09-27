@@ -1,0 +1,192 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { useRoute, useRouter } from 'vue-router'
+import { FolderOpen, RefreshCw } from 'lucide-vue-next'
+import PathPicker from '../components/PathPicker.vue'
+import UsagePanel from '../components/UsagePanel.vue'
+import { api, errorText } from '../api/client'
+import type { EngineSet, PerformanceSettings, StorageSettings } from '../api/types'
+import { useApp, type Theme } from '../stores/app'
+import { setLocale } from '../i18n'
+import { dateTime } from '../utils/format'
+import { openExternal } from '../utils/desktop'
+
+const { t, locale } = useI18n()
+const route = useRoute()
+const router = useRouter()
+const app = useApp()
+const tabs = computed(() => ['general', 'storage', 'performance', 'engines', 'privacy', ...(app.auth?.mode === 'server' ? ['account'] : []), 'about'])
+const tab = ref((route.query.tab as string) || 'general')
+watch(tab, (v) => router.replace({ query: { tab: v } }))
+watch(() => route.query.tab, (v) => v && (tab.value = v as string))
+
+const storage = ref<StorageSettings | null>(null)
+const perf = ref<PerformanceSettings | null>(null)
+const engines = ref<EngineSet | null>(null)
+const onboarding = ref<any>(null)
+const sessions = ref<any[]>([])
+const pw = ref({ old: '', new1: '', new2: '' })
+const pwError = ref('')
+const picking = ref(false)
+
+onMounted(async () => {
+  try {
+    ;[storage.value, perf.value, engines.value, onboarding.value] = await Promise.all([
+      api.get<StorageSettings>('/api/v1/settings/storage'),
+      api.get<PerformanceSettings>('/api/v1/settings/performance'),
+      api.get<EngineSet>('/api/v1/engines'),
+      api.get('/api/v1/onboarding'),
+    ])
+    if (app.auth?.mode === 'server') sessions.value = await api.get('/api/v1/account/sessions')
+  } catch (e) {
+    app.fail(e)
+  }
+})
+
+async function save(key: string, value: unknown) {
+  try {
+    await api.put(`/api/v1/settings/${key}`, value)
+    app.toast(t('common.saved'), 'ok')
+  } catch (e) {
+    app.fail(e)
+  }
+}
+async function reprobe() {
+  try {
+    engines.value = await api.post<EngineSet>('/api/v1/engines/reprobe')
+  } catch (e) {
+    app.fail(e)
+  }
+}
+async function changePw() {
+  pwError.value = ''
+  if (pw.value.new1 !== pw.value.new2) {
+    pwError.value = t('auth.mismatch')
+    return
+  }
+  try {
+    await api.post('/api/v1/account/password', { old_password: pw.value.old, new_password: pw.value.new1 })
+    pw.value = { old: '', new1: '', new2: '' }
+    app.toast(t('common.saved'), 'ok')
+    sessions.value = await api.get('/api/v1/account/sessions')
+  } catch (e) {
+    pwError.value = errorText(e, locale.value)
+  }
+}
+async function revoke(prefix: string) {
+  await api.del(`/api/v1/account/sessions/${prefix}`).catch(app.fail)
+  sessions.value = await api.get('/api/v1/account/sessions')
+}
+const lowWaterGb = computed({
+  get: () => (storage.value ? +(storage.value.low_water_bytes / 1024 ** 3).toFixed(1) : 0),
+  set: (v: number) => storage.value && (storage.value.low_water_bytes = Math.round(v * 1024 ** 3)),
+})
+const engineList = computed(() => (engines.value ? [engines.value.samtools, engines.value.bgzip, engines.value.tabix, engines.value.aria2c] : []))
+async function setLang(l: 'zh-CN' | 'en') {
+  setLocale(l)
+  await api.put('/api/v1/settings/general', { language: l, theme: app.theme }).catch(() => {})
+}
+</script>
+
+<template>
+  <div class="page">
+    <div class="page-head"><div><h1>{{ t('settings.title') }}</h1></div></div>
+    <div class="tabs">
+      <button v-for="k in tabs" :key="k" :class="{ active: tab === k }" @click="tab = k">{{ t('settings.' + k) }}</button>
+    </div>
+
+    <section v-if="tab === 'general'" class="card stack narrow">
+      <div class="field">
+        <label>{{ t('settings.language') }}</label>
+        <select class="select" :value="locale" @change="setLang(($event.target as HTMLSelectElement).value as any)">
+          <option value="zh-CN">简体中文</option><option value="en">English</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>{{ t('settings.theme') }}</label>
+        <select class="select" :value="app.theme" @change="app.setTheme(($event.target as HTMLSelectElement).value as Theme)">
+          <option value="system">{{ t('settings.system') }}</option><option value="light">{{ t('settings.light') }}</option><option value="dark">{{ t('settings.dark') }}</option>
+        </select>
+      </div>
+    </section>
+
+    <section v-else-if="tab === 'storage' && storage" class="card stack narrow">
+      <div class="field">
+        <label>{{ t('settings.outputDir') }}</label>
+        <div class="row"><input v-model="storage.output_dir" class="input" style="flex: 1" :placeholder="t('settings.outputDirHint')" /><button class="btn icon-only" @click="picking = true"><FolderOpen :size="16" /></button></div>
+      </div>
+      <div class="field"><label>{{ t('settings.lowWater') }}</label><input v-model.number="lowWaterGb" type="number" min="0" step="1" class="input" /></div>
+      <dl v-if="onboarding" class="kv small">
+        <dt>{{ t('settings.dataDir') }}</dt><dd class="mono">{{ onboarding.data_dir }}</dd>
+        <dt>{{ t('settings.publicDir') }}</dt><dd class="mono">{{ onboarding.public_dir }}</dd>
+        <template v-if="onboarding.mode === 'server'"><dt>{{ t('settings.roots') }}</dt><dd class="mono">{{ onboarding.allowed_roots.join(', ') || '—' }}</dd></template>
+      </dl>
+      <div class="row"><span class="spacer" /><button class="btn primary" @click="save('storage', storage)">{{ t('common.save') }}</button></div>
+      <PathPicker v-if="picking" mode="dir" @pick="(p) => storage && (storage.output_dir = p[0] ?? storage.output_dir)" @close="picking = false" />
+    </section>
+
+    <section v-else-if="tab === 'performance' && perf" class="card stack narrow">
+      <div class="field"><label>{{ t('settings.cpuJobs') }}</label><input v-model.number="perf.cpu_jobs" type="number" min="1" max="8" class="input" /></div>
+      <div class="field"><label>{{ t('settings.ioJobs') }}</label><input v-model.number="perf.io_jobs" type="number" min="1" max="8" class="input" /></div>
+      <div class="field"><label>{{ t('settings.threads') }}</label><input v-model.number="perf.threads" type="number" min="0" max="64" class="input" /></div>
+      <div class="notice small">{{ t('settings.restartNote') }}</div>
+      <div class="row"><span class="spacer" /><button class="btn primary" @click="save('performance', perf)">{{ t('common.save') }}</button></div>
+    </section>
+
+    <section v-else-if="tab === 'engines'" class="card stack">
+      <div class="table-wrap">
+        <table class="table">
+          <thead><tr><th>{{ t('settings.engine') }}</th><th>{{ t('settings.version') }}</th><th>{{ t('settings.sourceKind') }}</th><th>{{ t('common.status') }}</th></tr></thead>
+          <tbody>
+            <tr v-for="e in engineList" :key="e.name">
+              <td><b>{{ e.name }}</b> <span class="small faint">{{ e.detail ?? '' }}</span></td>
+              <td class="num">{{ e.version ?? '—' }}</td>
+              <td>{{ t('settings.' + (e.source === 'bundled' ? 'srcBundled' : e.source === 'override' ? 'srcOverride' : 'srcSystem')) }}</td>
+              <td><span class="tag" :class="e.ok ? 'ok' : 'err'">{{ e.ok ? t('onboard.ready') : t('onboard.missing') }}</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="row"><span class="spacer" /><button class="btn" @click="reprobe"><RefreshCw :size="15" />{{ t('settings.reprobe') }}</button></div>
+    </section>
+
+    <section v-else-if="tab === 'privacy'" class="card narrow">
+      <div class="card-title">{{ t('usage.title') }}</div>
+      <UsagePanel />
+    </section>
+
+    <section v-else-if="tab === 'account'" class="card stack narrow">
+      <div class="card-title">{{ t('settings.password') }}</div>
+      <div class="field"><label>{{ t('settings.oldPw') }}</label><input v-model="pw.old" type="password" class="input" autocomplete="current-password" /></div>
+      <div class="field"><label>{{ t('settings.newPw') }}</label><input v-model="pw.new1" type="password" class="input" autocomplete="new-password" /></div>
+      <div class="field"><label>{{ t('auth.password2') }}</label><input v-model="pw.new2" type="password" class="input" autocomplete="new-password" /></div>
+      <div v-if="pwError" class="notice err small">{{ pwError }}</div>
+      <div class="row"><span class="spacer" /><button class="btn primary" @click="changePw">{{ t('common.save') }}</button></div>
+      <div class="card-title" style="margin-top: 12px">{{ t('settings.sessions') }}</div>
+      <div v-for="s in sessions" :key="s.id_prefix" class="row small" style="border-bottom: 1px solid var(--border); padding: 6px 0">
+        <code>{{ s.id_prefix }}</code><span class="ellipsis muted" style="flex: 1">{{ s.user_agent }}</span><span>{{ dateTime(s.last_seen, locale) }}</span>
+        <button class="btn sm" @click="revoke(s.id_prefix)">{{ t('settings.revoke') }}</button>
+      </div>
+    </section>
+
+    <section v-else-if="tab === 'about'" class="card stack narrow">
+      <div class="card-title">GenomeDock {{ app.about?.version }}</div>
+      <dl class="kv">
+        <dt>License</dt><dd>{{ app.about?.license }}</dd>
+        <dt>©</dt><dd>{{ app.about?.copyright }}</dd>
+        <dt>{{ t('settings.source') }}</dt><dd><a href="#" @click.prevent="openExternal(app.about?.source_url ?? '')">{{ app.about?.source_url }}</a></dd>
+        <dt>Platform</dt><dd>{{ app.about?.platform }} · {{ app.about?.mode }}</dd>
+        <dt>DB schema</dt><dd>v{{ app.about?.schema_version }}</dd>
+      </dl>
+      <p class="small" style="margin: 0">{{ t('settings.license') }}</p>
+      <p class="small muted" style="margin: 0">{{ t('settings.thirdParty') }}</p>
+      <div class="notice warn small">{{ t('settings.disclaimer') }}</div>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.narrow { max-width: 760px; }
+</style>
