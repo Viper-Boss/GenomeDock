@@ -1,0 +1,27 @@
+{
+  "name": "genomedock-promo",
+  "private": true,
+  "version": "0.1.0",
+  "license": "AGPL-3.0-only",
+  "description": "GenomeDock roadmap / sponsor video (Remotion), Chinese and English, 1080x1920",
+  "scripts": {
+    "studio": "remotion studio",
+    "render:zh": "remotion render RoadmapZH out/genomedock-roadmap-zh.mp4",
+    "render:en": "remotion render RoadmapEN out/genomedock-roadmap-en.mp4",
+    "render": "pnpm render:zh && pnpm render:en",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fontsource/noto-sans-sc": "^5.2.8",
+    "@remotion/cli": "4.0.529",
+    "lucide-react": "^0.577.0",
+    "react": "19.1.1",
+    "react-dom": "19.1.1",
+    "remotion": "4.0.529"
+  },
+  "devDependencies": {
+    "@types/react": "^19.1.12",
+    "typescript": "~5.9.3"
+  },
+  "packageManager": "pnpm@10.33.0"
+}

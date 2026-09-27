@@ -16,6 +16,7 @@ export const router = createRouter({
     { path: '/explorer', component: () => import('./views/ExplorerView.vue') },
     { path: '/tools', component: () => import('./views/ToolsView.vue') },
     { path: '/settings', component: () => import('./views/SettingsView.vue') },
+    { path: '/sponsor', component: () => import('./views/SponsorView.vue') },
     { path: '/login', component: () => import('./views/LoginView.vue'), meta: { bare: true, public: true } },
     { path: '/welcome', component: () => import('./views/OnboardingView.vue'), meta: { bare: true } },
     { path: '/:pathMatch(.*)*', redirect: '/' },
