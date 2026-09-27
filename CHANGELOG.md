@@ -17,3 +17,5 @@ First public preview.
 - Packages: Windows NSIS installer, fnOS x86/ARM64 fpk, Docker. Installers show the privacy notice for the
   anonymous statistics and let you decline them (`docs/PRIVACY.md`).
 - Windows code signing through SignPath Foundation wired into CI (active once the project is accepted).
+- Sponsor page (sidebar → Sponsor): the story, the roadmap, Alipay / WeChat QR codes, reserved crypto addresses.
+- Promotional film (`docs/media/genomedock-film.mp4`, source in `promo/`): 66 s, bilingual subtitles, original score.
