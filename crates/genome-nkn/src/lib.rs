@@ -40,6 +40,7 @@ use ripemd::Ripemd160;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::Path;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 pub const SUBSCRIBE_TYPE: u64 = 6;
@@ -330,10 +331,29 @@ pub fn build_subscribe_tx(id: &Identity, p: &SubscribeParams) -> Vec<u8> {
 
 // ----------------------------------------------------------------------- RPC
 
+/// Default JSON-RPC port of an NKN node.
+pub const NODE_RPC_PORT: u16 = 30003;
+
+/// NKN JSON-RPC client over a list of nodes. The node that answered last is
+/// tried first; the list can be replaced at runtime (user nodes, discovered
+/// nodes).
 #[derive(Clone)]
 pub struct Rpc {
-    endpoints: Vec<String>,
+    inner: Arc<RpcInner>,
+}
+
+struct RpcInner {
+    endpoints: RwLock<Vec<String>>,
+    last_good: Mutex<Option<String>>,
     http: reqwest::Client,
+    probe: reqwest::Client,
+}
+
+enum CallError {
+    /// Node unreachable or not speaking JSON-RPC: try the next one.
+    Transport(String),
+    /// The node answered with an error: do not try other nodes.
+    App(String),
 }
 
 #[derive(Debug, Deserialize)]
@@ -344,45 +364,95 @@ struct NonceResp {
     nonce_in_tx_pool: u64,
 }
 
+fn client(connect: u64, total: u64) -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(connect))
+        .timeout(Duration::from_secs(total))
+        .user_agent(concat!("GenomeDock/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .expect("http client")
+}
+
 impl Rpc {
     pub fn new(endpoints: Vec<String>) -> Self {
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(15))
-            .user_agent(concat!("GenomeDock/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .expect("http client");
-        Rpc { endpoints, http }
+        Rpc {
+            inner: Arc::new(RpcInner {
+                endpoints: RwLock::new(dedup(endpoints)),
+                last_good: Mutex::new(None),
+                http: client(5, 15),
+                probe: client(4, 6),
+            }),
+        }
     }
 
     pub fn default_endpoints() -> Self {
-        Self::new(DEFAULT_RPC.iter().map(|s| s.to_string()).collect())
+        Self::new(default_rpc())
+    }
+
+    /// Replace the node list (keeps the last good node first if still listed).
+    pub fn set_endpoints(&self, endpoints: Vec<String>) {
+        *self.inner.endpoints.write().unwrap_or_else(|p| p.into_inner()) = dedup(endpoints);
+    }
+
+    pub fn endpoints(&self) -> Vec<String> {
+        self.inner.endpoints.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// The node that answered the most recent request.
+    pub fn last_good(&self) -> Option<String> {
+        self.inner.last_good.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn ordered(&self) -> Vec<String> {
+        let mut v = self.endpoints();
+        if let Some(g) = self.last_good() {
+            if let Some(i) = v.iter().position(|e| *e == g) {
+                let e = v.remove(i);
+                v.insert(0, e);
+            }
+        }
+        v
+    }
+
+    async fn call_at(
+        http: &reqwest::Client,
+        ep: &str,
+        method: &str,
+        params: &serde_json::Value,
+    ) -> Result<serde_json::Value, CallError> {
+        let body = serde_json::json!({"jsonrpc": "2.0", "method": method, "params": params, "id": "genomedock"});
+        let resp = http
+            .post(ep)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| CallError::Transport(format!("{ep}: {e}")))?;
+        let v: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| CallError::Transport(format!("{ep}: {e}")))?;
+        if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
+            let msg = err.get("message").and_then(|m| m.as_str()).unwrap_or("error");
+            let data = err.get("data").and_then(|m| m.as_str()).unwrap_or("");
+            return Err(CallError::App(format!("{method}: {msg} {data}").trim().to_string()));
+        }
+        Ok(v.get("result").cloned().unwrap_or(serde_json::Value::Null))
     }
 
     pub async fn call(&self, method: &str, params: serde_json::Value) -> R<serde_json::Value> {
-        let body = serde_json::json!({"jsonrpc": "2.0", "method": method, "params": params, "id": "genomedock"});
         let mut last = String::from("no RPC endpoint configured");
-        for ep in &self.endpoints {
-            let resp = match self.http.post(ep).json(&body).send().await {
-                Ok(r) => r,
-                Err(e) => {
-                    last = format!("{ep}: {e}");
-                    continue;
+        for ep in self.ordered() {
+            match Self::call_at(&self.inner.http, &ep, method, &params).await {
+                Ok(v) => {
+                    *self.inner.last_good.lock().unwrap_or_else(|p| p.into_inner()) = Some(ep);
+                    return Ok(v);
                 }
-            };
-            let v: serde_json::Value = match resp.json().await {
-                Ok(v) => v,
-                Err(e) => {
-                    last = format!("{ep}: {e}");
-                    continue;
+                Err(CallError::App(e)) => {
+                    *self.inner.last_good.lock().unwrap_or_else(|p| p.into_inner()) = Some(ep);
+                    return Err(NknError(e));
                 }
-            };
-            if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
-                // Application level error: do not try other nodes.
-                let msg = err.get("message").and_then(|m| m.as_str()).unwrap_or("error");
-                let data = err.get("data").and_then(|m| m.as_str()).unwrap_or("");
-                return Err(NknError(format!("{method}: {msg} {data}").trim().to_string()));
+                Err(CallError::Transport(e)) => last = e,
             }
-            return Ok(v.get("result").cloned().unwrap_or(serde_json::Value::Null));
         }
         Err(NknError(format!("{method}: all NKN RPC endpoints failed ({last})")))
     }
@@ -412,10 +482,158 @@ impl Rpc {
         v.as_u64().ok_or_else(|| NknError(format!("unexpected count: {v}")))
     }
 
+    /// Block height at which `subscriber`'s subscription to `topic` expires
+    /// (0 = not subscribed on chain). Pending transactions are not included.
+    pub async fn subscription_expiry(&self, topic: &str, subscriber: &str) -> R<u64> {
+        let v = self
+            .call(
+                "getsubscription",
+                serde_json::json!({"topic": topic, "subscriber": subscriber}),
+            )
+            .await?;
+        Ok(v.get("expiresAt").and_then(|e| e.as_u64()).unwrap_or(0))
+    }
+
     pub async fn latest_block_height(&self) -> R<u64> {
         let v = self.call("getlatestblockheight", serde_json::json!({})).await?;
         v.as_u64().ok_or_else(|| NknError(format!("unexpected height: {v}")))
     }
+
+    /// Check which nodes answer JSON-RPC; returns the reachable ones sorted
+    /// by response time.
+    pub async fn probe_nodes(&self, nodes: Vec<String>) -> Vec<(String, Duration)> {
+        let probe = &self.inner.probe;
+        let params = serde_json::json!({});
+        let checks = dedup(nodes).into_iter().map(|ep| {
+            let params = &params;
+            async move {
+                let t = std::time::Instant::now();
+                match Self::call_at(probe, &ep, "getlatestblockheight", params).await {
+                    Ok(v) if v.as_u64().is_some() => Some((ep, t.elapsed())),
+                    _ => None,
+                }
+            }
+        });
+        let mut ok: Vec<_> = futures_util::future::join_all(checks)
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
+        ok.sort_by_key(|(_, d)| *d);
+        ok
+    }
+
+    /// Ask a reachable node for its neighbours (other NKN nodes), probe them
+    /// and return up to `max` reachable RPC addresses, fastest first. Many
+    /// NKN nodes run in mainland China, so this also finds nodes that are
+    /// reachable where the seed domains are slow or blocked.
+    pub async fn discover_nodes(&self, max: usize) -> R<Vec<String>> {
+        let v = self.call("getneighbor", serde_json::json!({})).await?;
+        let mut cands = parse_neighbors(&v);
+        cands.truncate(64);
+        Ok(self
+            .probe_nodes(cands)
+            .await
+            .into_iter()
+            .take(max)
+            .map(|(ep, _)| ep)
+            .collect())
+    }
+}
+
+fn dedup(v: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(v.len());
+    for e in v {
+        if !e.is_empty() && !out.contains(&e) {
+            out.push(e);
+        }
+    }
+    out
+}
+
+pub fn default_rpc() -> Vec<String> {
+    DEFAULT_RPC.iter().map(|s| s.to_string()).collect()
+}
+
+fn public_ip(host: &str) -> bool {
+    match host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<std::net::IpAddr>()
+    {
+        Ok(std::net::IpAddr::V4(ip)) => {
+            !(ip.is_private() || ip.is_loopback() || ip.is_unspecified() || ip.is_link_local() || ip.is_broadcast())
+        }
+        Ok(std::net::IpAddr::V6(ip)) => {
+            let seg = ip.segments()[0];
+            !(ip.is_loopback() || ip.is_unspecified() || (seg & 0xfe00) == 0xfc00 || (seg & 0xffc0) == 0xfe80)
+        }
+        Err(_) => false,
+    }
+}
+
+/// Turn a `getneighbor` result (`[{"addr": "tcp://1.2.3.4:30001",
+/// "jsonRpcPort": 30003, ...}, ...]`) into JSON-RPC URLs. Only public IP
+/// addresses are kept.
+pub fn parse_neighbors(v: &serde_json::Value) -> Vec<String> {
+    let Some(arr) = v.as_array() else {
+        return vec![];
+    };
+    let mut out = Vec::new();
+    for n in arr {
+        let Some(addr) = n.get("addr").and_then(|a| a.as_str()) else {
+            continue;
+        };
+        let rest = addr.split_once("://").map(|(_, r)| r).unwrap_or(addr);
+        let host = match rest.rsplit_once(':') {
+            Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) => h,
+            _ => rest,
+        };
+        if !public_ip(host) {
+            continue;
+        }
+        let port = n
+            .get("jsonRpcPort")
+            .and_then(|p| p.as_u64())
+            .filter(|p| (1..=65535).contains(p))
+            .unwrap_or(NODE_RPC_PORT as u64);
+        out.push(format!("http://{host}:{port}"));
+    }
+    dedup(out)
+}
+
+/// Normalise a node typed by the user: `1.2.3.4` → `http://1.2.3.4:30003`,
+/// `node.example:30003` → `http://node.example:30003`; full URLs are kept.
+pub fn normalize_node(input: &str) -> Option<String> {
+    let s = input.trim().trim_end_matches('/');
+    if s.is_empty() || s.len() > 200 || s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let (scheme, rest) = match s.split_once("://") {
+        Some((sc, r)) => (sc.to_ascii_lowercase(), r.to_string()),
+        None => (String::new(), s.to_string()),
+    };
+    if !scheme.is_empty() && scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let host_port = rest.split('/').next().unwrap_or("");
+    if host_port.is_empty() {
+        return None;
+    }
+    if scheme.is_empty() {
+        let has_port = if host_port.starts_with('[') {
+            host_port.contains("]:")
+        } else {
+            host_port.contains(':')
+        };
+        let port = if has_port {
+            String::new()
+        } else {
+            format!(":{NODE_RPC_PORT}")
+        };
+        return Some(format!("http://{rest}{port}"));
+    }
+    Some(format!("{scheme}://{rest}"))
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -511,6 +729,51 @@ mod tests {
             },
         );
         assert_eq!(hex::encode(tx), GO_TX);
+    }
+
+    #[test]
+    fn neighbors_become_rpc_urls() {
+        let v = serde_json::json!([
+            {"addr": "tcp://39.100.1.2:30001", "jsonRpcPort": 30003},
+            {"addr": "tcp://8.8.4.4:30001"},
+            {"addr": "tcp://192.168.1.5:30001", "jsonRpcPort": 30003},
+            {"addr": "tcp://127.0.0.1:30001"},
+            {"addr": "tcp://39.100.1.2:30001", "jsonRpcPort": 30003},
+            {"id": "no addr"}
+        ]);
+        assert_eq!(
+            parse_neighbors(&v),
+            vec![
+                "http://39.100.1.2:30003".to_string(),
+                "http://8.8.4.4:30003".to_string()
+            ]
+        );
+        assert!(parse_neighbors(&serde_json::json!(null)).is_empty());
+    }
+
+    #[test]
+    fn user_nodes_are_normalised() {
+        assert_eq!(normalize_node(" 1.2.3.4 ").as_deref(), Some("http://1.2.3.4:30003"));
+        assert_eq!(normalize_node("node.cn:4000").as_deref(), Some("http://node.cn:4000"));
+        assert_eq!(
+            normalize_node("https://rpc.example/api/").as_deref(),
+            Some("https://rpc.example/api")
+        );
+        assert_eq!(
+            normalize_node("HTTP://1.2.3.4:30003").as_deref(),
+            Some("http://1.2.3.4:30003")
+        );
+        assert_eq!(normalize_node("ftp://x"), None);
+        assert_eq!(normalize_node("a b"), None);
+        assert_eq!(normalize_node(""), None);
+    }
+
+    #[tokio::test]
+    async fn last_good_node_is_tried_first() {
+        let rpc = Rpc::new(vec!["http://a".into(), "http://b".into(), "http://a".into()]);
+        assert_eq!(rpc.endpoints(), vec!["http://a".to_string(), "http://b".to_string()]);
+        *rpc.inner.last_good.lock().unwrap() = Some("http://b".into());
+        assert_eq!(rpc.ordered(), vec!["http://b".to_string(), "http://a".to_string()]);
     }
 
     #[test]

@@ -609,19 +609,27 @@ pub async fn usage_status(State(s): State<ApiState>) -> ApiResult<usage::UsageSt
 
 #[derive(Deserialize)]
 pub struct UsageSet {
-    enabled: bool,
+    enabled: Option<bool>,
+    rpc_nodes: Option<Vec<String>>,
 }
 
 pub async fn usage_set(State(s): State<ApiState>, Json(u): Json<UsageSet>) -> ApiResult<usage::UsageStatus> {
-    Ok(Json(usage::set_enabled(&s.app, u.enabled).await?))
+    if let Some(nodes) = u.rpc_nodes {
+        usage::set_nodes(&s.app, &nodes).await?;
+    }
+    if let Some(enabled) = u.enabled {
+        usage::set_enabled(&s.app, enabled).await?;
+    }
+    Ok(Json(usage::status(&s.app).await?))
 }
 
 pub async fn usage_refresh(State(s): State<ApiState>) -> ApiResult<usage::UsageStatus> {
-    let st = usage::status(&s.app).await?;
-    if st.enabled == Some(true) {
-        usage::refresh_counts(&s.app, false).await;
-    }
-    Ok(Json(usage::status(&s.app).await?))
+    Ok(Json(usage::refresh(&s.app).await?))
+}
+
+pub async fn usage_discover(State(s): State<ApiState>) -> ApiResult<usage::UsageStatus> {
+    usage::discover(&s.app, true).await?;
+    Ok(Json(usage::refresh(&s.app).await?))
 }
 
 // -------------------------------------------------------------- onboarding

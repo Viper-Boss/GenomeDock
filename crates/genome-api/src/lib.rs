@@ -214,6 +214,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/monitor", get(h::monitor))
         .route("/usage-stats", get(h::usage_status).put(h::usage_set))
         .route("/usage-stats/refresh", post(h::usage_refresh))
+        .route("/usage-stats/discover", post(h::usage_discover))
         .route("/onboarding", get(h::onboarding).post(h::onboarding_complete))
         .route("/events", get(h::events));
 

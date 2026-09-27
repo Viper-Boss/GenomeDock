@@ -10,7 +10,9 @@ First public preview.
   coverage, SHA-256; atomic outputs, cancel/retry, restart recovery.
 - Downloads via aria2: HTTPS/FTP/magnet/torrent, BT with official web seeds, daily upload quota.
 - Task-manager style resource monitor shown only while jobs run.
-- Anonymous usage counts (24 h / 30 d / 90 d) via NKN (on by default, can be turned off).
+- Anonymous usage counts (24 h / 30 d / 90 d) via NKN (on by default, can be turned off). Check-ins are
+  confirmed on chain before counts are re-read; NKN nodes are discovered automatically and cached, and
+  custom nodes can be added in Settings.
 - Light/dark themes, Chinese/English UI.
 - Packages: Windows NSIS installer, fnOS x86/ARM64 fpk, Docker. Installers show the privacy notice for the
   anonymous statistics and let you decline them (`docs/PRIVACY.md`).

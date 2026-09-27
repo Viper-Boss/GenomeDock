@@ -165,6 +165,11 @@ const en: Shape<typeof zh> = {
     sends: 'Published: this device\'s NKN public key and the topic names. Never sent: genome data, file names, paths, hardware information.', lastSigned: 'Last check-in', nextSign: 'Next check-in',
     counts: 'On-chain counts', updated: 'Updated', enable: 'Turn on', disable: 'Turn off', notDecided: 'Not decided', error: 'Last error', refresh: 'Refresh',
     note: 'Counts come from NKN on-chain subscriptions; expiry is converted at 20 s per block and is approximate. Anyone can subscribe to public topics, so treat the numbers as indicative.',
+    chain: 'This device', chainPending: 'Sent, waiting to be written to a block (~20 s per block, up to 5 minutes)', chainActive: 'On chain, expires in about {days} days',
+    chainNone: 'No check-in from this device on chain', chainUnknown: 'Unknown (no NKN node reached yet)', node: 'Current node', notConfirmed: 'The check-in was sent but not written to a block within 5 minutes; it will be retried within the hour',
+    nodes: 'NKN nodes', nodesDesc: 'The app finds more nodes through the nodes it can reach, measures them and remembers the working ones. If none can be reached, add your own nodes below, one per line: IP, IP:port or a full URL (default port 30003).',
+    nodesPh: 'e.g.\n1.2.3.4\n5.6.7.8:30003\nhttps://rpc.example.com/api', saveNodes: 'Save nodes', discover: 'Find nodes',
+    discovered: '{n} working nodes found', nodesEnv: 'Nodes are set by GENOMEDOCK_NKN_RPC; discovery is off.',
   },
   auth: {
     login: 'Sign in', setup: 'Create admin account', setupDesc: 'First run: create the admin account. LAN access to the NAS requires signing in.', username: 'Username', password: 'Password',

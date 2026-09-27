@@ -161,6 +161,11 @@ export default {
     sends: '会公开的内容：本机 NKN 公钥与主题名。不会发送：基因数据、文件名、路径、硬件信息。', lastSigned: '上次签到', nextSign: '下次签到',
     counts: '链上统计', updated: '更新时间', enable: '开启匿名统计', disable: '关闭匿名统计', notDecided: '尚未选择', error: '最近错误', refresh: '刷新统计',
     note: '数值来自 NKN 链上订阅数，按 20 秒/区块换算有效期，存在一定误差；任何人都可以向公开主题提交订阅，数值仅供参考。',
+    chain: '本机签到', chainPending: '已提交，等待写入区块（约 20 秒一块，最多等 5 分钟）', chainActive: '已上链，约 {days} 天后过期',
+    chainNone: '链上没有本机的签到', chainUnknown: '未知（还没连上 NKN 节点）', node: '当前节点', notConfirmed: '签到已发出，但 5 分钟内没有写入区块，1 小时内会自动重试',
+    nodes: 'NKN 节点', nodesDesc: '软件会从能连上的节点自动发现更多节点（包括国内节点），测速后记住可用的。连不上时，可以在下面填你自己的节点，每行一个：IP、IP:端口 或完整网址（默认端口 30003）。',
+    nodesPh: '例如：\n1.2.3.4\n5.6.7.8:30003\nhttps://rpc.example.com/api', saveNodes: '保存节点', discover: '查找可用节点',
+    discovered: '已发现 {n} 个可用节点', nodesEnv: '已通过环境变量 GENOMEDOCK_NKN_RPC 指定节点，自动发现已关闭。',
   },
   auth: {
     login: '登录', setup: '创建管理员账号', setupDesc: '首次使用：请设置管理员账号。NAS 局域网访问必须登录。', username: '用户名', password: '密码',

@@ -31,9 +31,17 @@
 - 代码：`crates/genome-nkn`（交易构造、签名、地址、RPC），`crates/genome-service/src/usage.rs`（24 小时调度）。
 - 交易格式按 nknorg/nkn 源码实现（`transaction.go`/`signature.go`/`program.go`/`common/uint160.go`），
   单元测试中的地址与完整交易字节由官方 Go 实现（nkn/v2 v2.2.5）生成，逐字节一致。
-- RPC 节点：默认 `https://mainnet-rpc-node-0001.nkn.org/mainnet/api/wallet` 及 `seed.nkn.org:30003` 等；
-  可用环境变量 `GENOMEDOCK_NKN_RPC=url1,url2` 覆盖。
-- 零手续费交易与其它低费交易共享每块 8 KB 的额度，偶尔会失败，程序会在下一个小时重试。
+- RPC 节点，按顺序尝试，上一次成功的节点总是排在最前：
+  1. 用户在“设置 → 隐私与统计 → NKN 节点”中填写的节点（IP、IP:端口或完整网址，默认端口 30003）；
+  2. 自动发现的节点：向能连上的节点调用 `getneighbor` 取得相邻节点，用 `getlatestblockheight`
+     并发测速，保留最快的 12 个，缓存在数据目录的 `nkn_nodes.json`，每天重新检查一次（只保留公网 IP）。
+     NKN 有大量节点运行在国内，所以只要能连上任意一个节点，就能找到国内可直连的节点；
+  3. 内置公共节点 `https://mainnet-rpc-node-0001.nkn.org/mainnet/api/wallet`、`seed.nkn.org:30003` 等。
+
+  设置环境变量 `GENOMEDOCK_NKN_RPC=url1,url2` 后只使用这些节点（加上用户填写的节点），不做自动发现。
+- 签到后程序每 20 秒用 `getsubscription` 查询本机的 24 小时订阅，写入区块（有效期变为新的高度）后再刷新人数；
+  5 分钟内没有写入则清除签到时间，下一个小时自动重签。零手续费交易与其它低费交易共享每块的额度，偶尔会这样。
+- 界面上的“刷新统计”会立即重新查询（两次之间至少间隔 5 秒）；自动刷新有 10 分钟缓存。
 
 ## 局限
 - 区块时间平均约 20 秒，按区块换算的窗口会有少量误差。
