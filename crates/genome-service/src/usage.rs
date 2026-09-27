@@ -4,8 +4,10 @@
 //! Anonymous user counting on the NKN blockchain (see `genome-nkn`).
 //!
 //! * The NKN identity is generated locally on first start (no network).
-//! * Nothing is sent until the user explicitly opts in (first-run wizard or
-//!   Settings → Privacy). Then a check-in is signed at most once per 24 h.
+//! * Statistics are ON by default. The first-run wizard explains them and
+//!   offers a switch; nothing is sent before the wizard is completed or
+//!   after the user turns them off (Settings → Privacy). A check-in is
+//!   signed at most once per 24 h.
 //! * Counts are read from the chain and cached.
 
 use crate::events::Event;
@@ -37,7 +39,7 @@ pub struct TopicInfo {
 pub struct UsageStatus {
     pub address: String,
     pub public_key: String,
-    /// None = not decided yet
+    /// Effective setting (on unless the user switched it off)
     pub enabled: Option<bool>,
     pub last_signed_at: Option<String>,
     pub next_sign_at: Option<String>,
@@ -101,9 +103,9 @@ pub async fn status(app: &App) -> AppResult<UsageStatus> {
     Ok(UsageStatus {
         address: u.identity.address(),
         public_key: u.identity.public_key_hex(),
-        enabled: s.enabled,
+        enabled: Some(s.is_enabled()),
+        next_sign_at: if s.is_enabled() { next } else { None },
         last_signed_at: s.last_signed_at,
-        next_sign_at: if s.enabled == Some(true) { next } else { None },
         last_error: s.last_error,
         counts: cached.as_ref().map(|c| c.0.clone()),
         counts_updated_at: cached.map(|c| c.2),
@@ -173,7 +175,17 @@ async fn tick(app: &Arc<App>, force_counts: bool) {
     let Ok(mut s) = app.get_setting::<UsageStatsSettings>(KEY_USAGE_STATS).await else {
         return;
     };
-    if s.enabled != Some(true) {
+    if !s.is_enabled() {
+        return;
+    }
+    // The first check-in happens only after the first-run wizard, where the
+    // statistics (on by default) are explained and can be switched off.
+    let onboarded = app
+        .get_setting::<crate::settings::OnboardingState>(crate::settings::KEY_ONBOARDING)
+        .await
+        .map(|o| o.completed)
+        .unwrap_or(false);
+    if !onboarded {
         return;
     }
     let due = s

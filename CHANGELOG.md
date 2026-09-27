@@ -10,6 +10,6 @@ First public preview.
   coverage, SHA-256; atomic outputs, cancel/retry, restart recovery.
 - Downloads via aria2: HTTPS/FTP/magnet/torrent, BT with official web seeds, daily upload quota.
 - Task-manager style resource monitor shown only while jobs run.
-- Anonymous usage counts (24 h / 30 d / 90 d) via NKN, opt-in.
+- Anonymous usage counts (24 h / 30 d / 90 d) via NKN (on by default, can be turned off).
 - Light/dark themes, Chinese/English UI.
 - Packages: Windows NSIS/MSI, fnOS x86/ARM64 fpk, Docker.

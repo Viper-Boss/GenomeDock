@@ -660,7 +660,7 @@ pub async fn onboarding_complete(State(s): State<ApiState>, Json(d): Json<Onboar
         g.theme = t;
     }
     s.app.put_setting(KEY_GENERAL, g).await?;
-    usage::set_enabled(&s.app, d.usage_stats_enabled).await?;
+    // Mark onboarding done first: the first NKN check-in waits for it.
     s.app
         .put_setting(
             KEY_ONBOARDING,
@@ -670,6 +670,7 @@ pub async fn onboarding_complete(State(s): State<ApiState>, Json(d): Json<Onboar
             },
         )
         .await?;
+    usage::set_enabled(&s.app, d.usage_stats_enabled).await?;
     Ok(ok())
 }
 

@@ -16,19 +16,19 @@ const router = useRouter()
 const app = useApp()
 const step = ref(0)
 const info = ref<any>(null)
-const decided = ref<boolean | null>(null)
+// anonymous statistics are on by default; the user may switch them off here
+const decided = ref<boolean>(true)
 
 onMounted(async () => {
   try {
     info.value = await api.get('/api/v1/onboarding')
-    decided.value = info.value.usage_stats_enabled
+    decided.value = info.value.usage_stats_enabled !== false
   } catch (e) {
     app.fail(e)
   }
 })
 
 async function finish() {
-  if (decided.value === null) return
   try {
     await api.post('/api/v1/onboarding', { usage_stats_enabled: decided.value, language: locale.value, theme: app.theme })
     app.onboardingDone = true
@@ -80,7 +80,7 @@ async function finish() {
         <button v-if="step > 0" class="btn" @click="step--">{{ t('common.back') }}</button>
         <span class="spacer" />
         <button v-if="step < 3" class="btn primary" @click="step++">{{ t('common.next') }}</button>
-        <button v-else class="btn primary" :disabled="decided === null" @click="finish">{{ t('onboard.finish') }}</button>
+        <button v-else class="btn primary" @click="finish">{{ t('onboard.finish') }}</button>
       </div>
     </div>
   </div>
