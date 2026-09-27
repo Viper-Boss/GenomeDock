@@ -20,7 +20,7 @@ each keeps its own license. Their license texts are shipped in
 https://github.com/aria2/aria2/releases/tag/release-1.37.0 . GenomeDock does not modify aria2.
 
 Libraries compiled into GenomeDock itself (Rust crates and npm packages, e.g. Tauri, Axum,
-Tokio, rusqlite/SQLite, Vue, vue-i18n, Pinia, lucide icons) are under permissive licenses
+Tokio, rusqlite/SQLite, Vue, vue-i18n, Pinia, lucide icons, qrcode-generator) are under permissive licenses
 (MIT, Apache-2.0, ISC, BSD, Unlicense, public domain) compatible with the AGPL. Run
 `cargo about` / `pnpm licenses list` for the complete list of a given build.
 
