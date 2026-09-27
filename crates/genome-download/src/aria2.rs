@@ -135,9 +135,13 @@ impl RpcClient {
 
     pub async fn remove(&self, gid: &str) -> R<()> {
         // forceRemove stops seeding immediately; then drop the result entry.
-        let _ = self.call("aria2.forceRemove", vec![json!(gid)]).await;
-        let _ = self.call("aria2.removeDownloadResult", vec![json!(gid)]).await;
-        Ok(())
+        let stopped = self.call("aria2.forceRemove", vec![json!(gid)]).await;
+        let cleared = self.call("aria2.removeDownloadResult", vec![json!(gid)]).await;
+        if stopped.is_ok() || cleared.is_ok() {
+            Ok(())
+        } else {
+            stopped.map(|_| ())
+        }
     }
 
     pub async fn change_global_option(&self, options: Value) -> R<()> {

@@ -109,7 +109,8 @@ export default {
     speedChart: '下载速度', down: '下载', up: '上传', net: '网络状态', totalDown: '总下载速度', totalUp: '总上传速度', active: '活动任务', engine: '下载引擎',
     engineMissing: '未找到 aria2 下载引擎', recommend: '推荐资源', more: '更多资源', eta: '剩余', peers: '连接', noTasks: '暂无下载任务',
     status: { waiting: '等待中', active: '下载中', paused: '已暂停', seeding: '做种中', complete: '已完成', verifying: '校验中', verified: '已校验', checksum_failed: '校验失败', error: '出错', removed: '已移除' },
-    removeConfirm: '停止并移除该下载？', removeWithFiles: '同时删除已下载的文件（仅限下载目录内）', quotaPaused: '因上传额度暂停',
+    cancelDownload: '取消下载', deleteDownload: '删除下载', removeConfirm: '停止并移除该下载任务？默认保留已下载的文件。',
+    deleteConfirm: '移除这条已完成的下载记录？默认保留已下载的文件。', removeWithFiles: '同时删除已下载的文件（仅限下载目录内）', quotaPaused: '因上传额度暂停',
     privateNote: '私人 CRAM/VCF/FASTQ 永远不会被做种或加入 BT；BT 只用于公开参考数据。', noChart: '暂无运行数据',
     settings: {
       maxConcurrent: '同时下载任务数', maxDown: '全局下载限速', maxUp: '全局上传限速', unit: 'MB/s，0 = 不限制',

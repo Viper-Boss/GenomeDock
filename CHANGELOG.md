@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2 — 2026-09-28
+
+- Download actions now show a reliable in-app confirmation. Active tasks can be cancelled; completed
+  downloads show a delete button. Downloaded files are kept unless explicitly selected for deletion.
+- Unexpected non-JSON server errors are shown as readable errors instead of a JSON parsing exception.
+- Cancelling an active aria2 transfer now reports engine failures instead of silently hiding a running task.
+
 ## 0.1.1 — 2026-09-27
 
 - Sponsor page and README: crypto addresses for USDT (TRC20), BTC, ETH and SOL, with QR codes and a

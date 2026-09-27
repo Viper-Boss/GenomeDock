@@ -428,10 +428,7 @@ pub async fn resume(app: &Arc<App>, id: &str) -> AppResult<DownloadRecord> {
 /// reference genome still uses).
 pub async fn remove(app: &App, id: &str, delete_files: bool) -> AppResult<()> {
     let mut rec = get_rec(app, id).await?;
-    if let (Ok(a), Some(g)) = (engine(app).await, &rec.aria_gid) {
-        let _ = a.rpc.remove(g).await;
-    }
-    if delete_files {
+    let delete_dir = if delete_files {
         let dir = PathBuf::from(&rec.target_dir);
         let root = genome_core::paths::canonical(&app.cfg.downloads_dir())?;
         let canon = genome_core::paths::canonical(&dir).unwrap_or(dir.clone());
@@ -445,8 +442,25 @@ pub async fn remove(app: &App, id: &str, delete_files: bool) -> AppResult<()> {
                 "A reference genome uses these files; delete the reference first",
             ));
         }
-        if canon.exists() {
-            std::fs::remove_dir_all(&canon)?;
+        Some(canon)
+    } else {
+        None
+    };
+    if let Some(g) = &rec.aria_gid {
+        match engine(app).await {
+            Ok(a) => {
+                let result = a.rpc.remove(g).await;
+                if matches!(rec.status.as_str(), "waiting" | "active" | "paused" | "seeding") {
+                    result.map_err(|e| AppError::new(ErrorCode::EngineFailed).with_detail(e.0))?;
+                }
+            }
+            Err(e) if matches!(rec.status.as_str(), "waiting" | "active" | "paused" | "seeding") => return Err(e),
+            Err(_) => {}
+        }
+    }
+    if let Some(dir) = delete_dir {
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir)?;
         }
     }
     rec.status = "removed".into();
