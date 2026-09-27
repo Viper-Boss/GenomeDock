@@ -1,0 +1,1508 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Viper-Boss and GenomeDock contributors
+
+//! Job orchestration: validation, queueing, execution with the fixed
+//! Samtools templates, progress estimation, atomic outputs, cancellation
+//! and restart recovery.
+//!
+//! Output safety rules:
+//! * source files are only ever read;
+//! * outputs are written as `.<name>.<job>.part` in the destination
+//!   directory and renamed (no-clobber) only after the tool exited 0 and the
+//!   result passed `samtools quickcheck`;
+//! * on failure or cancellation only this job's `.part` files are removed.
+
+use crate::events::Event;
+use crate::settings::{PerformanceSettings, StorageSettings, KEY_PERFORMANCE, KEY_STORAGE};
+use crate::App;
+use genome_core::format::FileFormat;
+use genome_core::model::{FileRecord, Job, JobKind, JobState, ProgressKind, QuickcheckStatus, ValidationStatus};
+use genome_core::paths::{part_path, redact_path};
+use genome_core::{AppError, AppResult, ErrorCode};
+use genome_storage::jobs::{self as store, NewJob};
+use genome_tools::runner::pipeline_summary;
+use genome_tools::samtools::{needs_csi, parse_coverage, parse_stats_sn, FastqOutputs};
+use genome_tools::{RunError, RunOutput, ToolCommand};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CreateJobRequest {
+    pub kind: JobKind,
+    pub file_id: Option<String>,
+    pub reference_id: Option<String>,
+    pub output_dir: Option<String>,
+    pub output_name: Option<String>,
+    pub threads: Option<u32>,
+    pub create_index: Option<bool>,
+    pub quickcheck_after: Option<bool>,
+    pub csi: Option<bool>,
+    pub client_request_id: Option<String>,
+    /// Internal: reference import source (set by the references service).
+    #[serde(skip_deserializing)]
+    pub source_path: Option<String>,
+    #[serde(skip_deserializing)]
+    pub checksum_algo: Option<String>,
+    #[serde(skip_deserializing)]
+    pub checksum_expected: Option<String>,
+}
+
+impl Default for CreateJobRequest {
+    fn default() -> Self {
+        Self {
+            kind: JobKind::Quickcheck,
+            file_id: None,
+            reference_id: None,
+            output_dir: None,
+            output_name: None,
+            threads: None,
+            create_index: None,
+            quickcheck_after: None,
+            csi: None,
+            client_request_id: None,
+            source_path: None,
+            checksum_algo: None,
+            checksum_expected: None,
+        }
+    }
+}
+
+pub struct JobRuntime {
+    cancels: Mutex<HashMap<String, CancellationToken>>,
+    cpu: Arc<Semaphore>,
+    io: Arc<Semaphore>,
+    running: AtomicUsize,
+}
+
+impl JobRuntime {
+    pub fn new(cpu_jobs: u32, io_jobs: u32) -> Self {
+        Self {
+            cancels: Mutex::new(HashMap::new()),
+            cpu: Arc::new(Semaphore::new(cpu_jobs.clamp(1, 16) as usize)),
+            io: Arc::new(Semaphore::new(io_jobs.clamp(1, 16) as usize)),
+            running: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn running(&self) -> usize {
+        self.running.load(Ordering::Relaxed)
+    }
+
+    fn token(&self, id: &str) -> CancellationToken {
+        self.cancels
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(id.to_string())
+            .or_default()
+            .clone()
+    }
+
+    fn forget(&self, id: &str) {
+        self.cancels.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
+    }
+
+    pub fn cancel_all(&self) {
+        for t in self.cancels.lock().unwrap_or_else(|p| p.into_inner()).values() {
+            t.cancel();
+        }
+    }
+}
+
+// ------------------------------------------------------------ validation
+
+struct Planned {
+    title: String,
+    input_file_id: Option<String>,
+    input_path: Option<String>,
+    output_path: Option<String>,
+    progress_kind: ProgressKind,
+    params: Value,
+}
+
+fn stem_of(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    for ext in [
+        ".vcf.gz",
+        ".fastq.gz",
+        ".fq.gz",
+        ".fa.gz",
+        ".fasta.gz",
+        ".cram",
+        ".bam",
+        ".sam",
+        ".vcf",
+        ".gz",
+    ] {
+        if lower.ends_with(ext) {
+            return name[..name.len() - ext.len()].to_string();
+        }
+    }
+    name.to_string()
+}
+
+async fn file_of(app: &App, req: &CreateJobRequest) -> AppResult<FileRecord> {
+    let id = req
+        .file_id
+        .as_deref()
+        .ok_or_else(|| AppError::invalid("请选择输入文件", "Please choose an input file"))?;
+    let f = crate::files::get(app, id).await?;
+    if !f.exists {
+        return Err(AppError::new(ErrorCode::NotFound)
+            .with_messages("输入文件已不存在或无法访问", "The input file no longer exists"));
+    }
+    std::fs::File::open(&f.path).map_err(AppError::from)?;
+    Ok(f)
+}
+
+fn require_format(f: &FileRecord, allowed: &[FileFormat]) -> AppResult<()> {
+    if allowed.contains(&f.format) {
+        Ok(())
+    } else {
+        Err(AppError::new(ErrorCode::FormatUnsupported).with_detail(format!(
+            "{} ({})",
+            f.display_name,
+            f.format.as_str()
+        )))
+    }
+}
+
+/// Resolve the reference to use and verify it matches the file.
+async fn checked_reference(
+    app: &App,
+    f: &FileRecord,
+    req: &CreateJobRequest,
+    decode: bool,
+) -> AppResult<(String, String)> {
+    let rid = req
+        .reference_id
+        .clone()
+        .or_else(|| f.reference_id.clone())
+        .ok_or_else(|| AppError::new(ErrorCode::ReferenceMissing))?;
+    let r = crate::references::get(app, &rid).await?;
+    if r.validation_status != ValidationStatus::Verified {
+        return Err(AppError::invalid(
+            "参考基因组尚未完成校验",
+            "The reference has not been verified yet",
+        ));
+    }
+    if !Path::new(&r.fasta_path).exists() {
+        return Err(AppError::new(ErrorCode::ReferenceMissing)
+            .with_messages("参考基因组 FASTA 文件已不存在", "The reference FASTA no longer exists"));
+    }
+    let rep = crate::references::match_one(app, &f.id, &rid).await?;
+    let ok = if decode {
+        rep.allows_cram_decode()
+    } else {
+        rep.allows_cram_encode()
+    };
+    if !ok {
+        return Err(AppError::new(ErrorCode::ReferenceMismatch).with_detail(format!(
+            "{}: status={} conflicts={} missing={}",
+            r.name,
+            rep.status.as_str(),
+            rep.conflicts,
+            rep.missing
+        )));
+    }
+    Ok((rid, r.fasta_path))
+}
+
+async fn output_target(app: &App, f: &FileRecord, req: &CreateJobRequest, default_name: String) -> AppResult<PathBuf> {
+    let storage: StorageSettings = app.get_setting(KEY_STORAGE).await?;
+    let dir = req
+        .output_dir
+        .clone()
+        .filter(|d| !d.trim().is_empty())
+        .or_else(|| (!storage.output_dir.is_empty()).then(|| storage.output_dir.clone()))
+        .unwrap_or_else(|| {
+            Path::new(&f.path)
+                .parent()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default()
+        });
+    let name = req
+        .output_name
+        .clone()
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or(default_name);
+    let out = app.policy.check_new_file(&Path::new(&dir).join(name.trim()))?;
+    if out.exists() {
+        return Err(AppError::new(ErrorCode::OutputExists).with_detail(redact_path(&out)));
+    }
+    if genome_core::paths::canonical(Path::new(&f.path)).ok().as_deref() == Some(out.as_path()) {
+        return Err(AppError::new(ErrorCode::SameFile));
+    }
+    Ok(out)
+}
+
+/// Conservative output size estimate (bytes) — shown as an estimate only.
+fn estimate_output(kind: JobKind, input: &FileRecord) -> u64 {
+    let s = input.byte_size as f64;
+    let factor = match (kind, input.format) {
+        (JobKind::CramToBam, _) => 3.0,
+        (JobKind::BamToCram, _) => 0.8,
+        (JobKind::ToFastq, FileFormat::Cram) => 5.0,
+        (JobKind::ToFastq, _) => 2.0,
+        (JobKind::BamToSam, FileFormat::Cram) => 12.0,
+        (JobKind::BamToSam, _) => 5.0,
+        (JobKind::SamToBam, _) => 0.5,
+        (JobKind::VcfBgzip, FileFormat::Vcf) => 0.5,
+        (JobKind::VcfBgzip, _) => 1.3,
+        _ => 0.05,
+    };
+    (s * factor) as u64
+}
+
+async fn check_space(app: &App, dir: &Path, needed: u64) -> AppResult<()> {
+    let storage: StorageSettings = app.get_setting(KEY_STORAGE).await?;
+    if let Some((_, avail)) = crate::volume_space(dir) {
+        if avail < needed.saturating_add(storage.low_water_bytes) {
+            return Err(AppError::new(ErrorCode::DiskSpaceLow).with_detail(format!(
+                "estimated {} needed + {} reserve, {} available",
+                genome_core::units::format_bytes_iec(needed),
+                genome_core::units::format_bytes_iec(storage.low_water_bytes),
+                genome_core::units::format_bytes_iec(avail)
+            )));
+        }
+    }
+    Ok(())
+}
+
+async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
+    use FileFormat::*;
+    let perf: PerformanceSettings = app.get_setting(KEY_PERFORMANCE).await?;
+    let threads = perf.effective_threads(req.threads);
+    let create_index = req.create_index.unwrap_or(true);
+    let quickcheck_after = req.quickcheck_after.unwrap_or(true);
+    let mut params = json!({
+        "request": req,
+        "threads": threads,
+        "create_index": create_index,
+        "quickcheck_after": quickcheck_after,
+    });
+
+    if req.kind == JobKind::ReferenceImport {
+        let rid = req
+            .reference_id
+            .clone()
+            .ok_or_else(|| AppError::invalid("缺少参考基因组", "Missing reference"))?;
+        let r = crate::references::get(app, &rid).await?;
+        let src = req
+            .source_path
+            .clone()
+            .ok_or_else(|| AppError::invalid("缺少源文件", "Missing source"))?;
+        let src_size = std::fs::metadata(&src)?.len();
+        if src != r.fasta_path {
+            // decompression target in the references directory
+            check_space(app, &app.cfg.references_dir(), src_size.saturating_mul(4)).await?;
+        }
+        params["reference_id"] = json!(rid);
+        params["source_path"] = json!(src);
+        params["fasta_path"] = json!(r.fasta_path);
+        params["checksum_algo"] = json!(req.checksum_algo);
+        params["checksum_expected"] = json!(req.checksum_expected);
+        return Ok(Planned {
+            title: format!("导入参考基因组 / Import reference: {}", r.name),
+            input_file_id: None,
+            input_path: Some(src),
+            output_path: Some(r.fasta_path.clone()),
+            progress_kind: ProgressKind::Exact,
+            params,
+        });
+    }
+
+    let f = file_of(app, req).await?;
+    let stem = stem_of(&f.display_name);
+    let mut progress_kind = ProgressKind::Estimated;
+    let mut output: Option<PathBuf> = None;
+
+    match req.kind {
+        JobKind::Quickcheck => {
+            require_format(&f, &[Cram, Bam, Sam])?;
+            progress_kind = ProgressKind::Unsupported;
+        }
+        JobKind::Index | JobKind::Faidx => {
+            let idx = match f.format {
+                Bam => {
+                    let max_len = f
+                        .header
+                        .as_ref()
+                        .map(|h| h.sequences.iter().map(|s| s.length).max().unwrap_or(0))
+                        .unwrap_or(0);
+                    let csi = req.csi.unwrap_or(false) || needs_csi(max_len);
+                    params["csi"] = json!(csi);
+                    format!("{}{}", f.path, if csi { ".csi" } else { ".bai" })
+                }
+                Cram => format!("{}.crai", f.path),
+                VcfGz if f.bgzf => format!("{}.tbi", f.path),
+                VcfGz => {
+                    return Err(AppError::new(ErrorCode::FormatUnsupported).with_messages(
+                        "该 VCF.gz 不是 BGZF 压缩，需先执行“VCF → BGZF VCF”再建索引",
+                        "This VCF.gz is not BGZF compressed; run 'VCF → BGZF VCF' first",
+                    ))
+                }
+                Fasta => format!("{}.fai", f.path),
+                FastaGz if f.bgzf => format!("{}.fai", f.path),
+                _ => return Err(AppError::new(ErrorCode::FormatUnsupported).with_detail(f.format.as_str())),
+            };
+            let idx = app.policy.check_new_file(Path::new(&idx))?;
+            if idx.exists() {
+                return Err(AppError::new(ErrorCode::OutputExists).with_detail(redact_path(&idx)));
+            }
+            // (indexing CRAM reads container boundaries only; no reference needed)
+            output = Some(idx);
+        }
+        JobKind::CramToBam => {
+            require_format(&f, &[Cram])?;
+            let (rid, rpath) = checked_reference(app, &f, req, true).await?;
+            params["reference_id"] = json!(rid);
+            params["reference_path"] = json!(rpath);
+            output = Some(output_target(app, &f, req, format!("{stem}.bam")).await?);
+        }
+        JobKind::BamToCram => {
+            require_format(&f, &[Bam, Sam])?;
+            let (rid, rpath) = checked_reference(app, &f, req, false).await?;
+            params["reference_id"] = json!(rid);
+            params["reference_path"] = json!(rpath);
+            output = Some(output_target(app, &f, req, format!("{stem}.cram")).await?);
+        }
+        JobKind::BamToSam => {
+            require_format(&f, &[Bam, Cram])?;
+            if f.format == Cram {
+                let (rid, rpath) = checked_reference(app, &f, req, true).await?;
+                params["reference_id"] = json!(rid);
+                params["reference_path"] = json!(rpath);
+            }
+            output = Some(output_target(app, &f, req, format!("{stem}.sam")).await?);
+        }
+        JobKind::SamToBam => {
+            require_format(&f, &[Sam])?;
+            output = Some(output_target(app, &f, req, format!("{stem}.bam")).await?);
+        }
+        JobKind::ToFastq => {
+            require_format(&f, &[Bam, Cram, Sam])?;
+            if f.format == Cram {
+                let (rid, rpath) = checked_reference(app, &f, req, true).await?;
+                params["reference_id"] = json!(rid);
+                params["reference_path"] = json!(rpath);
+            }
+            let base = req
+                .output_name
+                .clone()
+                .filter(|n| !n.trim().is_empty())
+                .map(|n| stem_of(n.trim()))
+                .unwrap_or(stem.clone());
+            let r1 = output_target(
+                app,
+                &f,
+                &CreateJobRequest {
+                    output_name: Some(format!("{base}_R1.fastq.gz")),
+                    ..req.clone()
+                },
+                String::new(),
+            )
+            .await?;
+            let dir = r1.parent().unwrap_or(Path::new(".")).to_path_buf();
+            let mut outs = vec![r1.clone()];
+            for suffix in ["R2", "other", "singleton"] {
+                let p = app
+                    .policy
+                    .check_new_file(&dir.join(format!("{base}_{suffix}.fastq.gz")))?;
+                if p.exists() {
+                    return Err(AppError::new(ErrorCode::OutputExists).with_detail(redact_path(&p)));
+                }
+                outs.push(p);
+            }
+            params["outputs"] = json!(outs.iter().map(|p| p.to_string_lossy().to_string()).collect::<Vec<_>>());
+            output = Some(r1);
+        }
+        JobKind::VcfBgzip => {
+            require_format(&f, &[Vcf, VcfGz])?;
+            if f.format == VcfGz && f.bgzf {
+                return Err(AppError::invalid(
+                    "该文件已经是 BGZF 压缩，可直接建索引",
+                    "Already BGZF compressed; you can index it directly",
+                ));
+            }
+            let name = if f.format == VcfGz {
+                format!("{stem}.bgzf.vcf.gz")
+            } else {
+                format!("{stem}.vcf.gz")
+            };
+            output = Some(output_target(app, &f, req, name).await?);
+        }
+        JobKind::Flagstat | JobKind::Stats | JobKind::Coverage => {
+            require_format(&f, &[Bam, Cram, Sam])?;
+            if f.format == Cram {
+                let (rid, rpath) = checked_reference(app, &f, req, true).await?;
+                params["reference_id"] = json!(rid);
+                params["reference_path"] = json!(rpath);
+            }
+            if req.kind == JobKind::Coverage && f.sort_order.as_deref() != Some("coordinate") {
+                return Err(AppError::invalid(
+                    "覆盖度统计需要按坐标排序的文件",
+                    "Coverage requires a coordinate-sorted file",
+                ));
+            }
+        }
+        JobKind::Sha256 => progress_kind = ProgressKind::Exact,
+        JobKind::Extract | JobKind::ReferenceImport => {
+            return Err(AppError::invalid(
+                "此任务类型不能直接创建",
+                "This job type cannot be created directly",
+            ))
+        }
+    }
+
+    if let Some(out) = &output {
+        if req.kind.produces_output() {
+            check_space(
+                app,
+                out.parent().unwrap_or(Path::new(".")),
+                estimate_output(req.kind, &f),
+            )
+            .await?;
+            params["estimated_output_bytes"] = json!(estimate_output(req.kind, &f));
+        }
+    }
+    params["file_id"] = json!(f.id);
+    params["input_format"] = json!(f.format.as_str());
+    Ok(Planned {
+        title: format!("{} · {}", kind_title(req.kind), f.display_name),
+        input_file_id: Some(f.id.clone()),
+        input_path: Some(f.path.clone()),
+        output_path: output.map(|p| p.to_string_lossy().to_string()),
+        progress_kind,
+        params,
+    })
+}
+
+pub fn kind_title(k: JobKind) -> &'static str {
+    match k {
+        JobKind::Quickcheck => "快速检查 Quickcheck",
+        JobKind::Index => "创建索引 Index",
+        JobKind::Faidx => "FASTA 索引 faidx",
+        JobKind::CramToBam => "CRAM → BAM",
+        JobKind::BamToCram => "BAM → CRAM",
+        JobKind::ToFastq => "提取 FASTQ",
+        JobKind::BamToSam => "BAM → SAM",
+        JobKind::SamToBam => "SAM → BAM",
+        JobKind::VcfBgzip => "VCF → BGZF",
+        JobKind::Flagstat => "Flagstat",
+        JobKind::Stats => "测序统计 Stats",
+        JobKind::Coverage => "覆盖度 Coverage",
+        JobKind::Sha256 => "SHA-256",
+        JobKind::ReferenceImport => "参考导入",
+        JobKind::Extract => "解压",
+    }
+}
+
+// --------------------------------------------------------------- public API
+
+pub async fn create(app: &Arc<App>, req: CreateJobRequest) -> AppResult<Job> {
+    let p = plan(app, &req).await?;
+    let new = NewJob {
+        kind: req.kind,
+        title: p.title,
+        input_file_id: p.input_file_id,
+        input_path: p.input_path,
+        output_path: p.output_path,
+        params: p.params,
+        progress_kind: p.progress_kind,
+        client_request_id: req.client_request_id.clone(),
+    };
+    let (job, created) = app.db.call(move |c| store::insert(c, &new)).await?;
+    if !created {
+        return Ok(job);
+    }
+    let id = job.id.clone();
+    let job = app
+        .db
+        .call(move |c| {
+            store::transition(c, &id, JobState::Validating, "validated", None)?;
+            store::transition(c, &id, JobState::Queued, "queued", None)
+        })
+        .await?;
+    app.emit(Event::JobUpdated(job.clone()));
+    spawn_run(app.clone(), job.id.clone());
+    Ok(job)
+}
+
+pub async fn get(app: &App, id: &str) -> AppResult<Job> {
+    let id = id.to_string();
+    app.db
+        .call(move |c| store::get(c, &id))
+        .await?
+        .ok_or_else(AppError::not_found)
+}
+
+pub async fn cancel(app: &App, id: &str) -> AppResult<Job> {
+    let job = get(app, id).await?;
+    if job.state.is_terminal() {
+        return Err(AppError::new(ErrorCode::Conflict).with_messages("任务已结束", "The job has already finished"));
+    }
+    let jid = id.to_string();
+    let job = app
+        .db
+        .call(move |c| store::transition(c, &jid, JobState::CancelRequested, "cancel_requested", None))
+        .await?;
+    app.jobs.token(id).cancel();
+    app.emit(Event::JobUpdated(job.clone()));
+    Ok(job)
+}
+
+/// Re-run a failed/cancelled/interrupted job with the same request.
+pub async fn retry(app: &Arc<App>, id: &str) -> AppResult<Job> {
+    let job = get(app, id).await?;
+    if !matches!(
+        job.state,
+        JobState::Failed | JobState::Cancelled | JobState::Interrupted
+    ) {
+        return Err(AppError::new(ErrorCode::Conflict).with_messages(
+            "只有失败、取消或中断的任务可以重试",
+            "Only failed, cancelled or interrupted jobs can be retried",
+        ));
+    }
+    let mut req: CreateJobRequest = serde_json::from_value(job.params["request"].clone()).unwrap_or_default();
+    req.client_request_id = None;
+    if job.kind == JobKind::ReferenceImport {
+        req.source_path = job.params["source_path"].as_str().map(String::from);
+        req.checksum_algo = job.params["checksum_algo"].as_str().map(String::from);
+        req.checksum_expected = job.params["checksum_expected"].as_str().map(String::from);
+        let rid = req.reference_id.clone().unwrap_or_default();
+        app.db
+            .call(move |c| genome_storage::references::set_status(c, &rid, ValidationStatus::Pending))
+            .await?;
+    }
+    create(app, req).await
+}
+
+pub async fn recover(app: &Arc<App>) -> AppResult<()> {
+    let requeue = app.db.call(|c| store::recover_after_restart(c)).await?;
+    for id in requeue {
+        let jid = id.clone();
+        let res = app
+            .db
+            .call(move |c| {
+                let j = store::get(c, &jid)?.ok_or_else(AppError::not_found)?;
+                if j.state == JobState::Created {
+                    store::transition(c, &jid, JobState::Validating, "requeued", None)?;
+                }
+                let j = store::get(c, &jid)?.ok_or_else(AppError::not_found)?;
+                if j.state != JobState::Queued {
+                    store::transition(c, &jid, JobState::Queued, "requeued", None)?;
+                }
+                Ok(())
+            })
+            .await;
+        if res.is_ok() {
+            spawn_run(app.clone(), id);
+        }
+    }
+    Ok(())
+}
+
+pub fn spawn_monitor_loop(app: &Arc<App>) {
+    let app = app.clone();
+    tokio::spawn(async move {
+        let mut was_active = false;
+        loop {
+            tokio::select! {
+                _ = app.shutdown.cancelled() => break,
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
+            let active = app.jobs.running();
+            if active > 0 {
+                if !was_active {
+                    app.monitor.clear_history();
+                }
+                let s = {
+                    let app = app.clone();
+                    tokio::task::spawn_blocking(move || app.monitor.sample(active)).await
+                };
+                if let Ok(s) = s {
+                    app.emit(Event::Monitor(s));
+                }
+                was_active = true;
+            } else if was_active {
+                was_active = false;
+                app.emit(Event::MonitorIdle);
+            }
+        }
+    });
+}
+
+// --------------------------------------------------------------- execution
+
+enum Fail {
+    Cancelled,
+    Error(AppError),
+}
+
+impl From<AppError> for Fail {
+    fn from(e: AppError) -> Self {
+        Fail::Error(e)
+    }
+}
+
+impl From<std::io::Error> for Fail {
+    fn from(e: std::io::Error) -> Self {
+        if e.kind() == std::io::ErrorKind::Interrupted {
+            Fail::Cancelled
+        } else {
+            Fail::Error(e.into())
+        }
+    }
+}
+
+type FResult<T> = Result<T, Fail>;
+
+struct Ctx {
+    app: Arc<App>,
+    job: Job,
+    cancel: CancellationToken,
+    parts: Mutex<Vec<PathBuf>>,
+    commands: Mutex<Vec<String>>,
+}
+
+impl Ctx {
+    fn param_str(&self, k: &str) -> Option<String> {
+        self.job.params.get(k).and_then(Value::as_str).map(String::from)
+    }
+
+    fn threads(&self) -> u32 {
+        self.job.params.get("threads").and_then(Value::as_u64).unwrap_or(1) as u32
+    }
+
+    fn flag(&self, k: &str) -> bool {
+        self.job.params.get(k).and_then(Value::as_bool).unwrap_or(false)
+    }
+
+    fn part_for(&self, out: &Path) -> PathBuf {
+        let p = part_path(out, &self.job.id);
+        self.parts.lock().unwrap_or_else(|x| x.into_inner()).push(p.clone());
+        p
+    }
+
+    /// `.<job>.part.<name>` — keeps the extension for tools that infer the
+    /// output format from the file name (samtools fastq, bgzip).
+    fn part_keep_ext(&self, out: &Path) -> PathBuf {
+        let name = out
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let short = self.job.id.get(..8).unwrap_or(&self.job.id);
+        let p = out.with_file_name(format!(".{short}.part.{name}"));
+        self.parts.lock().unwrap_or_else(|x| x.into_inner()).push(p.clone());
+        p
+    }
+
+    async fn stage(&self, stage: &str, kind: ProgressKind, value: Option<f64>) {
+        let (id, st) = (self.job.id.clone(), stage.to_string());
+        if let Ok(Some(j)) = self
+            .app
+            .db
+            .call(move |c| {
+                store::update_progress(c, &id, Some(&st), kind, value, None)?;
+                store::add_event(c, &id, None, None, &format!("stage:{st}"), None)?;
+                store::get(c, &id)
+            })
+            .await
+        {
+            self.app.emit(Event::JobUpdated(j));
+        }
+    }
+
+    async fn set_state(&self, to: JobState, code: &str) -> AppResult<()> {
+        let (id, code) = (self.job.id.clone(), code.to_string());
+        let j = self
+            .app
+            .db
+            .call(move |c| store::transition(c, &id, to, &code, None))
+            .await?;
+        self.app.emit(Event::JobUpdated(j));
+        Ok(())
+    }
+
+    /// Run tools with progress estimation from the input read position
+    /// and the size of the files being written.
+    async fn run_tools(
+        &self,
+        cmds: Vec<ToolCommand>,
+        stage: &str,
+        progress_input: Option<PathBuf>,
+        watch: Vec<PathBuf>,
+    ) -> FResult<RunOutput> {
+        let summary = pipeline_summary(&cmds);
+        {
+            let joined = {
+                let mut all = self.commands.lock().unwrap_or_else(|x| x.into_inner());
+                all.push(summary);
+                all.join("\n")
+            };
+            let tools = json!(self.app.engines.read().await.clone());
+            let id = self.job.id.clone();
+            let _ = self
+                .app
+                .db
+                .call(move |c| store::set_command(c, &id, &joined, &tools))
+                .await;
+        }
+        self.stage(stage, self.job.progress_kind, None).await;
+        let mut redact: Vec<String> = cmds
+            .iter()
+            .flat_map(|c| c.args.iter().map(|a| a.to_string_lossy().to_string()))
+            .filter(|a| Path::new(a).is_absolute())
+            .collect();
+        redact.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        let pids: Arc<Mutex<Vec<u32>>> = Default::default();
+        let pids2 = pids.clone();
+        let app = self.app.clone();
+        let job_id = self.job.id.clone();
+        let input_size = progress_input
+            .as_ref()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let ticker_stop = CancellationToken::new();
+        let ticker = {
+            let stop = ticker_stop.clone();
+            let pids = pids.clone();
+            let app = self.app.clone();
+            let job_id = self.job.id.clone();
+            let stage = stage.to_string();
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        _ = stop.cancelled() => break,
+                        _ = tokio::time::sleep(Duration::from_millis(1500)) => {}
+                    }
+                    let first = pids.lock().unwrap_or_else(|x| x.into_inner()).first().copied();
+                    let fraction = match (first, &progress_input) {
+                        (Some(pid), Some(inp)) if input_size > 0 => crate::monitor::input_position(pid, inp)
+                            .map(|pos| (pos as f64 / input_size as f64).min(0.99)),
+                        _ => None,
+                    };
+                    let written: u64 = watch
+                        .iter()
+                        .filter_map(|p| std::fs::metadata(p).ok())
+                        .map(|m| m.len())
+                        .sum();
+                    let (id, st) = (job_id.clone(), stage.clone());
+                    let kind = if fraction.is_some() {
+                        ProgressKind::Estimated
+                    } else {
+                        ProgressKind::Unsupported
+                    };
+                    if let Ok(Some(j)) = app
+                        .db
+                        .call(move |c| {
+                            store::update_progress(c, &id, Some(&st), kind, fraction, Some(written))?;
+                            store::get(c, &id)
+                        })
+                        .await
+                    {
+                        app.emit(Event::JobUpdated(j));
+                    }
+                }
+            })
+        };
+        let res = genome_tools::run(cmds, self.cancel.clone(), redact, move |p| {
+            app.monitor.register_job(&job_id, p.clone());
+            *pids2.lock().unwrap_or_else(|x| x.into_inner()) = p;
+        })
+        .await;
+        ticker_stop.cancel();
+        let _ = ticker.await;
+        self.app.monitor.unregister_job(&self.job.id);
+        match res {
+            Ok(out) => {
+                if !out.stderr_tail.is_empty() {
+                    let (id, tail) = (self.job.id.clone(), out.stderr_tail.clone());
+                    let _ = self
+                        .app
+                        .db
+                        .call(move |c| store::add_event(c, &id, None, None, "tool_stderr", Some(json!(tail))))
+                        .await;
+                }
+                if out.success() {
+                    Ok(out)
+                } else {
+                    Err(Fail::Error(AppError::new(ErrorCode::EngineFailed).with_detail(
+                        format!(
+                        "exit code {}: {}",
+                        out.code,
+                        out.stderr_tail.iter().rev().take(5).rev().cloned().collect::<Vec<_>>().join(" | ")
+                    ),
+                    )))
+                }
+            }
+            Err(RunError::Cancelled { .. }) => Err(Fail::Cancelled),
+            Err(e) => Err(Fail::Error(
+                AppError::new(ErrorCode::EngineFailed).with_detail(e.to_string()),
+            )),
+        }
+    }
+
+    fn check_cancel(&self) -> FResult<()> {
+        if self.cancel.is_cancelled() {
+            Err(Fail::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Move `part` to `final_path` without ever overwriting an existing file.
+fn finalize(part: &Path, final_path: &Path) -> AppResult<()> {
+    if final_path.exists() {
+        return Err(AppError::new(ErrorCode::OutputExists).with_detail(redact_path(final_path)));
+    }
+    match std::fs::hard_link(part, final_path) {
+        Ok(()) => {
+            std::fs::remove_file(part)?;
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(AppError::new(ErrorCode::OutputExists).with_detail(redact_path(final_path)))
+        }
+        // File systems without hard links (FAT/exFAT): checked rename.
+        Err(_) => std::fs::rename(part, final_path).map_err(AppError::from),
+    }
+}
+
+fn spawn_run(app: Arc<App>, id: String) {
+    tokio::spawn(async move {
+        if let Err(e) = run(app, id.clone()).await {
+            tracing::error!(job = %id, error = %e, "job runner failed");
+        }
+    });
+}
+
+async fn run(app: Arc<App>, id: String) -> AppResult<()> {
+    let token = app.jobs.token(&id);
+    let job = get(&app, &id).await?;
+    let sem = if job.kind.is_cpu_heavy() {
+        app.jobs.cpu.clone()
+    } else {
+        app.jobs.io.clone()
+    };
+    let permit = tokio::select! {
+        p = sem.acquire_owned() => p.ok(),
+        _ = token.cancelled() => None,
+    };
+    let job = get(&app, &id).await?;
+    if permit.is_none() || matches!(job.state, JobState::CancelRequested | JobState::Cancelling) {
+        let jid = id.clone();
+        if let Ok(j) = app
+            .db
+            .call(move |c| store::transition(c, &jid, JobState::Cancelled, "cancelled_before_start", None))
+            .await
+        {
+            app.emit(Event::JobUpdated(j));
+        }
+        app.jobs.forget(&id);
+        return Ok(());
+    }
+    let jid = id.clone();
+    let job = app
+        .db
+        .call(move |c| store::transition(c, &jid, JobState::Running, "started", None))
+        .await?;
+    app.emit(Event::JobUpdated(job.clone()));
+    app.jobs.running.fetch_add(1, Ordering::Relaxed);
+
+    let ctx = Ctx {
+        app: app.clone(),
+        job,
+        cancel: token,
+        parts: Mutex::new(vec![]),
+        commands: Mutex::new(vec![]),
+    };
+    let result = execute(&ctx).await;
+    app.jobs.running.fetch_sub(1, Ordering::Relaxed);
+    drop(permit);
+
+    // Remove this job's temporary files (never anything else).
+    for p in ctx.parts.lock().unwrap_or_else(|x| x.into_inner()).iter() {
+        if p.exists() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    let jid = id.clone();
+    let final_job = match result {
+        Ok(res) => {
+            app.db
+                .call(move |c| {
+                    store::set_result(c, &jid, &res)?;
+                    store::update_progress(c, &jid, Some("done"), ProgressKind::Exact, Some(1.0), None)?;
+                    let j = store::get(c, &jid)?.ok_or_else(AppError::not_found)?;
+                    if j.state == JobState::CancelRequested {
+                        // finished before the cancel could take effect
+                        store::transition(c, &jid, JobState::Cancelled, "finished_after_cancel", None)
+                    } else {
+                        store::transition(c, &jid, JobState::Completed, "completed", None)
+                    }
+                })
+                .await?
+        }
+        Err(Fail::Cancelled) => {
+            app.db
+                .call(move |c| {
+                    let j = store::get(c, &jid)?.ok_or_else(AppError::not_found)?;
+                    if j.state != JobState::CancelRequested {
+                        store::transition(c, &jid, JobState::CancelRequested, "cancel_requested", None)?;
+                    }
+                    store::transition(c, &jid, JobState::Cancelling, "cleaning_up", None)?;
+                    store::transition(c, &jid, JobState::Cancelled, "cancelled", None)
+                })
+                .await?
+        }
+        Err(Fail::Error(e)) => {
+            let code = e.code.as_str().to_string();
+            let msg = match &e.detail {
+                Some(d) => format!("{} / {} ({d})", e.message_zh, e.message_en),
+                None => format!("{} / {}", e.message_zh, e.message_en),
+            };
+            app.db
+                .call(move |c| {
+                    store::set_error(c, &jid, &code, &msg)?;
+                    store::transition(c, &jid, JobState::Failed, "failed", Some(json!({"code": code})))
+                })
+                .await?
+        }
+    };
+    app.emit(Event::JobUpdated(final_job));
+    app.jobs.forget(&id);
+    Ok(())
+}
+
+async fn execute(ctx: &Ctx) -> FResult<Value> {
+    let app = &ctx.app;
+    let kind = ctx.job.kind;
+    if kind == JobKind::ReferenceImport {
+        return reference_import(ctx).await;
+    }
+    let file_id = ctx
+        .param_str("file_id")
+        .ok_or_else(|| AppError::invalid("缺少文件", "missing file"))?;
+    let f = crate::files::get(app, &file_id).await?;
+    let input = PathBuf::from(&f.path);
+    let tools = app.tools().await?;
+    let threads = ctx.threads();
+    let reference = ctx.param_str("reference_path").map(PathBuf::from);
+    let output = ctx.job.output_path.as_ref().map(PathBuf::from);
+
+    match kind {
+        JobKind::Quickcheck => {
+            let r = genome_tools::run(
+                vec![tools.quickcheck(&input)],
+                ctx.cancel.clone(),
+                vec![f.path.clone()],
+                |_| {},
+            )
+            .await;
+            let out = match r {
+                Ok(o) => o,
+                Err(RunError::Cancelled { .. }) => return Err(Fail::Cancelled),
+                Err(e) => return Err(AppError::new(ErrorCode::EngineFailed).with_detail(e.to_string()).into()),
+            };
+            let passed = out.success();
+            let status = if passed {
+                QuickcheckStatus::Passed
+            } else {
+                QuickcheckStatus::Failed
+            };
+            let fid = f.id.clone();
+            app.db
+                .call(move |c| genome_storage::files::set_quickcheck(c, &fid, status))
+                .await?;
+            app.emit(Event::FilesChanged);
+            Ok(json!({
+                "passed": passed,
+                "note_zh": "基本结构检查，不代表整份文件完全无损",
+                "note_en": "Basic structural check only; does not prove the whole file is intact",
+                "messages": out.stderr_tail,
+            }))
+        }
+        JobKind::Index | JobKind::Faidx => {
+            let idx = output.clone().ok_or_else(|| AppError::internal("index path"))?;
+            match f.format {
+                FileFormat::Bam | FileFormat::Cram => {
+                    let part = ctx.part_for(&idx);
+                    ctx.run_tools(
+                        vec![tools.index(&input, &part, ctx.flag("csi"), threads)],
+                        "indexing",
+                        Some(input.clone()),
+                        vec![part.clone()],
+                    )
+                    .await?;
+                    finalize(&part, &idx)?;
+                }
+                FileFormat::VcfGz => {
+                    let cmd = tools
+                        .tabix_vcf(&input)
+                        .ok_or_else(|| AppError::new(ErrorCode::EngineNotFound).with_detail("tabix"))?;
+                    ctx.run_tools(vec![cmd], "indexing", Some(input.clone()), vec![])
+                        .await?;
+                }
+                _ => {
+                    ctx.run_tools(vec![tools.faidx(&input)], "indexing", Some(input.clone()), vec![])
+                        .await?;
+                }
+            }
+            let (fid, ip) = (f.id.clone(), idx.to_string_lossy().to_string());
+            app.db
+                .call(move |c| genome_storage::files::set_index_path(c, &fid, Some(&ip)))
+                .await?;
+            app.emit(Event::FilesChanged);
+            Ok(json!({"index": redact_path(&idx)}))
+        }
+        JobKind::CramToBam | JobKind::BamToCram | JobKind::BamToSam | JobKind::SamToBam => {
+            let out = output.ok_or_else(|| AppError::internal("output path"))?;
+            let part = ctx.part_for(&out);
+            let cmd = match kind {
+                JobKind::CramToBam => tools.cram_to_bam(
+                    &input,
+                    reference
+                        .as_deref()
+                        .ok_or_else(|| AppError::new(ErrorCode::ReferenceMissing))?,
+                    &part,
+                    threads,
+                ),
+                JobKind::BamToCram => tools.to_cram(
+                    &input,
+                    reference
+                        .as_deref()
+                        .ok_or_else(|| AppError::new(ErrorCode::ReferenceMissing))?,
+                    &part,
+                    threads,
+                ),
+                JobKind::BamToSam => tools.to_sam(&input, reference.as_deref(), &part, threads),
+                _ => tools.sam_to_bam(&input, &part, threads),
+            };
+            ctx.run_tools(vec![cmd], "converting", Some(input.clone()), vec![part.clone()])
+                .await?;
+            ctx.check_cancel()?;
+            ctx.set_state(JobState::Verifying, "verifying").await?;
+            if ctx.flag("quickcheck_after") {
+                ctx.run_tools(vec![tools.quickcheck(&part)], "quickcheck", None, vec![])
+                    .await?;
+            }
+            finalize(&part, &out)?;
+            let mut result = json!({"output": redact_path(&out), "bytes": std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0), "quickcheck": ctx.flag("quickcheck_after")});
+            let sorted = f.sort_order.as_deref() == Some("coordinate");
+            if ctx.flag("create_index") && matches!(kind, JobKind::CramToBam | JobKind::BamToCram | JobKind::SamToBam) {
+                if sorted {
+                    let max_len = f
+                        .header
+                        .as_ref()
+                        .map(|h| h.sequences.iter().map(|s| s.length).max().unwrap_or(0))
+                        .unwrap_or(0);
+                    let csi = kind != JobKind::BamToCram && needs_csi(max_len);
+                    let ext = if kind == JobKind::BamToCram {
+                        ".crai"
+                    } else if csi {
+                        ".csi"
+                    } else {
+                        ".bai"
+                    };
+                    let idx = PathBuf::from(format!("{}{ext}", out.to_string_lossy()));
+                    if !idx.exists() {
+                        let ipart = ctx.part_for(&idx);
+                        ctx.run_tools(
+                            vec![tools.index(&out, &ipart, csi, threads)],
+                            "indexing",
+                            Some(out.clone()),
+                            vec![ipart.clone()],
+                        )
+                        .await?;
+                        finalize(&ipart, &idx)?;
+                        result["index"] = json!(redact_path(&idx));
+                    }
+                } else {
+                    result["index_skipped"] = json!("input is not coordinate-sorted");
+                }
+            }
+            // Register the new output so it appears in the file list.
+            // (registration also matches it against verified references)
+            if let Ok(rec) = crate::files::register(app, &out.to_string_lossy(), false).await {
+                result["output_file_id"] = json!(rec.id);
+            }
+            Ok(result)
+        }
+        JobKind::ToFastq => {
+            let outs: Vec<PathBuf> = ctx
+                .job
+                .params
+                .get("outputs")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(PathBuf::from).collect())
+                .unwrap_or_default();
+            if outs.len() != 4 {
+                return Err(AppError::internal("fastq outputs").into());
+            }
+            let parts: Vec<PathBuf> = outs.iter().map(|o| ctx.part_keep_ext(o)).collect();
+            let fq = FastqOutputs {
+                r1: parts[0].clone(),
+                r2: parts[1].clone(),
+                other: parts[2].clone(),
+                singleton: parts[3].clone(),
+            };
+            let dir = outs[0].parent().unwrap_or(Path::new(".")).to_path_buf();
+            let short = ctx.job.id.get(..8).unwrap_or(&ctx.job.id).to_string();
+            let tmp_prefix = dir.join(format!(".{short}.collate"));
+            let out = ctx
+                .run_tools(
+                    tools.to_fastq(&input, reference.as_deref(), &fq, &tmp_prefix, threads),
+                    "extracting_fastq",
+                    Some(input.clone()),
+                    parts.clone(),
+                )
+                .await;
+            // collate temp files
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                for e in rd.flatten() {
+                    if e.file_name()
+                        .to_string_lossy()
+                        .starts_with(&format!(".{short}.collate"))
+                    {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+            }
+            let out = out?;
+            ctx.check_cancel()?;
+            ctx.set_state(JobState::Verifying, "verifying").await?;
+            for (p, o) in parts.iter().zip(&outs) {
+                finalize(p, o)?;
+            }
+            let processed = out.stderr_tail.iter().find_map(|l| {
+                l.split("processed ")
+                    .nth(1)
+                    .and_then(|r| r.split_whitespace().next())
+                    .and_then(|n| n.parse::<u64>().ok())
+            });
+            for o in &outs[..2] {
+                let _ = crate::files::register(app, &o.to_string_lossy(), false).await;
+            }
+            Ok(json!({
+                "outputs": outs.iter().map(|o| json!({"name": redact_path(o), "bytes": std::fs::metadata(o).map(|m| m.len()).unwrap_or(0)})).collect::<Vec<_>>(),
+                "reads_processed": processed,
+                "note_zh": "FASTQ 由比对文件重建，无法恢复原始仪器元数据或已丢失的质量值",
+                "note_en": "FASTQ rebuilt from alignments; original instrument metadata/qualities lost earlier cannot be restored",
+            }))
+        }
+        JobKind::VcfBgzip => {
+            let out = output.ok_or_else(|| AppError::internal("output path"))?;
+            let part = ctx.part_keep_ext(&out);
+            let cmds = tools
+                .vcf_to_bgzf(&input, f.format == FileFormat::VcfGz, &part, threads)
+                .ok_or_else(|| AppError::new(ErrorCode::EngineNotFound).with_detail("bgzip"))?;
+            ctx.run_tools(cmds, "compressing", Some(input.clone()), vec![part.clone()])
+                .await?;
+            ctx.set_state(JobState::Verifying, "verifying").await?;
+            finalize(&part, &out)?;
+            let mut result = json!({"output": redact_path(&out)});
+            if ctx.flag("create_index") {
+                if let Some(cmd) = tools.tabix_vcf(&out) {
+                    ctx.run_tools(vec![cmd], "indexing", None, vec![]).await?;
+                    result["index"] = json!(format!("{}.tbi", redact_path(&out)));
+                }
+            }
+            if let Ok(rec) = crate::files::register(app, &out.to_string_lossy(), false).await {
+                result["output_file_id"] = json!(rec.id);
+            }
+            Ok(result)
+        }
+        JobKind::Flagstat => {
+            let out = ctx
+                .run_tools(
+                    vec![tools.flagstat(&input, reference.as_deref(), threads)],
+                    "counting",
+                    Some(input.clone()),
+                    vec![],
+                )
+                .await?;
+            let v: Value = serde_json::from_str(&out.stdout_text())
+                .map_err(|e| AppError::new(ErrorCode::EngineFailed).with_detail(e.to_string()))?;
+            let (fid, v2) = (f.id.clone(), v.clone());
+            app.db
+                .call(move |c| {
+                    genome_storage::files::merge_stats(
+                        c,
+                        &fid,
+                        "flagstat",
+                        json!({"computed_at": crate::now(), "tool": "samtools flagstat", "data": v2}),
+                    )
+                })
+                .await?;
+            app.emit(Event::FilesChanged);
+            Ok(v)
+        }
+        JobKind::Stats => {
+            let out = ctx
+                .run_tools(
+                    vec![tools.stats(&input, reference.as_deref(), threads)],
+                    "computing_stats",
+                    Some(input.clone()),
+                    vec![],
+                )
+                .await?;
+            let sn = parse_stats_sn(&out.stdout_text());
+            let v = json!(sn);
+            let (fid, v2) = (f.id.clone(), v.clone());
+            app.db
+                .call(move |c| {
+                    genome_storage::files::merge_stats(
+                        c,
+                        &fid,
+                        "stats",
+                        json!({"computed_at": crate::now(), "tool": "samtools stats", "data": v2}),
+                    )
+                })
+                .await?;
+            app.emit(Event::FilesChanged);
+            Ok(v)
+        }
+        JobKind::Coverage => {
+            let out = ctx
+                .run_tools(
+                    vec![tools.coverage(&input, reference.as_deref())],
+                    "computing_coverage",
+                    Some(input.clone()),
+                    vec![],
+                )
+                .await?;
+            let summary = parse_coverage(&out.stdout_text())
+                .ok_or_else(|| AppError::new(ErrorCode::EngineFailed).with_detail("empty coverage output"))?;
+            let v = serde_json::to_value(&summary).map_err(AppError::from)?;
+            let (fid, jid, depth, v2) = (f.id.clone(), ctx.job.id.clone(), summary.mean_depth, v.clone());
+            app.db
+                .call(move |c| {
+                    genome_storage::files::set_computed_depth(c, &fid, depth, &jid)?;
+                    genome_storage::files::merge_stats(
+                        c,
+                        &fid,
+                        "coverage",
+                        json!({"computed_at": crate::now(), "tool": "samtools coverage", "data": v2}),
+                    )
+                })
+                .await?;
+            app.emit(Event::FilesChanged);
+            Ok(json!({"mean_depth": summary.mean_depth, "scope": summary.scope, "total_length": summary.total_length}))
+        }
+        JobKind::Sha256 => {
+            ctx.stage("hashing", ProgressKind::Exact, Some(0.0)).await;
+            let hex = hash_file(ctx, &input, HashAlgo::Sha256).await?;
+            let (fid, h) = (f.id.clone(), hex.clone());
+            app.db
+                .call(move |c| genome_storage::files::set_sha256(c, &fid, &h))
+                .await?;
+            app.emit(Event::FilesChanged);
+            Ok(
+                json!({"sha256": hex, "note_zh": "全文件哈希，不等于生物学数据有效性", "note_en": "Whole-file hash; not a check of biological validity"}),
+            )
+        }
+        JobKind::ReferenceImport | JobKind::Extract => Err(AppError::internal("unreachable").into()),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum HashAlgo {
+    Sha256,
+    Md5,
+}
+
+/// Stream-hash a file with exact progress and cancellation.
+async fn hash_file(ctx: &Ctx, path: &Path, algo: HashAlgo) -> FResult<String> {
+    use sha2::Digest;
+    let total = std::fs::metadata(path)?.len().max(1);
+    let path = path.to_path_buf();
+    let cancel = ctx.cancel.clone();
+    let progress = Arc::new(Mutex::new(0u64));
+    let p2 = progress.clone();
+    let handle = tokio::task::spawn_blocking(move || -> std::io::Result<String> {
+        let mut f = std::io::BufReader::with_capacity(4 << 20, std::fs::File::open(&path)?);
+        let mut buf = vec![0u8; 4 << 20];
+        let mut sha = sha2::Sha256::new();
+        let mut md5 = md5::Md5::new();
+        let mut done = 0u64;
+        loop {
+            if cancel.is_cancelled() {
+                return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
+            }
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            match algo {
+                HashAlgo::Sha256 => sha.update(&buf[..n]),
+                HashAlgo::Md5 => md5.update(&buf[..n]),
+            }
+            done += n as u64;
+            *p2.lock().unwrap_or_else(|x| x.into_inner()) = done;
+        }
+        Ok(match algo {
+            HashAlgo::Sha256 => hex::encode(sha.finalize()),
+            HashAlgo::Md5 => hex::encode(md5.finalize()),
+        })
+    });
+    report_progress_until(ctx, handle, progress, total).await
+}
+
+/// Poll a blocking task and publish exact progress every second.
+async fn report_progress_until<T: Send + 'static>(
+    ctx: &Ctx,
+    mut handle: tokio::task::JoinHandle<std::io::Result<T>>,
+    progress: Arc<Mutex<u64>>,
+    total: u64,
+) -> FResult<T> {
+    loop {
+        tokio::select! {
+            r = &mut handle => {
+                return match r {
+                    Ok(Ok(v)) => Ok(v),
+                    Ok(Err(e)) => Err(e.into()),
+                    Err(e) => Err(AppError::internal(e).into()),
+                };
+            }
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {
+                let done = *progress.lock().unwrap_or_else(|x| x.into_inner());
+                let (id, frac) = (ctx.job.id.clone(), (done as f64 / total as f64).min(1.0));
+                if let Ok(Some(j)) = ctx.app.db.call(move |c| {
+                    store::update_progress(c, &id, None, ProgressKind::Exact, Some(frac), Some(done))?;
+                    store::get(c, &id)
+                }).await {
+                    ctx.app.emit(Event::JobUpdated(j));
+                }
+            }
+        }
+    }
+}
+
+async fn reference_import(ctx: &Ctx) -> FResult<Value> {
+    let app = &ctx.app;
+    let rid = ctx
+        .param_str("reference_id")
+        .ok_or_else(|| AppError::internal("reference id"))?;
+    let src = PathBuf::from(
+        ctx.param_str("source_path")
+            .ok_or_else(|| AppError::internal("source"))?,
+    );
+    let fasta = PathBuf::from(ctx.param_str("fasta_path").ok_or_else(|| AppError::internal("fasta"))?);
+    let set_status = |s: ValidationStatus| {
+        let rid = rid.clone();
+        async move {
+            let _ = app
+                .db
+                .call(move |c| genome_storage::references::set_status(c, &rid, s))
+                .await;
+            app.emit(Event::ReferencesChanged);
+        }
+    };
+    set_status(ValidationStatus::Validating).await;
+    let result = async {
+        let mut checksum_result = Value::Null;
+        // 1. publisher checksum of the downloaded file
+        if let (Some(algo), Some(expected)) = (ctx.param_str("checksum_algo"), ctx.param_str("checksum_expected")) {
+            ctx.stage("verifying_checksum", ProgressKind::Exact, Some(0.0)).await;
+            let a = if algo == "sha256" { HashAlgo::Sha256 } else { HashAlgo::Md5 };
+            let got = hash_file(ctx, &src, a).await?;
+            if !got.eq_ignore_ascii_case(&expected) {
+                return Err(Fail::Error(AppError::new(ErrorCode::ChecksumFailed).with_detail(format!("{algo}: expected {expected}, got {got}"))));
+            }
+            checksum_result = json!({"algo": algo, "value": got, "verified": true});
+        }
+        // 2. decompress into the references directory when needed
+        if src != fasta {
+            ctx.stage("decompressing", ProgressKind::Exact, Some(0.0)).await;
+            let part = ctx.part_for(&fasta);
+            let total = std::fs::metadata(&src)?.len().max(1);
+            let progress = Arc::new(Mutex::new(0u64));
+            let (p2, s2, part2, cancel) = (progress.clone(), src.clone(), part.clone(), ctx.cancel.clone());
+            let h = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+                struct Counting<R> { inner: R, n: Arc<Mutex<u64>>, cancel: CancellationToken }
+                impl<R: Read> Read for Counting<R> {
+                    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+                        if self.cancel.is_cancelled() {
+                            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
+                        }
+                        let k = self.inner.read(b)?;
+                        *self.n.lock().unwrap_or_else(|x| x.into_inner()) += k as u64;
+                        Ok(k)
+                    }
+                }
+                let input = Counting { inner: std::fs::File::open(&s2)?, n: p2, cancel };
+                let mut dec = flate2::read::MultiGzDecoder::new(std::io::BufReader::with_capacity(4 << 20, input));
+                let out = std::fs::OpenOptions::new().write(true).create_new(true).open(&part2)?;
+                let mut w = std::io::BufWriter::with_capacity(4 << 20, out);
+                std::io::copy(&mut dec, &mut w)?;
+                w.flush()?;
+                w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+                Ok(())
+            });
+            report_progress_until(ctx, h, progress, total).await?;
+            finalize(&part, &fasta)?;
+        }
+        ctx.check_cancel()?;
+        // 3. faidx (samtools) unless an index already exists
+        let fai = PathBuf::from(format!("{}.fai", fasta.to_string_lossy()));
+        if !fai.exists() {
+            let tools = app.tools().await?;
+            ctx.run_tools(vec![tools.faidx(&fasta)], "faidx", Some(fasta.clone()), vec![fai.clone()]).await?;
+        }
+        // 4. per-contig MD5 (SAM M5 definition)
+        ctx.stage("computing_md5", ProgressKind::Exact, Some(0.0)).await;
+        let total = std::fs::metadata(&fasta)?.len().max(1);
+        let progress = Arc::new(Mutex::new(0u64));
+        let (p2, f2, cancel) = (progress.clone(), fasta.clone(), ctx.cancel.clone());
+        let h = tokio::task::spawn_blocking(move || {
+            let r = std::io::BufReader::with_capacity(4 << 20, std::fs::File::open(&f2)?);
+            genome_core::fasta::digest_fasta(r, |n| {
+                *p2.lock().unwrap_or_else(|x| x.into_inner()) = n;
+                !cancel.is_cancelled()
+            })
+        });
+        let digests = report_progress_until(ctx, h, progress, total).await?;
+        // 5. cross-check lengths with the .fai written by samtools
+        let fai_entries = genome_core::fasta::parse_fai(&std::fs::read_to_string(&fai)?);
+        if fai_entries.len() != digests.len() || fai_entries.iter().zip(&digests).any(|(a, b)| a.name != b.name || a.length != b.length) {
+            return Err(Fail::Error(AppError::new(ErrorCode::ChecksumFailed).with_detail("FASTA index and sequence lengths disagree")));
+        }
+        let n = digests.len();
+        let total_len: u64 = digests.iter().map(|d| d.length).sum();
+        let (rid2, fai_s) = (rid.clone(), fai.to_string_lossy().to_string());
+        app.db.call(move |c| genome_storage::references::store_contigs(c, &rid2, &digests, Some(&fai_s))).await?;
+        Ok(json!({"sequences": n, "total_length": total_len, "fasta": redact_path(&fasta), "checksum": checksum_result}))
+    }
+    .await;
+    match &result {
+        Ok(_) => {
+            app.emit(Event::ReferencesChanged);
+            let app2 = app.clone();
+            tokio::spawn(async move { crate::references::rematch_unbound(&app2).await });
+        }
+        Err(_) => set_status(ValidationStatus::Failed).await,
+    }
+    result
+}
+
+pub async fn list(app: &App, group: &str, page: u32, page_size: u32) -> AppResult<(Vec<Job>, u64)> {
+    let g = group.to_string();
+    app.db.call(move |c| store::list(c, &g, page, page_size)).await
+}
+
+pub async fn events(app: &App, id: &str) -> AppResult<Vec<genome_core::model::JobEvent>> {
+    let id = id.to_string();
+    app.db.call(move |c| store::events(c, &id)).await
+}
