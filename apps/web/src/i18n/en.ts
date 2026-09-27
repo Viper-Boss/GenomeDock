@@ -228,6 +228,7 @@ const en: Shape<typeof zh> = {
     cryptoTitle: 'Crypto',
     cryptoSub: 'For supporters anywhere in the world, no bank account needed.',
     cryptoSoon: 'Address coming soon',
+    cryptoWarn: 'Send on the matching network only: USDT on TRC20 (Tron), ETH on Ethereum mainnet. Funds sent on the wrong network cannot be recovered.',
     copyAddr: 'Copy address', copied: 'Copied',
     intl: 'Sponsor from abroad',
     afterKicker: 'Our promise',

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Sponsor page and README: crypto addresses for USDT (TRC20), BTC, ETH and SOL, with QR codes and a
+  wrong-network warning.
+
 ## 0.1.0 — 2026-09-27
 
 First public preview.

@@ -224,6 +224,7 @@ export default {
     cryptoTitle: '区块链赞助',
     cryptoSub: '面向全球的支持者，无需银行账户。',
     cryptoSoon: '地址即将公布',
+    cryptoWarn: '请用与地址对应的网络转账：USDT 只支持 TRC20（Tron）网络，ETH 只支持以太坊主网。转错网络的资产无法找回。',
     copyAddr: '复制地址', copied: '已复制',
     intl: '海外赞助',
     afterKicker: '承诺',
