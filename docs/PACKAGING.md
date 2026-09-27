@@ -10,7 +10,7 @@ bash packaging/engines/build-samtools.sh <out-dir>            # 静态编译 sam
 bash packaging/engines/fetch-aria2.sh linux-x86_64 <out-dir>   # 或 linux-aarch64 / windows-x64
 ```
 Linux 在 Alpine 容器中编译为全静态二进制；Windows 在 MSYS2 MINGW64 中编译为静态 `.exe`
-（需要 zlib/bzip2/xz/libdeflate/libgnurx，`CPPFLAGS=-DLZMA_API_STATIC`）。
+（需要 zlib/bzip2/xz/libdeflate/libsystre，`CPPFLAGS=-DLZMA_API_STATIC`）。
 
 ## Windows 安装包（.exe / .msi）
 ```bash

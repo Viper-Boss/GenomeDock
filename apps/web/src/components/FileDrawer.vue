@@ -4,7 +4,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { FolderOpen, Link2, Link2Off, RefreshCw, Trash2, X } from 'lucide-vue-next'
+import { Copy, FolderOpen, Link2, Link2Off, RefreshCw, Trash2, X } from 'lucide-vue-next'
 import FormatTag from './FormatTag.vue'
 import CopyText from './CopyText.vue'
 import { api, requestId } from '../api/client'
@@ -96,6 +96,15 @@ async function downloadCandidate(resourceId: string) {
     app.fail(e)
   }
 }
+async function copyRedacted() {
+  if (!f.value) return
+  try {
+    await navigator.clipboard.writeText(f.value.path_redacted)
+    app.toast(t('common.copied'), 'ok')
+  } catch (e) {
+    app.fail(e)
+  }
+}
 const statusCls = (s: string) => ({ exact: 'ok', partial: 'warn', mismatch: 'err' })[s] ?? 'gray'
 </script>
 
@@ -160,6 +169,7 @@ const statusCls = (s: string) => ({ exact: 'ok', partial: 'warn', mismatch: 'err
         <div class="row wrap">
           <button class="btn sm" @click="router.push(`/convert?file=${f.id}`)">{{ t('files.openConvert') }}</button>
           <button v-if="isTauri()" class="btn sm" @click="revealPath(f.path)"><FolderOpen :size="14" />{{ t('files.reveal') }}</button>
+          <button class="btn sm" @click="copyRedacted"><Copy :size="14" />{{ t('files.copyPath') }}</button>
           <span class="spacer" />
           <button class="btn sm danger" @click="remove"><Trash2 :size="14" />{{ t('common.remove') }}</button>
         </div>
