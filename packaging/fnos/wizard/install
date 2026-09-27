@@ -1,0 +1,27 @@
+[
+  {
+    "stepTitle": "管理员账号 / Admin account",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "GenomeDock 通过局域网浏览器访问，必须设置管理员账号。个人基因数据只在本机处理，不会上传。/ GenomeDock is used from a browser on your LAN, so an admin account is required. Personal genome data is processed only on this NAS."
+      },
+      {
+        "type": "text",
+        "field": "wizard_admin_user",
+        "label": "用户名 / Username",
+        "initValue": "admin",
+        "rules": [{ "required": true, "message": "请输入用户名 / Username required" }]
+      },
+      {
+        "type": "password",
+        "field": "wizard_admin_password",
+        "label": "密码（至少 8 位）/ Password (min. 8)",
+        "rules": [
+          { "required": true, "message": "请输入密码 / Password required" },
+          { "min": 8, "message": "至少 8 位 / At least 8 characters" }
+        ]
+      }
+    ]
+  }
+]

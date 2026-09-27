@@ -1,0 +1,39 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Shared helpers for the fnOS lifecycle scripts. fnOS provides TRIM_* vars:
+#   TRIM_APPDEST  – installed app files (read-only program directory)
+#   TRIM_PKGVAR   – persistent per-app data directory
+#   TRIM_DATA_SHARE_PATHS / TRIM_DATA_ACCESSIBLE_PATHS – folders the user
+#                   authorised for this app (colon separated)
+APP_BIN="${TRIM_APPDEST}/bin/genomedock-server"
+DATA_DIR="${TRIM_PKGVAR}/data"
+PID_FILE="${TRIM_PKGVAR}/genomedock.pid"
+LOG_FILE="${TRIM_PKGVAR}/genomedock.log"
+PORT="${TRIM_SERVICE_PORT:-17878}"
+
+authorised_roots() {
+  local r=""
+  for v in "${TRIM_DATA_SHARE_PATHS}" "${TRIM_DATA_ACCESSIBLE_PATHS}"; do
+    [ -n "$v" ] && r="${r:+$r:}$v"
+  done
+  echo "$r"
+}
+
+# Public resources (reference genomes) go into the app's own share so the
+# user can see them in the file manager; personal data stays where it is.
+public_dir() {
+  local first="${TRIM_DATA_SHARE_PATHS%%:*}"
+  if [ -n "$first" ] && [ -d "$first" ]; then
+    echo "$first/public"
+  else
+    echo "${DATA_DIR}/public"
+  fi
+}
+
+is_running() {
+  [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE" 2>/dev/null)" 2>/dev/null
+}
+
+log() {
+  echo "$(date '+%F %T') $*" >> "$LOG_FILE"
+}

@@ -1,0 +1,15 @@
+appname=genomedock
+version=@VERSION@
+display_name=GenomeDock
+desc=开源、隐私优先的个人基因组数据管理工具：CRAM/BAM/VCF 文件管理、参考基因组下载与校验、格式转换（Samtools/HTSlib）。Open-source, privacy-first personal genome data manager.
+platform=@PLATFORM@
+source=thirdparty
+maintainer=Viper-Boss
+maintainer_url=https://github.com/Viper-Boss/GenomeDock
+distributor=Viper-Boss
+distributor_url=https://github.com/Viper-Boss/GenomeDock
+desktop_uidir=ui
+desktop_applaunchname=genomedock.Application
+service_port=17878
+checkport=true
+changelog=See https://github.com/Viper-Boss/GenomeDock/blob/main/CHANGELOG.md
