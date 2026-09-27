@@ -2,7 +2,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowLeftRight, BarChart3, Box, Database, Download, Folder, Home, ListChecks, Settings, ShieldCheck } from 'lucide-vue-next'
+import { ArrowLeftRight, BarChart3, Box, Database, Download, Folder, Heart, Home, ListChecks, Settings, ShieldCheck } from 'lucide-vue-next'
 import Logo from './Logo.vue'
 import { useApp } from '../stores/app'
 import { useLive } from '../stores/live'
@@ -48,6 +48,11 @@ const pct = computed(() => (used.value !== null && props.volumeTotal ? used.valu
       <span v-if="i.soon" class="tag gray">{{ t('nav.soon') }}</span>
       <span v-else-if="i.badge" class="badge" :class="{ soft: i.soft }">{{ i.badge }}</span>
     </router-link>
+    <router-link to="/sponsor" class="nav sponsor" @click="$emit('navigate')">
+      <Heart :size="19" class="heart" />
+      <span class="ellipsis">{{ t('nav.sponsor') }}</span>
+      <span class="two">¥2</span>
+    </router-link>
     <div class="spacer" />
     <div class="storage">
       <div class="small muted">{{ t('dash.volume') }}</div>
@@ -73,6 +78,12 @@ const pct = computed(() => (used.value !== null && props.volumeTotal ? used.valu
 .nav .tag { margin-left: auto; height: 18px; font-size: 10.5px; padding: 0 5px; }
 .badge { margin-left: auto; min-width: 20px; height: 20px; border-radius: 99px; background: var(--primary); color: var(--primary-ink); font-size: 12px; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; font-weight: 650; }
 .badge.soft { background: var(--success-soft); color: var(--success); }
+.nav.sponsor { margin-top: 6px; color: #d9467f; background: linear-gradient(90deg, rgba(255, 111, 174, .12), rgba(155, 123, 255, .12)); border: 1px solid rgba(255, 111, 174, .28); }
+.nav.sponsor:hover, .nav.sponsor.router-link-active { background: linear-gradient(90deg, rgba(255, 111, 174, .22), rgba(155, 123, 255, .22)); color: #d9467f; }
+.nav.sponsor .heart { animation: beat 1.8s ease-in-out infinite; }
+.nav.sponsor .two { margin-left: auto; font-size: 12px; font-weight: 750; color: #b8791a; background: rgba(255, 209, 102, .25); border-radius: 99px; padding: 0 7px; }
+@keyframes beat { 0%, 60%, 100% { transform: scale(1); } 20% { transform: scale(1.22); } 40% { transform: scale(.95); } }
+@media (prefers-reduced-motion: reduce) { .nav.sponsor .heart { animation: none; } }
 .spacer { flex: 1; min-height: 12px; }
 .storage { display: flex; flex-direction: column; gap: 6px; padding: 10px 8px 0; }
 .local { display: flex; align-items: center; gap: 6px; color: var(--success); margin-top: 6px; }

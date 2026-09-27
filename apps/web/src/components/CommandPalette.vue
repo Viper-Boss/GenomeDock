@@ -27,6 +27,7 @@ const pages = computed(() => [
   { label: t('nav.jobs'), to: '/jobs' },
   { label: t('nav.tools'), to: '/tools' },
   { label: t('nav.settings'), to: '/settings' },
+  { label: t('nav.sponsor'), to: '/sponsor' },
   { label: t('usage.title'), to: '/settings?tab=privacy' },
 ])
 let timer: number | undefined
