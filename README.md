@@ -33,7 +33,7 @@
 
 在 [Releases](https://github.com/Viper-Boss/GenomeDock/releases) 页面下载：
 
-- **Windows 10/11 x64**：`GenomeDock_<版本>_x64-setup.exe`（或 `.msi`）。安装包已内置 samtools、bgzip、tabix、aria2，无需安装 Rust/Python/WSL。
+- **Windows 10/11 x64**：`GenomeDock_<版本>_x64-setup.exe`。安装包已内置 samtools、bgzip、tabix、aria2，无需安装 Rust/Python/WSL。
 - **飞牛 fnOS**：x86 机器用 `genomedock_<版本>_x86.fpk`，ARM64 机器用 `genomedock_<版本>_arm.fpk`。在「应用中心 → 手动安装」上传，安装向导中设置管理员账号，之后在桌面图标或 `http://<NAS地址>:17878` 打开。
 - **Docker**：`docker compose -f packaging/docker/compose.yaml up -d`，然后访问 `http://<主机>:17878`。
 
@@ -41,10 +41,30 @@
 
 ## 隐私与安全
 
-- 默认零遥测；基因数据、文件名、路径从不上传；BT 只用于公开参考数据，私人文件永不做种。
+- 基因数据、文件名、路径从不上传；BT 只用于公开参考数据，私人文件永不做种。
+- 唯一的后台联网是匿名使用人数统计（NKN，默认开启，安装程序/安装向导/首次启动向导/设置页均可关闭）；不检查更新、不上报崩溃、无第三方统计。
+- 完整说明见 [隐私政策](docs/PRIVACY.md)。
 - 桌面版 API 只监听 `127.0.0.1` 且需要随机令牌；NAS 版必须登录（Argon2id 密码、HttpOnly Cookie、CSRF 防护、登录限速）。
 - 所有外部工具以参数数组调用（不经过 shell），输出先写 `.part` 临时文件，校验通过后才原子改名，取消/失败只清理本任务的临时文件。
 - 详见 [SECURITY.md](docs/SECURITY.md)。
+
+## Code signing policy
+
+Windows 版本的代码签名方案 / Windows code signing:
+
+- Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+  （已提交 SignPath Foundation 开源项目申请；获批前发布的安装包未签名。/ Application submitted; releases published before approval are unsigned.）
+- 签名的文件 / Signed files: `GenomeDock.exe` 与安装包 `GenomeDock_<版本>_x64-setup.exe`，由本仓库公开的
+  [GitHub Actions 工作流](.github/workflows/packages.yml) 从源码构建，每次签名都需维护者在 SignPath 中人工批准。
+  随附的上游开源程序（samtools、bgzip、tabix、aria2c）**不由本项目签名**，其版本与 SHA-256 固定在
+  [packaging/engines](packaging/engines/versions.env)。
+- 角色 / Roles:
+  - Committers and reviewers: [@Viper-Boss](https://github.com/Viper-Boss)（外部贡献通过 Pull Request 经维护者审查后合并 / external contributions are merged via reviewed pull requests）
+  - Approvers: [@Viper-Boss](https://github.com/Viper-Boss)
+- 隐私 / Privacy: This program will not transfer any information to other networked systems unless specifically
+  requested by the user or the person installing or operating it — **except** the anonymous usage statistics described in the
+  [privacy policy](docs/PRIVACY.md), which are shown during installation and can be turned off there or at any time in Settings.
+  见 [隐私政策](docs/PRIVACY.md)。
 
 ## 从源码构建
 

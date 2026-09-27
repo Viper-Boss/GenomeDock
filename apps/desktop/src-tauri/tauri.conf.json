@@ -2,6 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "GenomeDock",
   "version": "0.1.0",
+  "mainBinaryName": "GenomeDock",
   "identifier": "io.github.viperboss.genomedock",
   "build": {
     "frontendDist": "../../web/dist",
@@ -24,7 +25,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi"],
+    "targets": ["nsis"],
     "publisher": "Viper-Boss",
     "copyright": "Copyright (C) 2026 Viper-Boss and GenomeDock contributors. AGPL-3.0-only.",
     "category": "Utility",
@@ -48,10 +49,8 @@
         "installMode": "both",
         "languages": ["SimpChinese", "English"],
         "displayLanguageSelector": true,
-        "installerIcon": "icons/icon.ico"
-      },
-      "wix": {
-        "language": ["zh-CN", "en-US"]
+        "installerIcon": "icons/icon.ico",
+        "installerHooks": "windows/installer-hooks.nsh"
       }
     }
   }

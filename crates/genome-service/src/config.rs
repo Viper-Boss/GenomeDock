@@ -6,6 +6,9 @@
 use serde::Serialize;
 use std::path::PathBuf;
 
+/// Name of the marker file that records "statistics declined at install time".
+pub const USAGE_OPTOUT_FILE: &str = "usage-stats.off";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
@@ -33,6 +36,10 @@ pub struct AppConfig {
     pub allow_private_downloads: bool,
     /// Human friendly platform label, e.g. "fnOS x86_64".
     pub platform_label: String,
+    /// Files written by an installer (Windows NSIS, fnOS wizard, Docker env)
+    /// when the user declined the anonymous statistics during installation.
+    /// `<data_dir>/usage-stats.off` is always checked as well.
+    pub usage_optout_markers: Vec<PathBuf>,
 }
 
 impl AppConfig {
@@ -58,6 +65,13 @@ impl AppConfig {
 
     pub fn nkn_identity_path(&self) -> PathBuf {
         self.data_dir.join("nkn_identity.json")
+    }
+
+    /// All installer opt-out marker files to check at start-up.
+    pub fn usage_optout_files(&self) -> Vec<PathBuf> {
+        let mut v = self.usage_optout_markers.clone();
+        v.push(self.data_dir.join(USAGE_OPTOUT_FILE));
+        v
     }
 
     pub fn ensure_dirs(&self) -> std::io::Result<()> {

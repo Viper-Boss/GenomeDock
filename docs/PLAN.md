@@ -11,7 +11,7 @@
 | M2 转换与任务 | CRAM↔BAM、FASTQ（collate）、BAM↔SAM、VCF→BGZF、各类索引、flagstat/stats/coverage、SHA-256；状态机、`.part` 原子输出、取消、重试、重启恢复、SSE | e2e 测试用真实 samtools 1.24；自研 MD5 与 `samtools dict` 交叉校验 |
 | M3 下载中心 | aria2 管理、HTTP/FTP/磁力/种子、官方资源目录、发布方 MD5 校验后自动导入、BT 每日上传配额（跨重启增量计数）、确定性 Web Seed 种子工具、SSRF 防护 | `genome-download/tests/aria2_it.rs` 真实 aria2 RPC 下载；配额/增量/种子单元测试 |
 | 统计 | NKN 匿名使用人数（24h/30d/90d）、首次启动生成地址、默认开启、可关闭，完成向导后每 24 h 签到 | 交易字节与官方 Go 实现一致（测试向量）；链上提交需真实网络，在沙箱中无法验证 |
-| M4 打包（部分） | Windows NSIS/MSI、fnOS x86/ARM64 fpk、Docker、CI | 本地模拟 fnOS 安装向导 + start/status/stop；CI 构建全部产物 |
+| M4 打包（部分） | Windows NSIS、fnOS x86/ARM64 fpk、Docker、CI；安装时隐私说明与统计开关 | 本地模拟 fnOS 安装向导 + start/status/stop；CI 构建全部产物并检查 PE 版本信息 |
 
 ## 待办 / 风险
 
@@ -23,5 +23,6 @@
    写入 `manifest.json` 的 `bt` 字段（见 `docs/BT_DISTRIBUTION.md`）。
 4. 下载限额的 OS 级硬限速（当前为 2 s 采样，可能有少量超额）。
 5. V1.1：HTML 报告、更多 QC 图表；V1.2：IGV.js 局部浏览（需鉴权 Range 服务）。
-6. 代码签名（Windows Authenticode）——方案对比与接入步骤见 `docs/CODE_SIGNING.md`，需要维护者申请签名服务。
+6. 代码签名（Windows Authenticode）：SignPath Foundation 已接入 CI（`docs/CODE_SIGNING.md`），
+   需维护者按 `docs/SIGNPATH_APPLICATION.md` 发布未签名 v0.1.0、提交申请并在获批后填写凭据。
 7. 诊断包导出（脱敏级别选择）。

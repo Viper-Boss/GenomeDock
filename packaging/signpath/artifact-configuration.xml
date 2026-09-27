@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: AGPL-3.0-only
+  SignPath artifact configuration for GenomeDock (slug: "windows").
+  Paste this into SignPath → Project "genomedock" → Artifact configurations.
+  Each signing request from .github/workflows/packages.yml is a GitHub
+  artifact (ZIP) that contains exactly one of
+    * GenomeDock.exe                      (the desktop program)
+    * GenomeDock_<version>_x64-setup.exe  (the NSIS installer)
+  Both carry the same version resources (checked in CI before submitting):
+  ProductName=GenomeDock, CompanyName=Viper-Boss, ProductVersion=<version>.
+  Bundled upstream programs (samtools, bgzip, tabix, aria2c) are NOT signed.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file-set product-name="GenomeDock" product-version="${version}" company-name="Viper-Boss">
+      <include path="GenomeDock.exe" min-matches="0" max-matches="1" />
+      <include path="GenomeDock_*_x64-setup.exe" min-matches="0" max-matches="1" />
+      <for-each>
+        <authenticode-sign />
+      </for-each>
+    </pe-file-set>
+  </zip-file>
+</artifact-configuration>

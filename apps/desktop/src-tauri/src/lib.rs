@@ -8,7 +8,7 @@
 
 use genome_api::auth::{random_token, AuthMode};
 use genome_api::ApiState;
-use genome_service::config::{AppConfig, Mode};
+use genome_service::config::{AppConfig, Mode, USAGE_OPTOUT_FILE};
 use genome_service::App;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -86,6 +86,13 @@ pub fn run() {
                 allowed_roots: vec![],
                 allow_private_downloads: false,
                 platform_label: format!("{} {} (desktop)", std::env::consts::OS, std::env::consts::ARCH),
+                // written by the Windows installer when the user declines the
+                // anonymous statistics (see windows/installer-hooks.nsh)
+                usage_optout_markers: std::env::current_exe()
+                    .ok()
+                    .and_then(|e| e.parent().map(|d| d.join(USAGE_OPTOUT_FILE)))
+                    .into_iter()
+                    .collect(),
             };
             let (backend_app, listener) = tauri::async_runtime::block_on(async {
                 let a = App::start(cfg).await.map_err(|e| e.to_string())?;

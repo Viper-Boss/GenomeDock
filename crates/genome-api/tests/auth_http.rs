@@ -23,6 +23,7 @@ async fn app() -> (axum::Router, tempfile::TempDir) {
         allowed_roots: vec![],
         allow_private_downloads: false,
         platform_label: "test".into(),
+        usage_optout_markers: vec![],
     };
     let a = App::start(cfg).await.unwrap();
     let r = router(ApiState {

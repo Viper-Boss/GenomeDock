@@ -9,4 +9,9 @@ if [ -n "${wizard_admin_password}" ]; then
     --data-dir "$DATA_DIR" --username "${wizard_admin_user:-admin}" --password-env GD_ADMIN_PW >> "$LOG_FILE" 2>&1 \
     || log "admin account could not be created from the wizard; use the web setup page"
 fi
+# Anonymous statistics declined in the wizard: the service reads this marker
+# at start-up and switches statistics off before anything is sent.
+if [ "${wizard_usage_stats}" = "false" ]; then
+  echo "declined in the fnOS install wizard" > "$DATA_DIR/usage-stats.off"
+fi
 exit 0
