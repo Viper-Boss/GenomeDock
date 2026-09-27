@@ -23,6 +23,7 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
 done
+SERVER="$(realpath "$SERVER")"; ENGINES="$(realpath "$ENGINES")"
 [ -n "$ARCH" ] && [ -f "$SERVER" ] && [ -d "$ENGINES" ] && [ -n "$VERSION" ] || { echo "missing arguments" >&2; exit 2; }
 case "$ARCH" in x86) ELF="x86-64" ;; arm) ELF="aarch64" ;; *) echo "arch must be x86 or arm" >&2; exit 2 ;; esac
 
@@ -50,6 +51,7 @@ cp "$ROOT/LICENSE" "$STAGE/app/LICENSE"
 cp "$ROOT/THIRD_PARTY_NOTICES.md" "$STAGE/app/THIRD_PARTY_NOTICES.md"
 
 mkdir -p "$OUT"
+OUT="$(cd "$OUT" && pwd)"
 NAME="genomedock_${VERSION}_${ARCH}.fpk"
 if command -v fnpack >/dev/null 2>&1; then
   ( cd "$STAGE" && fnpack build )
