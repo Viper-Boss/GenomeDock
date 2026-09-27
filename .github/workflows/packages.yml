@@ -9,7 +9,7 @@ name: Packages
 on:
   push:
     tags: ["v*"]
-    branches: [main, "claude/**"]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
