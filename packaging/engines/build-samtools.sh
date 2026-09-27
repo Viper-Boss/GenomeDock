@@ -25,7 +25,15 @@ tar xjf "samtools-${SAMTOOLS_VERSION}.tar.bz2"
 tar xjf "htslib-${HTSLIB_VERSION}.tar.bz2"
 
 EXE=""
-case "$(uname -s)" in MINGW*|MSYS*) EXE=".exe" ;; esac
+case "$(uname -s)" in
+  MINGW*|MSYS*)
+    EXE=".exe"
+    # MinGW has no POSIX <regex.h>; MSYS2's libsystre (TRE) provides it.
+    # Static linking needs its dependencies spelled out.
+    export LIBS="${LIBS:-} -lsystre -ltre -lintl -liconv"
+    export CPPFLAGS="${CPPFLAGS:-} -DLZMA_API_STATIC"
+    ;;
+esac
 # libdeflate speeds up BGZF considerably; use it when a static library exists.
 DEFLATE="--with-libdeflate"
 if ! ls /usr/lib/libdeflate.a /usr/lib*/libdeflate.a /mingw64/lib/libdeflate.a /usr/lib/x86_64-linux-gnu/libdeflate.a >/dev/null 2>&1; then

@@ -58,7 +58,7 @@ jobs:
           install: >-
             base-devel make perl curl unzip
             mingw-w64-x86_64-gcc mingw-w64-x86_64-zlib mingw-w64-x86_64-bzip2
-            mingw-w64-x86_64-xz mingw-w64-x86_64-libdeflate mingw-w64-x86_64-libgnurx
+            mingw-w64-x86_64-xz mingw-w64-x86_64-libdeflate mingw-w64-x86_64-libsystre
       - name: Build samtools/bgzip/tabix (static, pinned + verified)
         shell: msys2 {0}
         env:
