@@ -61,7 +61,7 @@ export const Film: React.FC<FilmProps> = ({ music }) => {
       <Flash at={SCENES.letters[0] * BAR} hold={2} release={20} />
       <Flash at={SCENES.step[0] * BAR} hold={3} release={26} />
       <AbsoluteFill style={{ opacity: letterbox }}><Letterbox /></AbsoluteFill>
-      <Grain strength={lerpc(f, cardFrom, cardFrom + 10, 0.07, 0.05)} />
+      <Grain strength={lerpc(f, cardFrom, cardFrom + 10, 0.07, 0.05)} vignette={letterbox} />
     </AbsoluteFill>
   )
 }

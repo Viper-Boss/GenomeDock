@@ -104,11 +104,11 @@ export const Letterbox: React.FC = () => (
 )
 
 /** Film grain + vignette. */
-export const Grain: React.FC<{ strength?: number }> = ({ strength = 0.07 }) => {
+export const Grain: React.FC<{ strength?: number; vignette?: number }> = ({ strength = 0.07, vignette = 1 }) => {
   const f = useCurrentFrame()
   return (
     <AbsoluteFill style={{ pointerEvents: 'none' }}>
-      <AbsoluteFill style={{ background: 'radial-gradient(ellipse 75% 70% at 50% 50%, transparent 55%, rgba(0,0,0,0.55) 100%)' }} />
+      <AbsoluteFill style={{ opacity: vignette, background: 'radial-gradient(ellipse 75% 70% at 50% 50%, transparent 55%, rgba(0,0,0,0.55) 100%)' }} />
       <svg width={W} height={H} style={{ position: 'absolute', inset: 0, opacity: strength, mixBlendMode: 'overlay' }}>
         <filter id="grain">
           <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed={f % 17} stitchTiles="stitch" />
