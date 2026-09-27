@@ -1,0 +1,10 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Only GenomeDock's own database/settings may be removed, and only when the
+# user asked for it. Genome files and shared folders are never touched.
+. "$(dirname "$0")/common"
+if [ "${wizard_delete_data}" = "true" ] && [ -n "${TRIM_PKGVAR}" ] && [ -d "$DATA_DIR" ]; then
+  rm -f "$DATA_DIR"/genomedock.db "$DATA_DIR"/genomedock.db-wal "$DATA_DIR"/genomedock.db-shm "$DATA_DIR"/nkn_identity.json
+  rm -rf "$DATA_DIR/aria2" "$DATA_DIR/ref_cache"
+fi
+exit 0

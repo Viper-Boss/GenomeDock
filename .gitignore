@@ -2,7 +2,8 @@
 node_modules/
 apps/web/dist/
 apps/desktop/src-tauri/gen/
-apps/desktop/src-tauri/resources/engines/
+apps/desktop/src-tauri/resources/engines/*
+!apps/desktop/src-tauri/resources/engines/.gitkeep
 packaging/**/build/
 dist-packages/
 *.fpk

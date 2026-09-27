@@ -1,0 +1,12 @@
+{
+  "data-share": {
+    "shares": [
+      {
+        "name": "GenomeDock",
+        "permission": {
+          "rw": ["genomedock"]
+        }
+      }
+    ]
+  }
+}

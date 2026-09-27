@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Example: docker compose -f packaging/docker/compose.yaml up -d
+services:
+  genomedock:
+    build:
+      context: ../..
+      dockerfile: packaging/docker/Dockerfile
+    image: genomedock:local
+    restart: unless-stopped
+    ports:
+      - "17878:17878"          # web UI (LAN) — put HTTPS in front for remote access
+      - "6881-6889:6881-6889"  # BitTorrent (public reference data only)
+      - "6881-6889:6881-6889/udp"
+    volumes:
+      - genomedock-data:/data
+      # your genome files; read-only is recommended, outputs need a writable folder
+      - /path/to/genomes:/genomes
+volumes:
+  genomedock-data:
