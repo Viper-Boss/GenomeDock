@@ -258,6 +258,7 @@ function untilt(e: MouseEvent) {
               <div v-else class="soon-box">{{ t('sponsor.cryptoSoon') }}</div>
             </div>
           </div>
+          <p class="crypto-warn"><ShieldCheck :size="15" />{{ t('sponsor.cryptoWarn') }}</p>
         </div>
         <div v-if="SPONSOR_INTL_URL" class="intl-row reveal">
           <button class="btn-ghost" @click="openExternal(SPONSOR_INTL_URL)"><Globe :size="16" />{{ t('sponsor.intl') }}</button>
@@ -451,12 +452,14 @@ button { font: inherit; }
 .paynote { display: flex; align-items: center; justify-content: center; gap: 8px; text-align: center; color: var(--ink-2); font-size: 14.5px; margin: 30px auto 0; max-width: 620px; }
 .paynote svg { flex: none; color: var(--gold); }
 
-.crypto { margin: 64px auto 0; max-width: 900px; padding: 26px; border-radius: 24px; background: var(--glass); border: 1px solid var(--line); }
+.crypto { margin: 64px auto 0; max-width: 1000px; padding: 26px; border-radius: 24px; background: var(--glass); border: 1px solid var(--line); }
 .crypto-head { display: flex; align-items: center; gap: 14px; margin-bottom: 20px; }
 .crypto-head b { font-size: 18px; }
 .crypto-head p { color: var(--ink-3); font-size: 13.5px; margin-top: 3px; }
 .ch-ic { width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center; color: #fff; background: linear-gradient(135deg, #f7931a, #8a92b2 60%, #26a17b); }
-.chains { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; align-items: start; }
+.chains { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; align-items: start; }
+.crypto-warn { display: flex; gap: 8px; align-items: flex-start; margin-top: 16px; color: var(--ink-3); font-size: 13px; line-height: 1.7; }
+.crypto-warn svg { flex: none; margin-top: 3px; color: var(--gold); }
 .chain { padding: 16px; border-radius: 18px; background: rgba(255, 255, 255, .03); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .chain-top { display: flex; align-items: center; gap: 10px; }
 .chain-top b { display: block; font-size: 15px; }

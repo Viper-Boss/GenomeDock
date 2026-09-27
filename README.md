@@ -114,8 +114,30 @@ GenomeDock 把 **Samtools / HTSlib** 这些专业工具做成了一个图形界�
 </table>
 
 - 付款时在备注里留下邮箱或微信号，新功能内测时你将第一批收到邀请。
-- 赞助不是购买：GenomeDock 始终开源免费。
-- 区块链赞助（USDT / ETH / BTC）即将开放；软件左侧的「赞助作者」页面有完整的故事。
+- 赞助不是购买：GenomeDock 始终开源免费。软件左侧的「赞助作者」页面有完整的故事。
+
+### 区块链赞助 / Crypto
+
+面向全球的支持者，无需银行账户。/ For supporters anywhere in the world.
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/media/crypto-usdt-trc20.png" width="170" alt="USDT TRC20"><br><b>USDT · TRC20 (Tron)</b></td>
+    <td align="center"><img src="docs/media/crypto-btc.png" width="170" alt="BTC"><br><b>BTC · Bitcoin</b></td>
+    <td align="center"><img src="docs/media/crypto-eth.png" width="170" alt="ETH"><br><b>ETH · Ethereum</b></td>
+    <td align="center"><img src="docs/media/crypto-sol.png" width="170" alt="SOL"><br><b>SOL · Solana</b></td>
+  </tr>
+</table>
+
+| 币种 / Coin | 网络 / Network | 地址 / Address |
+|---|---|---|
+| USDT | TRC20 (Tron) | `TEwbANy1Mo3DFdT6CMphgjU511LzbCoQsm` |
+| BTC | Bitcoin | `bc1q8m5fp9jgmve8sjva2cfdwhs3pc65723nezrc3v` |
+| ETH | Ethereum | `0x9d955292BD72904fB5D5D9A147250A625f80c6E5` |
+| SOL | Solana | `24BL4HqrJUdDzg6fu3yk4Qi5oh6utRUWEQitpCa5HgwS` |
+
+> ⚠️ 请用与地址对应的网络转账：USDT 只支持 **TRC20（Tron）**，ETH 只支持**以太坊主网**。转错网络的资产无法找回。
+> Send on the matching network only — funds sent on the wrong network cannot be recovered.
 
 <p align="center"><img src="docs/media/screenshot-sponsor.webp" width="800" alt="赞助页面"></p>
 

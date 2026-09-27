@@ -10,7 +10,8 @@ export const SPONSOR_INTL_URL = ''
  * soon"; a filled one shows the address, a copy button and a QR code.
  */
 export const SPONSOR_CRYPTO: { symbol: string; network: string; address: string; color: string }[] = [
-  { symbol: 'USDT', network: 'TRC20', address: '', color: '#26a17b' },
-  { symbol: 'ETH', network: 'ERC20', address: '', color: '#8a92b2' },
-  { symbol: 'BTC', network: 'Bitcoin', address: '', color: '#f7931a' },
+  { symbol: 'USDT', network: 'TRC20 · Tron', address: 'TEwbANy1Mo3DFdT6CMphgjU511LzbCoQsm', color: '#26a17b' },
+  { symbol: 'BTC', network: 'Bitcoin', address: 'bc1q8m5fp9jgmve8sjva2cfdwhs3pc65723nezrc3v', color: '#f7931a' },
+  { symbol: 'ETH', network: 'Ethereum', address: '0x9d955292BD72904fB5D5D9A147250A625f80c6E5', color: '#8a92b2' },
+  { symbol: 'SOL', network: 'Solana', address: '24BL4HqrJUdDzg6fu3yk4Qi5oh6utRUWEQitpCa5HgwS', color: '#9945ff' },
 ]
