@@ -40,10 +40,10 @@ export const Developer: React.FC<{ c: Copy; dur: number }> = ({ c, dur }) => {
       <Stars seed="dev" n={90} />
       <div style={{ ...center, top: 300, fontSize: 60, fontWeight: 700, color: C.soft, ...useIn(4) }}>{c.dev1}</div>
       <div style={{ ...center, top: 400, display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 30, ...useIn(18, 60) }}>
-        <Heart size={130} color={C.pink} fill={C.pink} style={{ transform: `scale(${beat})`, filter: `drop-shadow(0 0 30px ${C.pink})` }} />
+        <Heart size={c.dev2.length > 6 ? 100 : 130} color={C.pink} fill={C.pink} style={{ transform: `scale(${beat})`, filter: `drop-shadow(0 0 30px ${C.pink})` }} />
         <span
           style={{
-            fontSize: c.dev2.length > 6 ? 120 : 170, fontWeight: 900, lineHeight: 1.1,
+            fontSize: c.dev2.length > 6 ? 100 : 170, fontWeight: 900, lineHeight: 1.1, whiteSpace: 'nowrap',
             background: `linear-gradient(90deg, #fff, ${C.pink})`, WebkitBackgroundClip: 'text', color: 'transparent',
           }}
         >
@@ -65,11 +65,13 @@ export const Developer: React.FC<{ c: Copy; dur: number }> = ({ c, dur }) => {
           {c.tokenLow}
         </div>
       </div>
-      {c.dev3.map((line, i) => (
-        <div key={i} style={{ ...center, top: 1210 + i * 78, fontSize: 44, fontWeight: 500, lineHeight: 1.4, ...useIn(165 + i * 14) }}>
-          <Rich text={line} />
-        </div>
-      ))}
+      <div style={{ ...center, top: 1200, display: 'flex', flexDirection: 'column', gap: 18 }}>
+        {c.dev3.map((line, i) => (
+          <div key={i} style={{ fontSize: 44, fontWeight: 500, lineHeight: 1.4, ...useIn(165 + i * 14) }}>
+            <Rich text={line} />
+          </div>
+        ))}
+      </div>
     </Scene>
   )
 }

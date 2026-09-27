@@ -51,7 +51,7 @@ const pct = computed(() => (used.value !== null && props.volumeTotal ? used.valu
     <router-link to="/sponsor" class="nav sponsor" @click="$emit('navigate')">
       <Heart :size="19" class="heart" />
       <span class="ellipsis">{{ t('nav.sponsor') }}</span>
-      <span class="two">¥2</span>
+      <span class="two">{{ t('sponsor.askAmount') }}</span>
     </router-link>
     <div class="spacer" />
     <div class="storage">
