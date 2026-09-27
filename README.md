@@ -155,23 +155,22 @@ pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build  # 桌面安装
 
 架构与决策见 [docs/ADR-001.md](docs/ADR-001.md)，接口见 [docs/API.md](docs/API.md)。
 
-## Code signing policy
+## Code signing
 
-Windows 版本的代码签名方案 / Windows code signing:
+Windows 安装包目前**未做代码签名**。首次运行时 Windows SmartScreen 可能提示
+“Windows 已保护你的电脑”，点“更多信息 → 仍要运行”即可；个别杀毒软件可能误报。
+每个安装包都附带 `.sha256` 文件，可以用 PowerShell 核对：
+`Get-FileHash .\GenomeDock_<版本>_x64-setup.exe -Algorithm SHA256`。
+所有安装包都由本仓库公开的 [GitHub Actions 工作流](.github/workflows/packages.yml) 从源码构建。
 
-- Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
-  （已提交 SignPath Foundation 开源项目申请；获批前发布的安装包未签名。/ Application submitted; releases published before approval are unsigned.）
-- 签名的文件 / Signed files: `GenomeDock.exe` 与安装包 `GenomeDock_<版本>_x64-setup.exe`，由本仓库公开的
-  [GitHub Actions 工作流](.github/workflows/packages.yml) 从源码构建，每次签名都需维护者在 SignPath 中人工批准。
-  随附的上游开源程序（samtools、bgzip、tabix、aria2c）**不由本项目签名**，其版本与 SHA-256 固定在
-  [packaging/engines](packaging/engines/versions.env)。
-- 角色 / Roles:
-  - Committers and reviewers: [@Viper-Boss](https://github.com/Viper-Boss)（外部贡献通过 Pull Request 经维护者审查后合并 / external contributions are merged via reviewed pull requests）
-  - Approvers: [@Viper-Boss](https://github.com/Viper-Boss)
-- 隐私 / Privacy: This program will not transfer any information to other networked systems unless specifically
-  requested by the user or the person installing or operating it — **except** the anonymous usage statistics described in the
-  [privacy policy](docs/PRIVACY.md), which are shown during installation and can be turned off there or at any time in Settings.
-  见 [隐私政策](docs/PRIVACY.md)。
+The Windows installer is currently **not code-signed**. Windows SmartScreen may warn on first run
+(“More info → Run anyway”). Verify downloads with the attached `.sha256` files. All packages are built
+from source by the public [GitHub Actions workflow](.github/workflows/packages.yml).
+
+隐私 / Privacy: This program will not transfer any information to other networked systems unless
+specifically requested by the user or the person installing or operating it — **except** the anonymous
+usage statistics described in the [privacy policy](docs/PRIVACY.md), which are shown during installation
+and can be turned off there or at any time in Settings. 见 [隐私政策](docs/PRIVACY.md)。
 
 ## English
 
