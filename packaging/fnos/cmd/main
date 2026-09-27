@@ -1,0 +1,47 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# fnOS service control: start | stop | status
+. "$(dirname "$0")/common"
+
+start() {
+  if is_running; then return 0; fi
+  mkdir -p "$DATA_DIR"
+  # keep the log bounded
+  if [ -f "$LOG_FILE" ] && [ "$(stat -c %s "$LOG_FILE" 2>/dev/null || echo 0)" -gt 10485760 ]; then
+    mv -f "$LOG_FILE" "$LOG_FILE.1"
+  fi
+  log "starting GenomeDock on port $PORT"
+  GENOMEDOCK_DATA_DIR="$DATA_DIR" \
+  GENOMEDOCK_PUBLIC_DIR="$(public_dir)" \
+  GENOMEDOCK_ROOTS="$(authorised_roots)" \
+  GENOMEDOCK_ENGINE_DIR="${TRIM_APPDEST}/engines" \
+  GENOMEDOCK_PORT="$PORT" \
+  GENOMEDOCK_BIND="0.0.0.0" \
+  GENOMEDOCK_PLATFORM="fnOS $(uname -m)" \
+    nohup "$APP_BIN" serve >> "$LOG_FILE" 2>&1 &
+  echo $! > "$PID_FILE"
+  sleep 2
+  is_running
+}
+
+stop() {
+  if ! is_running; then rm -f "$PID_FILE"; return 0; fi
+  local pid; pid="$(cat "$PID_FILE")"
+  log "stopping GenomeDock (pid $pid)"
+  kill -TERM "$pid" 2>/dev/null
+  for _ in $(seq 1 30); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.5
+  done
+  kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null
+  rm -f "$PID_FILE"
+  return 0
+}
+
+case "$1" in
+  start) start ;;
+  stop) stop ;;
+  restart) stop; start ;;
+  status) if is_running; then exit 0; else exit 3; fi ;;
+  *) echo "usage: $0 {start|stop|restart|status}"; exit 1 ;;
+esac

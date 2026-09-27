@@ -1,0 +1,53 @@
+[
+  {
+    "stepTitle": "管理员账号 / Admin account",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "GenomeDock 通过局域网浏览器访问，必须设置管理员账号。个人基因数据只在本机处理，不会上传。/ GenomeDock is used from a browser on your LAN, so an admin account is required. Personal genome data is processed only on this NAS."
+      },
+      {
+        "type": "text",
+        "field": "wizard_admin_user",
+        "label": "用户名 / Username",
+        "initValue": "admin",
+        "rules": [
+          {
+            "required": true,
+            "message": "请输入用户名 / Username required"
+          }
+        ]
+      },
+      {
+        "type": "password",
+        "field": "wizard_admin_password",
+        "label": "密码（至少 8 位）/ Password (min. 8)",
+        "rules": [
+          {
+            "required": true,
+            "message": "请输入密码 / Password required"
+          },
+          {
+            "min": 8,
+            "message": "至少 8 位 / At least 8 characters"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "stepTitle": "隐私与匿名统计 / Privacy & anonymous statistics",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "GenomeDock 默认参与匿名使用人数统计：每 24 小时向 NKN 公共节点发送一次本机随机生成的 NKN 公钥和固定主题名，用于显示最近 24 小时 / 30 天 / 90 天的使用人数。不发送基因数据、文件名或路径（与任何联网请求一样，节点能看到本机的公网 IP）。安装后也可在“设置 → 隐私与统计”中随时关闭。隐私政策：https://github.com/Viper-Boss/GenomeDock/blob/main/docs/PRIVACY.md / By default GenomeDock takes part in anonymous user counting: every 24 h it sends a locally generated NKN public key and fixed topic names to public NKN nodes, to show how many people used it in the last 24 h / 30 d / 90 d. No genome data, file names or paths are sent (as with any network request, the nodes see your public IP). You can turn it off here or later in Settings → Privacy. Privacy policy: https://github.com/Viper-Boss/GenomeDock/blob/main/docs/PRIVACY.md"
+      },
+      {
+        "type": "switch",
+        "field": "wizard_usage_stats",
+        "label": "参与匿名使用人数统计 / Take part in anonymous usage statistics",
+        "initValue": "true"
+      }
+    ]
+  }
+]

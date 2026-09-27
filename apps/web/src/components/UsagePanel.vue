@@ -1,0 +1,122 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- NKN anonymous statistics: address, explanation, decision, counts. -->
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { RefreshCw } from 'lucide-vue-next'
+import CopyText from './CopyText.vue'
+import { api } from '../api/client'
+import type { UsageStatus } from '../api/types'
+import { useApp } from '../stores/app'
+import { dateTime, num } from '../utils/format'
+
+const props = withDefaults(defineProps<{ compact?: boolean }>(), { compact: false })
+const emit = defineEmits<{ decided: [enabled: boolean] }>()
+const { t, locale } = useI18n()
+const app = useApp()
+const u = computed(() => app.usage)
+
+const nodesText = ref('')
+const busy = ref(false)
+watch(() => u.value?.custom_nodes, (n) => { nodesText.value = (n ?? []).join('\n') }, { immediate: true })
+
+const chain = computed(() => {
+  const s = u.value
+  if (!s) return null
+  if (s.pending_since) return { cls: 'warn', text: t('usage.chainPending') }
+  const h = s.chain_height, e = s.own_expires_at
+  if (e != null && h != null && e > h) return { cls: 'ok', text: t('usage.chainActive', { days: ((e - h) * 20 / 86400).toFixed(1) }) }
+  if (e != null) return { cls: 'bad', text: t('usage.chainNone') }
+  return { cls: '', text: t('usage.chainUnknown') }
+})
+const errorText = computed(() => {
+  const e = u.value?.last_error || u.value?.counts_error
+  return e?.startsWith('check-in was sent but did not reach') ? t('usage.notConfirmed') : e
+})
+
+async function run(fn: () => Promise<UsageStatus>) {
+  busy.value = true
+  try {
+    app.usage = await fn()
+  } catch (e) {
+    app.fail(e)
+  } finally {
+    busy.value = false
+  }
+}
+const saveNodes = () => run(() => api.put<UsageStatus>('/api/v1/usage-stats', { rpc_nodes: nodesText.value.split('\n').map((l) => l.trim()).filter(Boolean) }))
+const discover = () => run(() => api.post<UsageStatus>('/api/v1/usage-stats/discover'))
+const refresh = () => run(() => api.post<UsageStatus>('/api/v1/usage-stats/refresh'))
+
+async function set(enabled: boolean) {
+  try {
+    app.usage = await api.put<UsageStatus>('/api/v1/usage-stats', { enabled })
+    emit('decided', enabled)
+  } catch (e) {
+    app.fail(e)
+  }
+}
+void props
+</script>
+
+<template>
+  <div v-if="u" class="stack">
+    <p class="muted" style="margin: 0">{{ t('usage.desc') }}</p>
+    <div class="notice small">{{ t('usage.sends') }}</div>
+    <div class="field">
+      <label>{{ t('usage.address') }}</label>
+      <CopyText :text="u.address" mono />
+    </div>
+    <div class="topics">
+      <div v-for="tp in u.topics" :key="tp.key" class="tp">
+        <span class="small muted">{{ tp.key === 'day' ? t('top.usage24h') : tp.key === 'month' ? t('top.usage30d') : t('top.usage90d') }}</span>
+        <b class="num">{{ num(tp.key === 'day' ? u.counts?.day ?? null : tp.key === 'month' ? u.counts?.month ?? null : u.counts?.quarter ?? null) }}</b>
+        <code class="small faint">{{ tp.topic }}</code>
+        <span class="small faint">{{ tp.expiry_days }}d · {{ num(tp.duration_blocks) }} blocks</span>
+      </div>
+    </div>
+    <dl v-if="!compact" class="kv small">
+      <dt>{{ t('common.status') }}</dt><dd>{{ u.enabled === true ? t('common.enabled') : u.enabled === false ? t('common.disabled') : t('usage.notDecided') }}</dd>
+      <dt>{{ t('usage.lastSigned') }}</dt><dd>{{ dateTime(u.last_signed_at, locale) }}</dd>
+      <dt>{{ t('usage.nextSign') }}</dt><dd>{{ dateTime(u.next_sign_at, locale) }}</dd>
+      <template v-if="u.enabled && chain"><dt>{{ t('usage.chain') }}</dt><dd :class="chain.cls">{{ chain.text }}</dd></template>
+      <dt>{{ t('usage.updated') }}</dt><dd>{{ dateTime(u.counts_updated_at, locale) }}</dd>
+      <template v-if="u.enabled"><dt>{{ t('usage.node') }}</dt><dd class="mono">{{ u.rpc_node || '—' }}</dd></template>
+      <template v-if="errorText"><dt>{{ t('usage.error') }}</dt><dd class="bad">{{ errorText }}</dd></template>
+    </dl>
+    <p class="small faint" style="margin: 0">{{ t('usage.note') }}</p>
+    <div class="row wrap">
+      <button class="btn" :class="{ primary: u.enabled !== true }" :disabled="u.enabled === true" @click="set(true)">{{ t('usage.enable') }}</button>
+      <button class="btn" :disabled="u.enabled === false" @click="set(false)">{{ t('usage.disable') }}</button>
+      <span class="spacer" />
+      <button v-if="u.enabled && !compact" class="btn sm" :disabled="busy" @click="refresh"><RefreshCw :size="14" :class="{ spin: busy }" />{{ t('usage.refresh') }}</button>
+    </div>
+    <div v-if="u.enabled && !compact" class="stack nodes">
+      <b>{{ t('usage.nodes') }}</b>
+      <p v-if="u.nodes_from_env" class="small muted" style="margin: 0">{{ t('usage.nodesEnv') }}</p>
+      <template v-else>
+        <p class="small muted" style="margin: 0">{{ t('usage.nodesDesc') }}</p>
+        <p class="small faint" style="margin: 0">{{ t('usage.discovered', { n: u.discovered_nodes }) }}<template v-if="u.nodes_updated_at"> · {{ dateTime(u.nodes_updated_at, locale) }}</template></p>
+      </template>
+      <textarea v-model="nodesText" class="input mono" rows="3" :placeholder="t('usage.nodesPh')" />
+      <div class="row wrap">
+        <button class="btn sm" :disabled="busy" @click="saveNodes">{{ t('usage.saveNodes') }}</button>
+        <button v-if="!u.nodes_from_env" class="btn sm" :disabled="busy" @click="discover">{{ t('usage.discover') }}</button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.topics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.tp { border: 1px solid var(--border); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 2px; background: var(--card-2); min-width: 0; }
+.tp b { font-size: 22px; }
+.ok { color: var(--success); }
+.warn { color: var(--warning); }
+.bad { color: var(--danger); }
+.mono { font-family: var(--mono, ui-monospace, monospace); word-break: break-all; }
+.nodes { border-top: 1px solid var(--border); padding-top: 12px; }
+.spin { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (max-width: 640px) { .topics { grid-template-columns: minmax(0, 1fr); } }
+</style>

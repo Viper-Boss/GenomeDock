@@ -1,0 +1,81 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/genome-core",
+    "crates/genome-storage",
+    "crates/genome-tools",
+    "crates/genome-download",
+    "crates/genome-nkn",
+    "crates/genome-service",
+    "crates/genome-api",
+    "apps/server",
+    "apps/desktop/src-tauri",
+]
+# The Tauri desktop shell needs WebView system libraries to build, so it is
+# excluded from the default build. Build it explicitly with
+# `cargo build -p genomedock-desktop` (or `pnpm tauri build`).
+default-members = [
+    "crates/genome-core",
+    "crates/genome-storage",
+    "crates/genome-tools",
+    "crates/genome-download",
+    "crates/genome-nkn",
+    "crates/genome-service",
+    "crates/genome-api",
+    "apps/server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "AGPL-3.0-only"
+authors = ["Viper-Boss <https://github.com/Viper-Boss>"]
+repository = "https://github.com/Viper-Boss/GenomeDock"
+homepage = "https://github.com/Viper-Boss/GenomeDock"
+
+[workspace.dependencies]
+genome-core = { path = "crates/genome-core" }
+genome-storage = { path = "crates/genome-storage" }
+genome-tools = { path = "crates/genome-tools" }
+genome-download = { path = "crates/genome-download" }
+genome-nkn = { path = "crates/genome-nkn" }
+genome-service = { path = "crates/genome-service" }
+genome-api = { path = "crates/genome-api" }
+
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "fs", "io-util", "sync", "time", "signal", "net"] }
+tokio-util = { version = "0.7", features = ["io"] }
+futures-util = "0.3"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+flate2 = "1"
+md-5 = "0.10"
+sha2 = "0.10"
+sha1 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+rand = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+sysinfo = { version = "0.37", default-features = false, features = ["system", "disk"] }
+axum = { version = "0.8", features = ["macros"] }
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+argon2 = "0.5"
+rust-embed = { version = "8", features = ["include-exclude"] }
+mime_guess = "2"
+clap = { version = "4", features = ["derive", "env"] }
+tempfile = "3"
+tar = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+dirs = "6"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "symbols"

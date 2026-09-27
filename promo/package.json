@@ -1,0 +1,27 @@
+{
+  "name": "genomedock-promo",
+  "private": true,
+  "version": "0.1.0",
+  "license": "AGPL-3.0-only",
+  "description": "GenomeDock cinematic film (Remotion): 1920x1080, bilingual subtitles, original score",
+  "scripts": {
+    "studio": "remotion studio",
+    "render": "remotion render GenomeDockFilm out/genomedock-film.mp4",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fontsource/eb-garamond": "^5.3.0",
+    "@fontsource/jetbrains-mono": "^5.3.0",
+    "@fontsource/noto-sans-sc": "^5.2.8",
+    "@remotion/cli": "4.0.529",
+    "lucide-react": "^0.577.0",
+    "react": "19.1.1",
+    "react-dom": "19.1.1",
+    "remotion": "4.0.529"
+  },
+  "devDependencies": {
+    "@types/react": "^19.1.12",
+    "typescript": "~5.9.3"
+  },
+  "packageManager": "pnpm@10.33.0"
+}

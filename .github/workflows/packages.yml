@@ -1,0 +1,330 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Builds the distributable packages:
+#   * Windows x64: GenomeDock_<ver>_x64-setup.exe (NSIS, Tauri 2). On release
+#     tags, GenomeDock.exe and the installer are Authenticode-signed through
+#     SignPath Foundation when the SIGNPATH_* settings exist (docs/CODE_SIGNING.md).
+#   * fnOS: genomedock_<ver>_x86.fpk and genomedock_<ver>_arm.fpk
+#   * Docker image (build + smoke test only; not pushed)
+# Tags (v*) additionally create a GitHub Release with all packages attached.
+name: Packages
+
+on:
+  push:
+    tags: ["v*"]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: Web UI bundle
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: echo "version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: apps/web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/web/pnpm-lock.yaml
+      - run: pnpm -C apps/web install --frozen-lockfile
+      - run: pnpm -C apps/web build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: apps/web/dist
+          retention-days: 3
+
+  windows:
+    name: Windows installer (NSIS)
+    needs: web
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      actions: read # SignPath downloads the unsigned artifact from this run
+    env:
+      VERSION: ${{ needs.web.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Code signing configured?
+        id: signing
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          ORG: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+        run: |
+          # Signing requests need a manual approval in SignPath, so only
+          # release tags are signed; everything else stays unsigned.
+          if [ -n "$TOKEN" ] && [ -n "$ORG" ] && [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            base-devel make perl curl unzip
+            mingw-w64-x86_64-gcc mingw-w64-x86_64-zlib mingw-w64-x86_64-bzip2
+            mingw-w64-x86_64-xz mingw-w64-x86_64-libdeflate mingw-w64-x86_64-libsystre
+      - name: Build samtools/bgzip/tabix (static, pinned + verified)
+        shell: msys2 {0}
+        env:
+          CPPFLAGS: -DLZMA_API_STATIC
+        run: bash packaging/engines/build-samtools.sh apps/desktop/src-tauri/resources/engines "$RUNNER_TEMP/engines-work"
+      - name: Fetch aria2 (pinned + verified)
+        shell: msys2 {0}
+        run: bash packaging/engines/fetch-aria2.sh windows-x64 apps/desktop/src-tauri/resources/engines
+      - name: Engines run without MSYS2 on PATH
+        shell: pwsh
+        run: |
+          $e = "apps/desktop/src-tauri/resources/engines"
+          & "$e/samtools.exe" --version
+          & "$e/bgzip.exe" --version
+          & "$e/aria2c.exe" --version
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: apps/web/dist
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: apps/web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm -C apps/desktop install --frozen-lockfile
+      - name: Build GenomeDock.exe
+        run: pnpm -C apps/desktop tauri build --no-bundle
+      # SignPath only signs files whose version resources match the artifact
+      # configuration (docs/SIGNPATH_APPLICATION.md); check them on every build.
+      - name: Check GenomeDock.exe version metadata
+        shell: pwsh
+        run: |
+          $v = (Get-Item target/release/GenomeDock.exe).VersionInfo
+          $v | Format-List ProductName, ProductVersion, CompanyName, FileDescription
+          if ($v.ProductName -ne 'GenomeDock' -or $v.CompanyName -ne 'Viper-Boss' -or $v.ProductVersion -ne $env:VERSION) {
+            throw "unexpected version metadata on GenomeDock.exe"
+          }
+      - name: Upload unsigned GenomeDock.exe for signing
+        id: app-unsigned
+        if: steps.signing.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-app-unsigned
+          path: target/release/GenomeDock.exe
+          retention-days: 1
+      - name: Sign GenomeDock.exe (SignPath Foundation)
+        if: steps.signing.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'genomedock' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG || 'windows' }}
+          github-artifact-id: ${{ steps.app-unsigned.outputs.artifact-id }}
+          parameters: |
+            version: "${{ env.VERSION }}"
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed/app
+      - name: Use the signed GenomeDock.exe
+        if: steps.signing.outputs.enabled == 'true'
+        shell: pwsh
+        run: Copy-Item signed/app/GenomeDock.exe target/release/GenomeDock.exe -Force
+      # --no-binary-patching: otherwise Tauri rewrites the bundle-type marker in
+      # the copy it packages, which would invalidate the signature (the marker
+      # is only used by the updater plugin, which GenomeDock does not use).
+      - name: Build installer
+        run: pnpm -C apps/desktop tauri bundle --bundles nsis --no-binary-patching
+      - name: Check installer version metadata
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          $v = $setup.VersionInfo
+          $v | Format-List ProductName, ProductVersion, CompanyName, FileDescription
+          if ($v.ProductName -ne 'GenomeDock' -or $v.CompanyName -ne 'Viper-Boss' -or $v.ProductVersion -ne $env:VERSION) {
+            throw "unexpected version metadata on $($setup.Name)"
+          }
+      - name: Upload unsigned installer for signing
+        id: setup-unsigned
+        if: steps.signing.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-setup-unsigned
+          path: target/release/bundle/nsis/*-setup.exe
+          retention-days: 1
+      - name: Sign installer (SignPath Foundation)
+        if: steps.signing.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'genomedock' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG || 'windows' }}
+          github-artifact-id: ${{ steps.setup-unsigned.outputs.artifact-id }}
+          parameters: |
+            version: "${{ env.VERSION }}"
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed/setup
+      - name: Use the signed installer and verify signatures
+        if: steps.signing.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          Copy-Item signed/setup/*-setup.exe target/release/bundle/nsis/ -Force
+          foreach ($f in @('target/release/GenomeDock.exe') + (Get-ChildItem target/release/bundle/nsis/*-setup.exe).FullName) {
+            $sig = Get-AuthenticodeSignature $f
+            "{0}: {1} ({2})" -f $f, $sig.Status, $sig.SignerCertificate.Subject
+            if ($sig.Status -ne 'Valid') { throw "signature not valid: $f" }
+          }
+          # the GenomeDock.exe packed inside the installer must be the signed one
+          $setup = (Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1).FullName
+          $inner = $null
+          if (Get-Command 7z -ErrorAction SilentlyContinue) {
+            7z x $setup -oinstaller-check GenomeDock.exe -r -y | Out-Null
+            $inner = Get-ChildItem installer-check -Recurse -Filter GenomeDock.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          }
+          if ($inner) {
+            $sig = Get-AuthenticodeSignature $inner.FullName
+            "installer payload GenomeDock.exe: $($sig.Status)"
+            if ($sig.Status -ne 'Valid') { throw "GenomeDock.exe inside the installer is not signed" }
+          } else {
+            Write-Warning "could not extract GenomeDock.exe from the installer to check it"
+          }
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Get-ChildItem target/release/bundle/nsis/*-setup.exe | ForEach-Object {
+            $h = (Get-FileHash $_ -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)" | Out-File -Encoding ascii "$($_.FullName).sha256"
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: |
+            target/release/bundle/nsis/*-setup.exe
+            target/release/bundle/nsis/*-setup.exe.sha256
+
+  fnos:
+    name: fnOS package (${{ matrix.arch }})
+    needs: web
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            aria2: linux-x86_64
+          - arch: arm
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            aria2: linux-aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: apps/web/dist
+      - name: Build static samtools/bgzip/tabix in Alpine (native arch)
+        run: |
+          mkdir -p engines
+          docker run --rm -v "$PWD/packaging/engines:/src:ro" -v "$PWD/engines:/out" alpine:3.22 sh -c \
+            'apk add --no-cache bash curl build-base perl zlib-dev zlib-static bzip2-dev bzip2-static xz-dev xz-static libdeflate-dev libdeflate-static >/dev/null && bash /src/build-samtools.sh /out /tmp/w'
+          sudo chown -R "$(id -u):$(id -g)" engines
+      - name: Fetch static aria2 (pinned + verified)
+        run: bash packaging/engines/fetch-aria2.sh ${{ matrix.aria2 }} engines
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools file
+      - name: Build genomedock-server (static musl)
+        run: cargo build --release --locked --target ${{ matrix.target }} -p genomedock-server
+      - name: Smoke test binaries
+        run: |
+          target/${{ matrix.target }}/release/genomedock-server --version
+          engines/samtools --version | head -1
+          engines/aria2c --version | head -1
+      - name: Assemble .fpk
+        run: |
+          bash packaging/fnos/build-fpk.sh --arch ${{ matrix.arch }} \
+            --server target/${{ matrix.target }}/release/genomedock-server \
+            --engines engines --version ${{ needs.web.outputs.version }} --out dist-packages
+          tar -tzf dist-packages/*.fpk
+      - name: Start the packaged server like fnOS does
+        run: |
+          set -e
+          work="$(mktemp -d)"; mkdir -p "$work/pkg" "$work/app" "$work/var" "$work/share"
+          tar -xzf dist-packages/*.fpk -C "$work/pkg"
+          tar -xzf "$work/pkg/app.tgz" -C "$work/app"
+          export TRIM_APPDEST="$work/app" TRIM_PKGVAR="$work/var" TRIM_DATA_SHARE_PATHS="$work/share" TRIM_SERVICE_PORT=17878
+          wizard_admin_user=admin wizard_admin_password=ci-password-123 wizard_usage_stats=false \
+            bash "$work/pkg/cmd/install_callback"
+          test -f "$work/var/data/usage-stats.off"   # "no" in the wizard is recorded
+          bash "$work/pkg/cmd/main" start
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:17878/health && break; sleep 1; done
+          curl -fsS http://127.0.0.1:17878/health | grep '"samtools":true'
+          bash "$work/pkg/cmd/main" status
+          grep -q "declined during installation" "$work/var/genomedock.log"
+          bash "$work/pkg/cmd/main" stop
+          ! bash "$work/pkg/cmd/main" status
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fnos-${{ matrix.arch }}
+          path: dist-packages/*
+
+  docker:
+    name: Docker image (build + smoke test)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f packaging/docker/Dockerfile -t genomedock:ci .
+      - run: |
+          docker run -d --name gd -p 17878:17878 genomedock:ci
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:17878/health && break; sleep 1; done
+          curl -fsS http://127.0.0.1:17878/health | grep '"samtools":true'
+          docker logs gd | tail -20
+
+  release:
+    name: GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, fnos, docker]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - run: find artifacts -type f | sort
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          body: |
+            Windows: `GenomeDock_<version>_x64-setup.exe` · fnOS: `_x86.fpk` / `_arm.fpk` · Docker: see README.
+            Verify downloads with the attached `.sha256` files.
+
+            Code signing policy: https://github.com/Viper-Boss/GenomeDock#code-signing-policy
+            Privacy policy: https://github.com/Viper-Boss/GenomeDock/blob/main/docs/PRIVACY.md
+          files: |
+            artifacts/windows-x64/*
+            artifacts/fnos-x86/*
+            artifacts/fnos-arm/*

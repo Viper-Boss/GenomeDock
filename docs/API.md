@@ -1,0 +1,45 @@
+# API（v1）
+
+基础路径 `/api/v1`。所有响应为 JSON。错误格式：
+
+```json
+{ "code": "REFERENCE_MISMATCH", "message_zh": "…", "message_en": "…", "retryable": false, "job_id": null, "detail": "…" }
+```
+
+认证：桌面版 `Authorization: Bearer <token>`；NAS 版 Cookie `gd_session`。所有非 GET 请求必须带
+`X-GenomeDock: 1`。创建型请求支持 `client_request_id` 防重复提交。
+
+| Method | Path | 说明 |
+|---|---|---|
+| GET | `/health` | 健康状态（无需登录，不含路径） |
+| GET | `/about` | 版本、许可、源代码地址、引擎版本 |
+| GET | `/auth/status` · POST `/auth/setup` · `/auth/login` · `/auth/logout` | 管理员账号（NAS） |
+| POST | `/account/password` · GET `/account/sessions` · DELETE `/account/sessions/{prefix}` | 账号安全 |
+| GET | `/dashboard` | 首页统计（全部为真实值） |
+| GET | `/files?search=&format=&reference=matched\|unmatched&sort=&page=&page_size=` | 文件列表 |
+| POST | `/files/register` `{paths:[…]}` | 登记（零复制） |
+| GET | `/files/{id}` | 详情、参考匹配、候选资源 |
+| POST | `/files/{id}/check` | 创建 quickcheck 任务 |
+| DELETE | `/files/{id}/registration` | 仅移除记录 |
+| POST | `/files/{id}/match` · PUT `/files/{id}/reference` `{reference_id}` | 自动匹配 / 关联（仅完全匹配可关联） |
+| GET | `/fs/browse?path=` · POST `/fs/discover` `{path,max_depth}` | 授权目录浏览（NAS） |
+| GET | `/references` · `/references/catalog?live=true` · `/references/{id}/contigs` | 参考库 / 官方资源 / 序列 MD5 |
+| POST | `/references/import` `{path,name}` · `/references/download` `{resource_id}` · `/references/match` | 导入 / 下载 / 匹配 |
+| DELETE | `/references/{id}` | 删除登记（被引用时 409 IN_USE） |
+| POST | `/jobs` | 创建任务：`{kind, file_id, reference_id?, output_dir?, output_name?, threads?, create_index?, quickcheck_after?, csi?, client_request_id?}` |
+| GET | `/jobs?group=all\|running\|waiting\|completed\|failed` · `/jobs/{id}` · `/jobs/{id}/events` | 任务 |
+| POST | `/jobs/{id}/cancel` · `/jobs/{id}/retry` | 取消 / 重试 |
+| GET/POST | `/downloads` `{uri \| torrent_base64 \| resource_id}` | 下载列表 / 新建 |
+| POST | `/downloads/{id}/pause` · `/resume` · DELETE `/downloads/{id}?delete_files=` | 控制 |
+| GET | `/downloads/upload-quota/today` | 今日 BT 上传、配额、重置时间 |
+| POST | `/downloads/thunder-link` `{url}` | 生成 `thunder://` 链接 |
+| GET/PUT | `/settings/{general\|performance\|downloads\|storage}` | 设置 |
+| GET | `/engines` · POST `/engines/reprobe` | 引擎检测 |
+| GET | `/monitor` | 资源监控历史 |
+| GET/PUT | `/usage-stats` `{enabled}` · POST `/usage-stats/refresh` | NKN 匿名统计 |
+| GET/POST | `/onboarding` | 首次启动向导 |
+| GET | `/events` | SSE：`job_updated`、`files_changed`、`references_changed`、`downloads_updated`、`monitor`、`monitor_idle`、`usage_stats` |
+
+任务 `kind`：`quickcheck, index, faidx, cram_to_bam, bam_to_cram, to_fastq, bam_to_sam, sam_to_bam, vcf_bgzip, flagstat, stats, coverage, sha256`（`reference_import` 由参考导入/下载自动创建）。
+
+错误码：`REFERENCE_MISMATCH, REFERENCE_MISSING, DISK_SPACE_LOW, PATH_FORBIDDEN, FORMAT_UNSUPPORTED, INDEX_REQUIRED, ENGINE_NOT_FOUND, ENGINE_FAILED, DOWNLOAD_QUOTA_REACHED, CHECKSUM_FAILED, JOB_INTERRUPTED, OUTPUT_EXISTS, SAME_FILE, NOT_FOUND, INVALID_INPUT, CONFLICT, IN_USE, UNAUTHORIZED, FORBIDDEN, RATE_LIMITED, INTERNAL`。

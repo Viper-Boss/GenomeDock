@@ -1,0 +1,24 @@
+[package]
+name = "genomedock-server"
+description = "GenomeDock server for NAS (fnOS), Docker and Linux: web UI + API"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "genomedock-server"
+path = "src/main.rs"
+
+[dependencies]
+genome-core.workspace = true
+genome-storage.workspace = true
+genome-service.workspace = true
+genome-api.workspace = true
+genome-download.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true
+serde_json.workspace = true

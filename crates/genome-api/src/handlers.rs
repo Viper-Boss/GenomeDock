@@ -1,0 +1,694 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Viper-Boss and GenomeDock contributors
+
+//! Request handlers. They validate/shape input and delegate to the
+//! service layer; no business rules live here.
+
+use crate::auth::{self, AuthMode};
+use crate::{client_ip, session_token, ApiError, ApiResult, ApiState};
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
+use axum::http::{header, HeaderMap};
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use futures_util::Stream;
+use genome_core::{AppError, ErrorCode};
+use genome_service::settings::*;
+use genome_service::{dashboard, downloads, files, jobs, references, usage};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::StreamExt;
+
+type Ci = ConnectInfo<SocketAddr>;
+
+fn ok() -> Json<Value> {
+    Json(json!({"ok": true}))
+}
+
+pub async fn health(State(s): State<ApiState>) -> Json<Value> {
+    let e = s.app.engines.read().await;
+    Json(json!({
+        "status": "ok",
+        "version": genome_core::VERSION,
+        "engines": {"samtools": e.samtools.ok, "aria2": e.aria2c.ok},
+    }))
+}
+
+pub async fn about(State(s): State<ApiState>) -> ApiResult<genome_service::About> {
+    Ok(Json(s.app.about().await?))
+}
+
+// ------------------------------------------------------------------ auth
+
+pub async fn auth_status(State(s): State<ApiState>, req: Request) -> ApiResult<Value> {
+    match &s.auth {
+        AuthMode::Token(_) => Ok(Json(
+            json!({"mode": "desktop", "setup_required": false, "authenticated": true}),
+        )),
+        AuthMode::Session => {
+            let setup_required = !s.app.db.call(|c| genome_storage::auth::admin_exists(c)).await?;
+            let authenticated = match session_token(&req) {
+                Some(t) => {
+                    let h = auth::token_hash(&t);
+                    s.app
+                        .db
+                        .call(move |c| genome_storage::auth::touch_session(c, &h))
+                        .await?
+                }
+                None => false,
+            };
+            let username = if authenticated {
+                s.app.db.call(|c| genome_storage::auth::admin(c)).await?.map(|a| a.0)
+            } else {
+                None
+            };
+            Ok(Json(
+                json!({"mode": "server", "setup_required": setup_required, "authenticated": authenticated, "username": username}),
+            ))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Credentials {
+    username: String,
+    password: String,
+}
+
+async fn start_session(s: &ApiState, headers: &HeaderMap) -> Result<Response, ApiError> {
+    let token = auth::random_token();
+    let h = auth::token_hash(&token);
+    let expires = (chrono::Utc::now() + chrono::Duration::days(auth::SESSION_DAYS)).to_rfc3339();
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.chars().take(200).collect::<String>());
+    s.app
+        .db
+        .call(move |c| genome_storage::auth::create_session(c, &h, &expires, ua.as_deref()))
+        .await?;
+    let cookie = auth::session_cookie(&token, auth::SESSION_DAYS * 86400);
+    Ok(([(header::SET_COOKIE, cookie)], Json(json!({"ok": true}))).into_response())
+}
+
+pub async fn auth_setup(
+    State(s): State<ApiState>,
+    headers: HeaderMap,
+    Json(c): Json<Credentials>,
+) -> Result<Response, ApiError> {
+    if !matches!(s.auth, AuthMode::Session) {
+        return Err(AppError::new(ErrorCode::Conflict).into());
+    }
+    auth::validate_username(&c.username)?;
+    let hash = auth::hash_password(&c.password)?;
+    let created = s
+        .app
+        .db
+        .call(move |conn| {
+            if genome_storage::auth::admin_exists(conn)? {
+                return Ok(false);
+            }
+            genome_storage::auth::set_admin(conn, &c.username, &hash)?;
+            Ok(true)
+        })
+        .await?;
+    if !created {
+        return Err(AppError::new(ErrorCode::Conflict)
+            .with_messages("管理员账号已存在", "An admin account already exists")
+            .into());
+    }
+    start_session(&s, &headers).await
+}
+
+pub async fn auth_login(
+    State(s): State<ApiState>,
+    ci: Ci,
+    headers: HeaderMap,
+    Json(c): Json<Credentials>,
+) -> Result<Response, ApiError> {
+    if !matches!(s.auth, AuthMode::Session) {
+        return Err(AppError::new(ErrorCode::Conflict).into());
+    }
+    let ip = client_ip(&ci);
+
+    s.limiter.check(ip)?;
+    let admin = s.app.db.call(|c| genome_storage::auth::admin(c)).await?;
+    let good = admin
+        .as_ref()
+        .is_some_and(|(u, h)| auth::ct_eq(u, &c.username) && auth::verify_password(&c.password, h));
+    if !good {
+        s.limiter.fail(ip);
+        return Err(AppError::new(ErrorCode::Unauthorized)
+            .with_messages("用户名或密码错误", "Wrong username or password")
+            .into());
+    }
+    s.limiter.success(ip);
+    start_session(&s, &headers).await
+}
+
+pub async fn auth_logout(State(s): State<ApiState>, req: Request) -> Result<Response, ApiError> {
+    if let Some(t) = session_token(&req) {
+        let h = auth::token_hash(&t);
+        s.app
+            .db
+            .call(move |c| genome_storage::auth::delete_session(c, &h))
+            .await?;
+    }
+    Ok((
+        [(header::SET_COOKIE, auth::session_cookie("", 0))],
+        Json(json!({"ok": true})),
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+pub struct PasswordChange {
+    old_password: String,
+    new_password: String,
+}
+
+pub async fn change_password(
+    State(s): State<ApiState>,
+    headers: HeaderMap,
+    Json(p): Json<PasswordChange>,
+) -> Result<Response, ApiError> {
+    let Some((user, hash)) = s.app.db.call(|c| genome_storage::auth::admin(c)).await? else {
+        return Err(AppError::new(ErrorCode::Conflict).into());
+    };
+    if !auth::verify_password(&p.old_password, &hash) {
+        return Err(AppError::new(ErrorCode::Unauthorized)
+            .with_messages("原密码错误", "Current password is wrong")
+            .into());
+    }
+    let new_hash = auth::hash_password(&p.new_password)?;
+    s.app
+        .db
+        .call(move |c| genome_storage::auth::set_admin(c, &user, &new_hash))
+        .await?;
+    start_session(&s, &headers).await
+}
+
+pub async fn list_sessions(State(s): State<ApiState>) -> ApiResult<Vec<genome_storage::auth::SessionInfo>> {
+    Ok(Json(s.app.db.call(|c| genome_storage::auth::list_sessions(c)).await?))
+}
+
+pub async fn revoke_session(State(s): State<ApiState>, Path(prefix): Path<String>) -> ApiResult<Value> {
+    let n = s
+        .app
+        .db
+        .call(move |c| genome_storage::auth::delete_sessions_with_prefix(c, &prefix))
+        .await?;
+    Ok(Json(json!({"revoked": n})))
+}
+
+// ----------------------------------------------------------------- files
+
+pub async fn dashboard(State(s): State<ApiState>) -> ApiResult<dashboard::Dashboard> {
+    Ok(Json(dashboard::get(&s.app).await?))
+}
+
+#[derive(Deserialize)]
+pub struct FileListQuery {
+    search: Option<String>,
+    format: Option<String>,
+    reference: Option<String>,
+    sort: Option<String>,
+    page: Option<u32>,
+    page_size: Option<u32>,
+}
+
+pub async fn list_files(State(s): State<ApiState>, Query(q): Query<FileListQuery>) -> ApiResult<files::FilePage> {
+    let q = genome_storage::files::FileQuery {
+        search: q.search,
+        format: q.format,
+        reference: q.reference,
+        sort: q.sort,
+        page: q.page.unwrap_or(1),
+        page_size: q.page_size.unwrap_or(50),
+    };
+    Ok(Json(files::list(&s.app, q).await?))
+}
+
+#[derive(Deserialize)]
+pub struct RegisterReq {
+    paths: Vec<String>,
+}
+
+pub async fn register_files(State(s): State<ApiState>, Json(r): Json<RegisterReq>) -> ApiResult<Value> {
+    if r.paths.len() > 500 {
+        return Err(AppError::invalid("一次最多登记 500 个文件", "At most 500 files per request").into());
+    }
+    let mut registered = Vec::new();
+    let mut errors = Vec::new();
+    for p in r.paths {
+        match files::register(&s.app, &p, true).await {
+            Ok(f) => registered.push(f),
+            Err(e) => {
+                errors.push(json!({"path": genome_core::paths::redact_path(std::path::Path::new(&p)), "error": e}))
+            }
+        }
+    }
+    Ok(Json(json!({"registered": registered, "errors": errors})))
+}
+
+pub async fn file_detail(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<files::FileDetail> {
+    Ok(Json(files::detail(&s.app, &id).await?))
+}
+
+pub async fn check_file(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<genome_core::model::Job> {
+    Ok(Json(
+        jobs::create(
+            &s.app,
+            jobs::CreateJobRequest {
+                kind: genome_core::model::JobKind::Quickcheck,
+                file_id: Some(id),
+                ..Default::default()
+            },
+        )
+        .await?,
+    ))
+}
+
+pub async fn remove_file(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<Value> {
+    files::remove(&s.app, &id).await?;
+    Ok(Json(
+        json!({"ok": true, "note_zh": "仅从 GenomeDock 移除，原始文件不会删除", "note_en": "Removed from GenomeDock only; the original file was not deleted"}),
+    ))
+}
+
+pub async fn match_file(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<genome_core::model::FileReferenceMatch>> {
+    Ok(Json(references::auto_match(&s.app, &id).await?))
+}
+
+#[derive(Deserialize)]
+pub struct BindReq {
+    reference_id: Option<String>,
+}
+
+pub async fn bind_reference(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+    Json(b): Json<BindReq>,
+) -> ApiResult<Value> {
+    references::bind(&s.app, &id, b.reference_id.as_deref()).await?;
+    Ok(ok())
+}
+
+#[derive(Deserialize)]
+pub struct BrowseQuery {
+    path: Option<String>,
+}
+
+pub async fn browse(State(s): State<ApiState>, Query(q): Query<BrowseQuery>) -> ApiResult<files::DirListing> {
+    Ok(Json(files::browse(&s.app, q.path.as_deref()).await?))
+}
+
+#[derive(Deserialize)]
+pub struct DiscoverReq {
+    path: String,
+    max_depth: Option<usize>,
+}
+
+pub async fn discover(State(s): State<ApiState>, Json(d): Json<DiscoverReq>) -> ApiResult<Vec<files::DirEntry>> {
+    Ok(Json(
+        files::discover(&s.app, &d.path, d.max_depth.unwrap_or(3).min(8)).await?,
+    ))
+}
+
+// ------------------------------------------------------------ references
+
+pub async fn list_references(State(s): State<ApiState>) -> ApiResult<Vec<genome_core::model::ReferenceRecord>> {
+    Ok(Json(references::list(&s.app).await?))
+}
+
+#[derive(Deserialize)]
+pub struct CatalogQuery {
+    live: Option<bool>,
+}
+
+pub async fn catalog(
+    State(s): State<ApiState>,
+    Query(q): Query<CatalogQuery>,
+) -> ApiResult<Vec<references::CatalogEntry>> {
+    Ok(Json(references::catalog(&s.app, q.live.unwrap_or(false)).await?))
+}
+
+pub async fn reference_contigs(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<genome_core::fasta::ContigDigest>> {
+    Ok(Json(references::contigs(&s.app, &id).await?))
+}
+
+#[derive(Deserialize)]
+pub struct ImportReq {
+    path: String,
+    name: Option<String>,
+}
+
+pub async fn import_reference(State(s): State<ApiState>, Json(r): Json<ImportReq>) -> ApiResult<Value> {
+    let (reference, job) = references::import(
+        &s.app,
+        references::ImportSource {
+            path: r.path.into(),
+            name: r.name.filter(|n| !n.trim().is_empty()),
+            check_policy: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    Ok(Json(json!({"reference": reference, "job": job})))
+}
+
+#[derive(Deserialize)]
+pub struct DownloadRefReq {
+    resource_id: String,
+    #[serde(default)]
+    force_http: bool,
+    client_request_id: Option<String>,
+}
+
+pub async fn download_reference(
+    State(s): State<ApiState>,
+    Json(r): Json<DownloadRefReq>,
+) -> ApiResult<genome_core::model::DownloadRecord> {
+    Ok(Json(
+        downloads::add(
+            &s.app,
+            downloads::AddRequest {
+                resource_id: Some(r.resource_id),
+                force_http: r.force_http,
+                client_request_id: r.client_request_id,
+                ..Default::default()
+            },
+        )
+        .await?,
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct MatchReq {
+    file_id: String,
+    reference_id: String,
+}
+
+pub async fn match_reference(
+    State(s): State<ApiState>,
+    Json(m): Json<MatchReq>,
+) -> ApiResult<genome_core::reference::MatchReport> {
+    Ok(Json(references::match_one(&s.app, &m.file_id, &m.reference_id).await?))
+}
+
+pub async fn delete_reference(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<Value> {
+    references::delete(&s.app, &id).await?;
+    Ok(Json(
+        json!({"ok": true, "note_zh": "仅删除参考库登记，FASTA 文件保留在磁盘上", "note_en": "Registration removed; the FASTA file stays on disk"}),
+    ))
+}
+
+// ------------------------------------------------------------------- jobs
+
+pub async fn create_job(
+    State(s): State<ApiState>,
+    Json(r): Json<jobs::CreateJobRequest>,
+) -> ApiResult<genome_core::model::Job> {
+    Ok(Json(jobs::create(&s.app, r).await?))
+}
+
+#[derive(Deserialize)]
+pub struct JobListQuery {
+    group: Option<String>,
+    page: Option<u32>,
+    page_size: Option<u32>,
+}
+
+pub async fn list_jobs(State(s): State<ApiState>, Query(q): Query<JobListQuery>) -> ApiResult<Value> {
+    let (items, total) = jobs::list(
+        &s.app,
+        q.group.as_deref().unwrap_or("all"),
+        q.page.unwrap_or(1),
+        q.page_size.unwrap_or(50),
+    )
+    .await?;
+    Ok(Json(json!({"items": items, "total": total})))
+}
+
+pub async fn get_job(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<genome_core::model::Job> {
+    Ok(Json(jobs::get(&s.app, &id).await?))
+}
+
+pub async fn job_events(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<genome_core::model::JobEvent>> {
+    Ok(Json(jobs::events(&s.app, &id).await?))
+}
+
+pub async fn cancel_job(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<genome_core::model::Job> {
+    Ok(Json(jobs::cancel(&s.app, &id).await?))
+}
+
+pub async fn retry_job(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<genome_core::model::Job> {
+    Ok(Json(jobs::retry(&s.app, &id).await?))
+}
+
+// -------------------------------------------------------------- downloads
+
+#[derive(Deserialize)]
+pub struct GroupQuery {
+    group: Option<String>,
+}
+
+pub async fn list_downloads(
+    State(s): State<ApiState>,
+    Query(q): Query<GroupQuery>,
+) -> ApiResult<downloads::DownloadsView> {
+    Ok(Json(
+        downloads::view(&s.app, q.group.as_deref().unwrap_or("all")).await?,
+    ))
+}
+
+pub async fn add_download(
+    State(s): State<ApiState>,
+    Json(r): Json<downloads::AddRequest>,
+) -> ApiResult<genome_core::model::DownloadRecord> {
+    Ok(Json(downloads::add(&s.app, r).await?))
+}
+
+pub async fn pause_download(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+) -> ApiResult<genome_core::model::DownloadRecord> {
+    Ok(Json(downloads::pause(&s.app, &id).await?))
+}
+
+pub async fn resume_download(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+) -> ApiResult<genome_core::model::DownloadRecord> {
+    Ok(Json(downloads::resume(&s.app, &id).await?))
+}
+
+#[derive(Deserialize)]
+pub struct RemoveQuery {
+    delete_files: Option<bool>,
+}
+
+pub async fn remove_download(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+    Query(q): Query<RemoveQuery>,
+) -> ApiResult<Value> {
+    downloads::remove(&s.app, &id, q.delete_files.unwrap_or(false)).await?;
+    Ok(ok())
+}
+
+pub async fn quota_today(State(s): State<ApiState>) -> ApiResult<genome_download::quota::QuotaStatus> {
+    Ok(Json(downloads::quota_today(&s.app).await?))
+}
+
+#[derive(Deserialize)]
+pub struct ThunderReq {
+    url: String,
+}
+
+pub async fn thunder_link(Json(t): Json<ThunderReq>) -> ApiResult<Value> {
+    genome_download::url_guard::classify(&t.url)
+        .map_err(|e| AppError::invalid("链接格式不受支持", "Unsupported link").with_detail(e))?;
+    Ok(Json(json!({"link": downloads::thunder_link(t.url.trim())})))
+}
+
+// --------------------------------------------------------------- settings
+
+pub async fn get_settings(State(s): State<ApiState>, Path(key): Path<String>) -> ApiResult<Value> {
+    let v = match key.as_str() {
+        "general" => json!(s.app.get_setting::<GeneralSettings>(KEY_GENERAL).await?),
+        "performance" => json!(s.app.get_setting::<PerformanceSettings>(KEY_PERFORMANCE).await?),
+        "downloads" => json!(s.app.get_setting::<DownloadSettings>(KEY_DOWNLOADS).await?),
+        "storage" => json!(s.app.get_setting::<StorageSettings>(KEY_STORAGE).await?),
+        _ => return Err(AppError::not_found().into()),
+    };
+    Ok(Json(v))
+}
+
+fn parse<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, ApiError> {
+    serde_json::from_value(v)
+        .map_err(|e| ApiError(AppError::invalid("设置格式无效", "Invalid settings").with_detail(e.to_string())))
+}
+
+pub async fn put_settings(
+    State(s): State<ApiState>,
+    Path(key): Path<String>,
+    Json(v): Json<Value>,
+) -> ApiResult<Value> {
+    match key.as_str() {
+        "general" => {
+            let g: GeneralSettings = parse(v)?;
+            if !matches!(g.language.as_str(), "zh-CN" | "en")
+                || !matches!(g.theme.as_str(), "light" | "dark" | "system")
+            {
+                return Err(AppError::invalid("语言或主题无效", "Invalid language or theme").into());
+            }
+            s.app.put_setting(KEY_GENERAL, g).await?;
+        }
+        "performance" => {
+            let p: PerformanceSettings = parse(v)?;
+            s.app.put_setting(KEY_PERFORMANCE, p).await?;
+        }
+        "downloads" => {
+            let d: DownloadSettings = parse(v)?;
+            if d.max_concurrent == 0 || d.max_concurrent > 16 || d.seed_ratio < 0.0 {
+                return Err(AppError::invalid("下载设置超出范围", "Download settings out of range").into());
+            }
+            downloads::apply_settings(&s.app, &d).await?;
+            s.app.put_setting(KEY_DOWNLOADS, d).await?;
+        }
+        "storage" => {
+            let st: StorageSettings = parse(v)?;
+            if !st.output_dir.trim().is_empty() {
+                let p = s
+                    .app
+                    .policy
+                    .check_existing(std::path::Path::new(st.output_dir.trim()))?;
+                if !p.is_dir() {
+                    return Err(AppError::invalid("输出目录不是文件夹", "Output directory is not a folder").into());
+                }
+            }
+            s.app.put_setting(KEY_STORAGE, st).await?;
+        }
+        _ => return Err(AppError::not_found().into()),
+    }
+    Ok(ok())
+}
+
+pub async fn engines(State(s): State<ApiState>) -> ApiResult<genome_service::EngineSet> {
+    Ok(Json(s.app.engines.read().await.clone()))
+}
+
+pub async fn reprobe(State(s): State<ApiState>) -> ApiResult<genome_service::EngineSet> {
+    Ok(Json(s.app.reprobe_engines().await))
+}
+
+pub async fn monitor(State(s): State<ApiState>) -> ApiResult<Value> {
+    Ok(Json(
+        json!({"active": s.app.jobs.running() > 0, "samples": s.app.monitor.history()}),
+    ))
+}
+
+// ------------------------------------------------------------- usage stats
+
+pub async fn usage_status(State(s): State<ApiState>) -> ApiResult<usage::UsageStatus> {
+    Ok(Json(usage::status(&s.app).await?))
+}
+
+#[derive(Deserialize)]
+pub struct UsageSet {
+    enabled: Option<bool>,
+    rpc_nodes: Option<Vec<String>>,
+}
+
+pub async fn usage_set(State(s): State<ApiState>, Json(u): Json<UsageSet>) -> ApiResult<usage::UsageStatus> {
+    if let Some(nodes) = u.rpc_nodes {
+        usage::set_nodes(&s.app, &nodes).await?;
+    }
+    if let Some(enabled) = u.enabled {
+        usage::set_enabled(&s.app, enabled).await?;
+    }
+    Ok(Json(usage::status(&s.app).await?))
+}
+
+pub async fn usage_refresh(State(s): State<ApiState>) -> ApiResult<usage::UsageStatus> {
+    Ok(Json(usage::refresh(&s.app).await?))
+}
+
+pub async fn usage_discover(State(s): State<ApiState>) -> ApiResult<usage::UsageStatus> {
+    usage::discover(&s.app, true).await?;
+    Ok(Json(usage::refresh(&s.app).await?))
+}
+
+// -------------------------------------------------------------- onboarding
+
+pub async fn onboarding(State(s): State<ApiState>) -> ApiResult<Value> {
+    let o: OnboardingState = s.app.get_setting(KEY_ONBOARDING).await?;
+    let u = usage::status(&s.app).await?;
+    let space = genome_service::volume_space(&s.app.cfg.data_dir);
+    Ok(Json(json!({
+        "completed": o.completed,
+        "mode": s.app.cfg.mode,
+        "data_dir": s.app.cfg.data_dir,
+        "public_dir": s.app.cfg.public_dir,
+        "allowed_roots": s.app.cfg.allowed_roots,
+        "volume_total": space.map(|x| x.0),
+        "volume_available": space.map(|x| x.1),
+        "engines": *s.app.engines.read().await,
+        "nkn_address": u.address,
+        "usage_stats_enabled": u.enabled,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct OnboardingDone {
+    usage_stats_enabled: bool,
+    language: Option<String>,
+    theme: Option<String>,
+}
+
+pub async fn onboarding_complete(State(s): State<ApiState>, Json(d): Json<OnboardingDone>) -> ApiResult<Value> {
+    let mut g: GeneralSettings = s.app.get_setting(KEY_GENERAL).await?;
+    if let Some(l) = d.language.filter(|l| matches!(l.as_str(), "zh-CN" | "en")) {
+        g.language = l;
+    }
+    if let Some(t) = d.theme.filter(|t| matches!(t.as_str(), "light" | "dark" | "system")) {
+        g.theme = t;
+    }
+    s.app.put_setting(KEY_GENERAL, g).await?;
+    // Mark onboarding done first: the first NKN check-in waits for it.
+    s.app
+        .put_setting(
+            KEY_ONBOARDING,
+            OnboardingState {
+                completed: true,
+                completed_at: Some(genome_service::now()),
+            },
+        )
+        .await?;
+    usage::set_enabled(&s.app, d.usage_stats_enabled).await?;
+    Ok(ok())
+}
+
+// ------------------------------------------------------------------- SSE
+
+pub async fn events(State(s): State<ApiState>) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
+    let rx = s.app.subscribe();
+    let stream = BroadcastStream::new(rx).filter_map(|r| {
+        let e = r.ok()?;
+        SseEvent::default().event(e.name()).json_data(&e).ok().map(Ok)
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}

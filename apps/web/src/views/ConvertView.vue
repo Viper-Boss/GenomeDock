@@ -1,0 +1,207 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { useRoute, useRouter } from 'vue-router'
+import { ArrowLeftRight, CircleAlert, FolderOpen, Play } from 'lucide-vue-next'
+import PathPicker from '../components/PathPicker.vue'
+import FormatTag from '../components/FormatTag.vue'
+import { api, errorText, requestId } from '../api/client'
+import type { FileDetail, FileRecord, Job, JobKind, ReferenceRecord } from '../api/types'
+import { useApp } from '../stores/app'
+import { bytes } from '../utils/format'
+
+const { t, locale } = useI18n()
+const route = useRoute()
+const router = useRouter()
+const app = useApp()
+
+interface KindDef { kind: JobKind; inputs: string[]; ref: 'required' | 'cram' | 'none'; outputs: string }
+const KINDS: KindDef[] = [
+  { kind: 'cram_to_bam', inputs: ['cram'], ref: 'required', outputs: '.bam + .bai' },
+  { kind: 'bam_to_cram', inputs: ['bam', 'sam'], ref: 'required', outputs: '.cram + .crai' },
+  { kind: 'to_fastq', inputs: ['bam', 'cram', 'sam'], ref: 'cram', outputs: '_R1 / _R2 / _singleton / _other .fastq.gz' },
+  { kind: 'bam_to_sam', inputs: ['bam', 'cram'], ref: 'cram', outputs: '.sam' },
+  { kind: 'sam_to_bam', inputs: ['sam'], ref: 'none', outputs: '.bam (+ .bai)' },
+  { kind: 'vcf_bgzip', inputs: ['vcf', 'vcf_gz'], ref: 'none', outputs: '.vcf.gz + .tbi' },
+  { kind: 'index', inputs: ['bam', 'cram', 'vcf_gz', 'fasta', 'fasta_gz'], ref: 'none', outputs: '.bai / .csi / .crai / .tbi / .fai' },
+]
+
+const kind = ref<JobKind>((route.query.kind as JobKind) || 'cram_to_bam')
+const def = computed(() => KINDS.find((k) => k.kind === kind.value) ?? KINDS[0])
+const files = ref<FileRecord[]>([])
+const refs = ref<ReferenceRecord[]>([])
+const fileId = ref<string>((route.query.file as string) || '')
+const referenceId = ref('')
+const outDir = ref('')
+const outName = ref('')
+const threads = ref(0)
+const createIndex = ref(true)
+const quickcheckAfter = ref(true)
+const detail = ref<FileDetail | null>(null)
+const busy = ref(false)
+const error = ref('')
+const picking = ref(false)
+
+onMounted(async () => {
+  try {
+    const [f, r] = await Promise.all([api.get<{ items: FileRecord[] }>('/api/v1/files?page_size=200'), api.get<ReferenceRecord[]>('/api/v1/references')])
+    files.value = f.items
+    refs.value = r.filter((x) => x.validation_status === 'verified')
+  } catch (e) {
+    app.fail(e)
+  }
+})
+
+const eligible = computed(() => files.value.filter((f) => def.value.inputs.includes(f.format)))
+const file = computed(() => files.value.find((f) => f.id === fileId.value))
+const needsRef = computed(() => def.value.ref === 'required' || (def.value.ref === 'cram' && file.value?.format === 'cram'))
+const match = computed(() => detail.value?.matches.find((m) => m.reference_id === (referenceId.value || file.value?.reference_id)))
+
+watch(kind, () => {
+  if (file.value && !def.value.inputs.includes(file.value.format)) fileId.value = ''
+  error.value = ''
+  router.replace({ query: { ...route.query, kind: kind.value } })
+})
+watch(fileId, async (id) => {
+  detail.value = null
+  error.value = ''
+  if (!id) return
+  try {
+    detail.value = await api.get<FileDetail>(`/api/v1/files/${id}`)
+  } catch (e) {
+    app.fail(e)
+  }
+}, { immediate: true })
+
+const step = computed(() => (!file.value ? 1 : needsRef.value && !(referenceId.value || file.value.reference_id) ? 2 : 3))
+
+async function start() {
+  busy.value = true
+  error.value = ''
+  try {
+    const j = await api.post<Job>('/api/v1/jobs', {
+      kind: kind.value,
+      file_id: fileId.value,
+      reference_id: referenceId.value || null,
+      output_dir: outDir.value.trim() || null,
+      output_name: outName.value.trim() || null,
+      threads: threads.value || null,
+      create_index: createIndex.value,
+      quickcheck_after: quickcheckAfter.value,
+      client_request_id: requestId(),
+    })
+    app.toast(t('convert.started'), 'ok')
+    router.push(`/jobs?id=${j.id}`)
+  } catch (e) {
+    error.value = errorText(e, locale.value)
+  } finally {
+    busy.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="page">
+    <div class="page-head">
+      <div><h1>{{ t('convert.title') }}</h1><p>{{ t('convert.subtitle') }}</p></div>
+    </div>
+
+    <div class="steps card">
+      <div v-for="(s, i) in [t('convert.step1'), t('convert.step2'), t('convert.step3'), t('convert.step4')]" :key="i" class="step" :class="{ on: step >= i + 1 }">
+        <span class="n">{{ i + 1 }}</span>{{ s }}
+      </div>
+    </div>
+
+    <div class="kinds">
+      <button v-for="k in KINDS" :key="k.kind" class="card kind" :class="{ active: kind === k.kind }" @click="kind = k.kind">
+        <ArrowLeftRight :size="18" /><b>{{ t('kinds.' + k.kind) }}</b>
+      </button>
+    </div>
+
+    <div class="cols">
+      <section class="card stack">
+        <div class="field">
+          <label>{{ t('convert.input') }}</label>
+          <select v-model="fileId" class="select">
+            <option value="">{{ t('convert.chooseFile') }}</option>
+            <option v-for="f in eligible" :key="f.id" :value="f.id">{{ f.display_name }} · {{ bytes(f.byte_size) }}</option>
+          </select>
+          <span v-if="!eligible.length" class="hint">{{ t('convert.needsFormat') }}: {{ def.inputs.join(', ') }} — <router-link to="/files?import=1">{{ t('files.import') }}</router-link></span>
+        </div>
+
+        <div v-if="needsRef" class="field">
+          <label>{{ t('convert.reference') }}</label>
+          <select v-model="referenceId" class="select">
+            <option value="">{{ t('convert.refAuto') }}{{ file?.reference_id ? ` (${refs.find((r) => r.id === file?.reference_id)?.name ?? ''})` : ' — ' + t('common.none') }}</option>
+            <option v-for="r in refs" :key="r.id" :value="r.id">{{ r.name }}</option>
+          </select>
+          <span class="hint">{{ t('convert.requiresRef') }}</span>
+          <div v-if="match && match.report.status !== 'exact'" class="notice err small"><CircleAlert :size="16" />{{ t('convert.refMismatchTip') }}</div>
+          <div v-else-if="match" class="notice ok small">{{ t('refs.exact') }} · {{ match.report.md5_verified ? t('refs.md5Verified') : t('refs.nameOnly') }}</div>
+        </div>
+
+        <div class="grid2">
+          <div class="field">
+            <label>{{ t('convert.outDir') }}</label>
+            <div class="row">
+              <input v-model="outDir" class="input" style="flex: 1" :placeholder="t('convert.outDirDefault')" />
+              <button class="btn icon-only" @click="picking = true"><FolderOpen :size="16" /></button>
+            </div>
+          </div>
+          <div class="field">
+            <label>{{ t('convert.outName') }}</label>
+            <input v-model="outName" class="input" :placeholder="t('convert.auto')" />
+          </div>
+          <div class="field">
+            <label>{{ t('convert.threads') }}</label>
+            <select v-model.number="threads" class="select">
+              <option :value="0">{{ t('convert.auto') }}</option>
+              <option v-for="n in [1, 2, 4, 6, 8, 12, 16]" :key="n" :value="n">{{ n }}</option>
+            </select>
+          </div>
+          <div class="field checks">
+            <label class="row"><input v-model="createIndex" type="checkbox" />{{ t('convert.createIndex') }}</label>
+            <label class="row"><input v-model="quickcheckAfter" type="checkbox" />{{ t('convert.quickcheckAfter') }}</label>
+          </div>
+        </div>
+
+        <div v-if="error" class="notice err"><CircleAlert :size="16" />{{ error }}</div>
+        <div class="row">
+          <span class="small muted" v-if="detail">{{ t('convert.freeSpace') }}: {{ bytes(detail.volume_available) }}</span>
+          <span class="spacer" />
+          <button class="btn primary" :disabled="!file || busy" @click="start"><Play :size="16" />{{ t('convert.start') }}</button>
+        </div>
+      </section>
+
+      <aside class="card stack">
+        <div class="card-title">{{ t('kinds.' + kind) }}</div>
+        <p class="muted" style="margin: 0">{{ t('kindDesc.' + kind) }}</p>
+        <dl class="kv">
+          <dt>{{ t('convert.needsFormat') }}</dt><dd class="row wrap"><FormatTag v-for="f in def.inputs" :key="f" :format="f" /></dd>
+          <dt>{{ t('convert.expected') }}</dt><dd class="small">{{ def.outputs }}</dd>
+          <dt>{{ t('convert.reference') }}</dt><dd class="small">{{ def.ref === 'none' ? t('common.none') : def.ref === 'cram' ? 'CRAM: ' + t('convert.requiresRef') : t('convert.requiresRef') }}</dd>
+        </dl>
+        <div class="notice small">{{ t('convert.notVcfCall') }}</div>
+      </aside>
+    </div>
+    <PathPicker v-if="picking" mode="dir" @pick="(p) => (outDir = p[0] ?? outDir)" @close="picking = false" />
+  </div>
+</template>
+
+<style scoped>
+.steps { display: flex; gap: 8px; padding: 12px 16px; flex-wrap: wrap; }
+.step { display: flex; align-items: center; gap: 8px; color: var(--text-3); font-weight: 550; flex: 1; min-width: 120px; }
+.step .n { width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--border-strong); display: flex; align-items: center; justify-content: center; font-size: 13px; }
+.step.on { color: var(--primary); }
+.step.on .n { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); }
+.kinds { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
+.kind { display: flex; align-items: center; gap: 8px; padding: 12px 14px; cursor: pointer; font: inherit; color: var(--text); text-align: left; }
+.kind svg { color: var(--primary); }
+.kind.active { border-color: var(--primary); background: var(--primary-soft); }
+.cols { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.checks { justify-content: flex-end; }
+@media (max-width: 1100px) { .cols { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 640px) { .grid2 { grid-template-columns: minmax(0, 1fr); } }
+</style>

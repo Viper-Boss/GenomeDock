@@ -1,0 +1,22 @@
+[package]
+name = "genome-core"
+description = "GenomeDock core domain types, format detection, header parsing and reference matching"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+flate2.workspace = true
+md-5.workspace = true
+sha2.workspace = true
+hex.workspace = true
+chrono.workspace = true
+dunce = "1"
+
+[dev-dependencies]
+tempfile.workspace = true

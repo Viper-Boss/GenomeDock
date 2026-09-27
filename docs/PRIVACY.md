@@ -1,0 +1,84 @@
+# 隐私政策 / Privacy policy
+
+适用于 GenomeDock（Windows 桌面版、飞牛 fnOS 版、Docker 版）。最后更新：2026-09-27。
+
+GenomeDock 是在**你自己的电脑或 NAS 上**运行的开源软件，没有账号系统，也没有项目方运营的服务器。
+项目维护者收不到、也存不下你的任何数据。本页列出软件会进行的**全部**联网行为。
+
+## 1. 你的基因数据
+
+- CRAM/BAM/SAM/VCF/FASTQ/FASTA 文件只在本机由 samtools/HTSlib 处理，**从不上传**，也从不做种或加入 BT。
+- GenomeDock 只在本地数据库中登记文件路径、文件头摘要（序列名/长度/M5）和任务记录，不保存序列内容。
+- 日志中的路径会脱敏；样本名（`@RG SM`）和原始命令行（`@PG CL`）不写入日志。
+
+## 2. 匿名使用人数统计（NKN，默认开启，可关闭）
+
+用于在界面右上角显示最近 24 小时 / 30 天 / 90 天有多少人使用过 GenomeDock。
+
+| 项目 | 说明 |
+|---|---|
+| 生成什么 | 首次启动时在本机随机生成一个 NKN 密钥对（`nkn_identity.json`，只存在本机，不含资金）。 |
+| 发送什么 | 每 24 小时最多一次，向 NKN 公共节点提交 3 笔零手续费的“订阅”交易，内容只有：该密钥的**公钥 / NKN 地址**、固定主题名 `genomedock.usage.24h`、`genomedock.usage.30d`、`genomedock.usage.90d`、订阅时长（约 2 / 31 / 91 天）和签名。 |
+| 读取什么 | 查询上述 3 个主题的订阅者数量，得到使用人数；查询本机订阅是否已写入区块。 |
+| 发给谁 | NKN 节点：先用你在“设置 → 隐私与统计”中填写的节点，再用程序自动发现并缓存的节点（向能连上的节点查询其相邻节点，逐个测速后保存在 `nkn_nodes.json`，每天更新一次），最后用内置的公共节点（`mainnet-rpc-node-0001.nkn.org`、`seed.nkn.org`、`mainnet-seed-000x.nkn.org`）。设置环境变量 `GENOMEDOCK_NKN_RPC` 后只连它指定的节点。节点测速只发送“查询最新区块高度”的请求。交易会写入**公开的 NKN 区块链**。 |
+| 不发送什么 | 基因数据、文件名、路径、用户名、设备信息、硬件标识、使用时长或任何功能使用记录。 |
+| 谁能看到 | 任何人都能在 NKN 区块链上看到“某个 NKN 地址订阅了这些主题”。该地址是随机生成的，与你的身份无关。与任何联网请求一样，接收请求的 NKN 节点能看到你的公网 IP 地址。 |
+| 何时开始 | 完成首次启动向导之后（向导中说明并提供开关）。 |
+
+**如何关闭**（关闭后不再发送交易，也不再读取人数）：
+
+- **安装时**：Windows 安装程序会显示本隐私说明并询问是否参与，选“否”即关闭；
+  飞牛 fnOS 安装向导中关闭“参与匿名使用人数统计”开关；Docker 设置环境变量 `GENOMEDOCK_USAGE_STATS=off`。
+- **首次启动向导**中关闭开关。
+- 任何时候在 **设置 → 隐私与统计** 中关闭。
+
+已经提交的订阅会在到期（最长 91 天）后自动从链上统计中消失；也可删除应用数据目录中的
+`nkn_identity.json`，下次启动会生成一个新的、互不关联的地址。技术细节见 [NKN_STATS.md](NKN_STATS.md)。
+
+## 3. 只在你操作时才发生的联网
+
+| 行为 | 连接对象 | 说明 |
+|---|---|---|
+| 下载参考基因组 / 公开资源 | 资源目录中的官方源（NCBI、1000 Genomes/EBI、UCSC 等）或你输入的地址 | 通过内置 aria2 下载；会一并下载发布方的校验文件。 |
+| BT 下载与做种 | BT 网络中的其他用户、DHT、种子里的 Tracker | 只用于**公开**参考数据。其他用户能看到你的 IP 和你在下载/做种的公开文件。每日上传配额可设为 0 关闭上传。 |
+| “实时获取大小” | 官方资源的下载地址 | 发送 HTTP HEAD 请求读取文件大小。 |
+| 交给迅雷（Windows） | 由迅雷处理 | 只把公开资源的下载链接交给你已安装的迅雷。 |
+| Windows 安装 | Microsoft | 系统缺少 WebView2 运行库时，安装程序会从微软下载安装。 |
+
+GenomeDock **不检查更新、不上报崩溃、不含广告或第三方分析 SDK**。
+
+## 4. 本地保存的数据
+
+应用数据目录（Windows：`%LOCALAPPDATA%\io.github.viperboss.genomedock\`；fnOS：应用数据目录；Docker：`/data`）
+中保存数据库、设置、下载状态和 NKN 身份文件。卸载时 Windows 与 fnOS 默认保留这些数据（fnOS 卸载向导可选择删除）；
+你可以随时手动删除。NAS 版的管理员密码只保存 Argon2id 哈希，会话令牌只保存 SHA-256。
+
+## 5. 变更与联系
+
+本政策随源代码一起版本化，变更记录见 Git 历史。问题或疑虑请在
+[GitHub Issues](https://github.com/Viper-Boss/GenomeDock/issues) 提出；安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
+
+---
+
+## English summary
+
+GenomeDock runs entirely on your own computer or NAS. There are no accounts and no servers operated by the
+project; the maintainers never receive your data.
+
+- **Genome data** (CRAM/BAM/VCF/FASTQ/FASTA) is processed locally and is **never uploaded or shared over BitTorrent**.
+- **Anonymous usage statistics (NKN) — on by default, can be turned off.** A random NKN key pair is generated
+  locally at first start. After the first-run wizard, at most once every 24 hours the app sends three zero-fee
+  SUBSCRIBE transactions to public NKN RPC nodes, containing only the key's public key / NKN address, the fixed
+  topic names `genomedock.usage.24h|30d|90d`, the subscription duration and a signature, and reads the subscriber
+  counts of those topics. The transactions are public on the NKN blockchain. No genome data, file names, paths,
+  user names, device information or feature usage are sent; as with any network request, the NKN nodes see your
+  public IP address. Turn it off in the Windows installer (answer "No"), in the fnOS install wizard, with
+  `GENOMEDOCK_USAGE_STATS=off` (Docker), in the first-run wizard, or at any time in Settings → Privacy.
+- **Only when you act**: downloads of public reference data from official sources (NCBI, 1000 Genomes/EBI, UCSC)
+  or a URL you enter; BitTorrent download/seeding of **public** data only (peers see your IP; upload quota can be
+  0); HTTP HEAD size queries when you click "fetch size"; handing a public link to Thunder; the Windows installer
+  downloads WebView2 from Microsoft if it is missing.
+- No update checks, crash reporting, ads or third-party analytics.
+- Local data (database, settings, NKN identity) stays in the app data directory and can be deleted at any time.
+
+Questions: [GitHub Issues](https://github.com/Viper-Boss/GenomeDock/issues).

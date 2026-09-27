@@ -1,0 +1,17 @@
+[
+  {
+    "stepTitle": "卸载 GenomeDock / Uninstall",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "卸载不会删除你的基因组文件，也不会删除“GenomeDock”共享文件夹中的参考基因组。/ Uninstalling never deletes your genome files or the reference genomes in the 'GenomeDock' shared folder."
+      },
+      {
+        "type": "switch",
+        "field": "wizard_delete_data",
+        "label": "同时删除应用数据库与设置 / Also delete the app database and settings",
+        "initValue": "false"
+      }
+    ]
+  }
+]
