@@ -322,7 +322,7 @@ jobs:
             Windows: `GenomeDock_<version>_x64-setup.exe` · fnOS: `_x86.fpk` / `_arm.fpk` · Docker: see README.
             Verify downloads with the attached `.sha256` files.
 
-            Code signing policy: https://github.com/Viper-Boss/GenomeDock#code-signing-policy
+            Windows installer is not code-signed: https://github.com/Viper-Boss/GenomeDock#code-signing
             Privacy policy: https://github.com/Viper-Boss/GenomeDock/blob/main/docs/PRIVACY.md
           files: |
             artifacts/windows-x64/*
