@@ -8,6 +8,9 @@
 //!   offers a switch; nothing is sent before the wizard is completed or
 //!   after the user turns them off (Settings → Privacy). A check-in is
 //!   signed at most once per 24 h.
+//! * The installers (Windows setup, fnOS wizard, Docker env) also ask; a
+//!   "no" there leaves a marker file that switches statistics off before
+//!   anything is sent (see [`apply_installer_optout`]).
 //! * Counts are read from the chain and cached.
 
 use crate::events::Event;
@@ -121,6 +124,37 @@ pub async fn status(app: &App) -> AppResult<UsageStatus> {
             .collect(),
         interval_hours: genome_nkn::HEARTBEAT_INTERVAL.as_secs() / 3600,
     })
+}
+
+fn marker_fingerprint(path: &std::path::Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some(format!("{}@{mtime}", path.display()))
+}
+
+/// If an installer recorded "statistics declined" and that choice has not
+/// been applied yet, switch statistics off. Runs before the check-in loop
+/// starts, so nothing is sent for a declined installation.
+pub async fn apply_installer_optout(app: &App) -> AppResult<()> {
+    let Some(fp) = app.cfg.usage_optout_files().iter().find_map(|p| marker_fingerprint(p)) else {
+        return Ok(());
+    };
+    let mut s: UsageStatsSettings = app.get_setting(KEY_USAGE_STATS).await?;
+    if s.installer_optout_seen.as_deref() == Some(fp.as_str()) {
+        return Ok(());
+    }
+    tracing::info!("anonymous statistics declined during installation: turned off");
+    s.enabled = Some(false);
+    s.installer_optout_seen = Some(fp);
+    app.put_setting(KEY_USAGE_STATS, s).await
 }
 
 /// Record the user's decision and act on it immediately.

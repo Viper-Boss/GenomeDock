@@ -4,16 +4,19 @@
 
 ### Windows 10/11（x64）
 1. 下载 `GenomeDock_<版本>_x64-setup.exe`，双击安装（可选“仅当前用户”或“所有用户”，安装界面支持中文/English）。
+   安装结束前会显示匿名使用人数统计的隐私说明，选“否”即关闭统计（见 [隐私政策](PRIVACY.md)）。
 2. 首次启动会显示向导：隐私承诺 → 数据目录 → 引擎检查（samtools/bgzip/tabix/aria2 均已内置）→ 是否参与匿名使用统计。
 3. 数据保存在 `%LOCALAPPDATA%\io.github.viperboss.genomedock\`（数据库、参考基因组下载等）。
    参考基因组较大，如需放到其他磁盘，可在启动前设置环境变量 `GENOMEDOCK_PUBLIC_DIR=D:\GenomeDock`。
 4. 卸载不会删除你的基因组文件。
 
-> 未签名的安装包可能触发 SmartScreen 提示，选择“更多信息 → 仍要运行”。
+> 代码签名由 SignPath Foundation 免费提供（申请中，见 [CODE_SIGNING.md](CODE_SIGNING.md)）。未签名的安装包可能触发
+> SmartScreen 提示，选择“更多信息 → 仍要运行”；可对照 Release 中的 `.sha256` 校验文件。
 
 ### 飞牛 fnOS（x86 / ARM64）
 1. 根据机器 CPU 选择 `genomedock_<版本>_x86.fpk` 或 `genomedock_<版本>_arm.fpk`。
-2. 应用中心 → 右上角「手动安装」→ 上传 fpk。安装向导中设置 GenomeDock 管理员用户名和密码（至少 8 位）。
+2. 应用中心 → 右上角「手动安装」→ 上传 fpk。安装向导中设置 GenomeDock 管理员用户名和密码（至少 8 位），
+   并选择是否参与匿名使用人数统计。
 3. 在应用设置中为 GenomeDock **授权存放基因组数据的文件夹**（只能访问授权过的文件夹）。
    应用还会创建一个名为 `GenomeDock` 的共享文件夹，用来存放下载的参考基因组（`public/`）。
 4. 从桌面图标或 `http://<NAS 地址>:17878` 打开，使用安装时设置的账号登录。
@@ -64,7 +67,8 @@ docker compose -f packaging/docker/compose.yaml up -d
 
 右上角显示最近 24 小时 / 30 天 / 90 天使用过 GenomeDock 的人数。原理与隐私说明见
 [NKN_STATS.md](NKN_STATS.md)。首次启动会在本机生成一个 NKN 地址（设置 → 隐私与统计 中可查看和复制）；
-统计默认开启（完成首次启动向导后才会第一次签到），向导里和设置页都可以随时关闭，关闭后不再联网签到。
+统计默认开启（完成首次启动向导后才会第一次签到）。安装程序 / fnOS 安装向导、首次启动向导和设置页都可以关闭，
+Docker 可设置 `GENOMEDOCK_USAGE_STATS=off`；关闭后不再联网签到。完整说明见 [PRIVACY.md](PRIVACY.md)。
 
 ## 6. 常见问题
 

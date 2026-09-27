@@ -129,6 +129,10 @@ pub struct UsageStatsSettings {
     pub enabled: Option<bool>,
     pub last_signed_at: Option<String>,
     pub last_error: Option<String>,
+    /// Fingerprint (path + mtime) of the installer opt-out marker that was
+    /// last applied, so a later "turn on" in the app is not overridden again
+    /// on the next start, while a new "no" in a later installer is honoured.
+    pub installer_optout_seen: Option<String>,
 }
 
 impl UsageStatsSettings {

@@ -12,7 +12,7 @@
 use clap::{Parser, Subcommand};
 use genome_api::auth::AuthMode;
 use genome_api::ApiState;
-use genome_service::config::{AppConfig, Mode};
+use genome_service::config::{AppConfig, Mode, USAGE_OPTOUT_FILE};
 use genome_service::App;
 use std::io::Read;
 use std::net::SocketAddr;
@@ -56,6 +56,10 @@ struct ServeArgs {
     /// Platform label shown in the UI (e.g. "fnOS x86_64")
     #[arg(long, env = "GENOMEDOCK_PLATFORM")]
     platform: Option<String>,
+    /// "off" declines the anonymous usage statistics for this installation
+    /// (same as answering "no" in an installer; can be re-enabled in the UI)
+    #[arg(long, env = "GENOMEDOCK_USAGE_STATS")]
+    usage_stats: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -110,6 +114,15 @@ async fn serve(a: ServeArgs) -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = a.data_dir.clone();
     std::fs::create_dir_all(&data_dir)?;
     let public_dir = a.public_dir.clone().unwrap_or_else(|| data_dir.join("public"));
+    if a.usage_stats
+        .as_deref()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "false" | "0" | "no"))
+    {
+        let marker = data_dir.join(USAGE_OPTOUT_FILE);
+        if !marker.exists() {
+            std::fs::write(&marker, b"declined via GENOMEDOCK_USAGE_STATS\n")?;
+        }
+    }
     let roots: Vec<PathBuf> = a.roots.iter().filter(|r| !r.as_os_str().is_empty()).cloned().collect();
     if roots.is_empty() {
         tracing::warn!("no --root directories configured: only the public resources directory is accessible");
@@ -122,6 +135,7 @@ async fn serve(a: ServeArgs) -> Result<(), Box<dyn std::error::Error>> {
         allowed_roots: roots,
         allow_private_downloads: a.allow_private_downloads,
         platform_label: a.platform.clone().unwrap_or_else(platform_label),
+        usage_optout_markers: vec![],
     };
     let app: Arc<App> = App::start(cfg).await?;
     let addr: SocketAddr = format!("{}:{}", a.bind, a.port).parse()?;

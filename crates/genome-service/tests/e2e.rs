@@ -91,6 +91,7 @@ async fn cram_workflow_end_to_end() {
         allowed_roots: vec![data.clone()],
         allow_private_downloads: false,
         platform_label: "test".into(),
+        usage_optout_markers: vec![],
     };
     let app = App::start(cfg).await.unwrap();
 
@@ -297,5 +298,55 @@ async fn cram_workflow_end_to_end() {
     let refs_in_use = references::delete(&app, &good_ref.id).await;
     assert!(refs_in_use.is_ok() || refs_in_use.unwrap_err().code == ErrorCode::InUse);
 
+    app.stop().await;
+}
+
+/// A "no" in an installer (marker file) turns the statistics off before
+/// anything is sent; re-enabling in the app sticks until a newer "no".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn installer_optout_marker() {
+    use genome_service::config::USAGE_OPTOUT_FILE;
+    use genome_service::usage;
+    let tmp = tempfile::tempdir().unwrap();
+    let marker = tmp.path().join("install").join(USAGE_OPTOUT_FILE);
+    let cfg = AppConfig {
+        mode: Mode::Server,
+        data_dir: tmp.path().join("appdata"),
+        public_dir: tmp.path().join("public"),
+        engine_dirs: vec![],
+        allowed_roots: vec![],
+        allow_private_downloads: false,
+        platform_label: "test".into(),
+        usage_optout_markers: vec![marker.clone()],
+    };
+    let start = |cfg: AppConfig| async move { App::start(cfg).await.unwrap() };
+
+    // no marker: on by default
+    let app = start(cfg.clone()).await;
+    assert_eq!(usage::status(&app).await.unwrap().enabled, Some(true));
+    app.stop().await;
+    drop(app);
+
+    // installer said "no"
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    std::fs::write(&marker, b"").unwrap();
+    let app = start(cfg.clone()).await;
+    assert_eq!(usage::status(&app).await.unwrap().enabled, Some(false));
+    // the user turns it back on in the app: not overridden on the next start
+    // (the check-in itself needs a completed wizard, so nothing is sent here)
+    usage::set_enabled(&app, true).await.unwrap();
+    app.stop().await;
+    drop(app);
+    let app = start(cfg.clone()).await;
+    assert_eq!(usage::status(&app).await.unwrap().enabled, Some(true));
+    app.stop().await;
+    drop(app);
+
+    // a later installation says "no" again (new marker)
+    std::fs::remove_file(&marker).unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    std::fs::write(&marker, b"").unwrap();
+    let app = start(cfg).await;
+    assert_eq!(usage::status(&app).await.unwrap().enabled, Some(false));
     app.stop().await;
 }

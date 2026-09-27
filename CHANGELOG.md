@@ -12,4 +12,6 @@ First public preview.
 - Task-manager style resource monitor shown only while jobs run.
 - Anonymous usage counts (24 h / 30 d / 90 d) via NKN (on by default, can be turned off).
 - Light/dark themes, Chinese/English UI.
-- Packages: Windows NSIS/MSI, fnOS x86/ARM64 fpk, Docker.
+- Packages: Windows NSIS installer, fnOS x86/ARM64 fpk, Docker. Installers show the privacy notice for the
+  anonymous statistics and let you decline them (`docs/PRIVACY.md`).
+- Windows code signing through SignPath Foundation wired into CI (active once the project is accepted).

@@ -1,37 +1,65 @@
 # 代码签名 / Code signing
 
-目标：Windows 安装包（`.exe` / `.msi`）以及安装后的 `GenomeDock.exe`、内置引擎都带有可信的 Authenticode 签名，
-减少 SmartScreen “已保护你的电脑”提示，并让用户能确认安装包来自本项目、未被篡改。
+GenomeDock 的 Windows 版本通过 **SignPath Foundation 免费开源代码签名**进行 Authenticode 签名
+（Free code signing provided by SignPath.io, certificate by SignPath Foundation）。
+CI 已经接好，申请通过并填好凭据后，打 `v*` 标签发布时会自动提交签名请求。
 
-## 需要知道的几件事
+- 申请与配置的完整步骤（含英文申请表可直接填写的内容）：[SIGNPATH_APPLICATION.md](SIGNPATH_APPLICATION.md)
+- 签名策略（对外公开的 Code signing policy）：见 [README](../README.md#code-signing-policy)
+- 隐私政策（SignPath 要求安装时展示并可关闭）：[PRIVACY.md](PRIVACY.md)
 
-- 自 2023 年 6 月起，公开 CA 签发的代码签名证书的私钥必须保存在硬件（USB 令牌/HSM）或云 HSM 中，
-  不能再导出 `.pfx` 放进 GitHub Secrets。要在 CI 里自动签名，需要选**云签名服务**。
-- EV 证书现在也**不会**立刻消除 SmartScreen 提示（微软 2024 年取消了 EV 的“即时信誉”）。OV 和 EV 都要靠
-  下载量慢慢积累信誉，所以个人开源项目一般用 OV 或免费开源签名即可。
-- 签名前后都应先发布 `.sha256` 校验值（CI 已为 fpk 生成）；签名不能替代开源透明度。
-- 飞牛 fpk 目前无需代码签名；上架飞牛官方应用中心需要在 fnOS 开发者平台提交审核（手动安装 fpk 不需要）。
+## 签什么、不签什么
 
-## 可选方案（推荐顺序）
+| 文件 | 是否签名 | 说明 |
+|---|---|---|
+| `GenomeDock.exe`（桌面程序） | ✅ | 先签名，再打进安装包 |
+| `GenomeDock_<版本>_x64-setup.exe`（NSIS 安装包） | ✅ | 安装包本身再签一次 |
+| `samtools.exe`、`bgzip.exe`、`tabix.exe`、`aria2c.exe` | ❌ | 上游开源程序，SignPath Foundation 规定不得以本项目名义签名；版本与 SHA-256 固定在 `packaging/engines/versions.env` |
+| `uninstall.exe` | ❌ | 由安装程序在安装时生成 |
+| 飞牛 `.fpk`、Docker 镜像 | — | 不需要 Authenticode；发布时附 `.sha256` |
 
-| 方案 | 费用 | 适合 | CI 自动签名 | 说明 |
-|---|---|---|---|---|
-| **SignPath Foundation**（signpath.org） | 开源项目免费 | 公开的 OSI 许可项目（AGPL 符合） | ✅ 官方 GitHub Action | 需申请并通过审核；证书主体是 SignPath Foundation，签名说明中注明项目。签名在其云 HSM 中完成，要求构建来自公开的 GitHub Actions。 |
-| **Certum 开源代码签名证书**（certum.eu） | 较低（每年几十欧元量级） | 个人开源开发者 | ⚠️ 通过 SimplySign 云签名，可在 CI 中使用但配置较繁琐 | 证书主体为你的名字，需要身份验证。 |
-| **Azure Trusted Signing**（微软托管签名） | 约每月 10 美元 | 有资格的组织/个人 | ✅ `azure/trusted-signing-action` | 发布时仅对部分国家/地区的组织和个人开放，中国大陆个人开发者通常无法申请——申请前请确认最新的资格要求。 |
-| 商业 OV 证书 + 云 HSM（DigiCert KeyLocker、SSL.com eSigner、GlobalSign 等） | 每年约数百美元 | 公司或个人 | ✅ | 国内代理商也能购买，注意选择支持云签名的产品。 |
+MSI 包已停止提供：SignPath Foundation 要求默认开启的联网功能在**安装时展示隐私说明并提供关闭选项**，
+这在 NSIS 安装程序中实现（`apps/desktop/src-tauri/windows/installer-hooks.nsh`）。
 
-**建议**：先申请 SignPath Foundation（免费、与 GitHub Actions 集成好）；如果不通过，再考虑 Certum 开源证书。
+## CI 流程（`.github/workflows/packages.yml` → `windows` 任务）
 
-## 接入步骤（拿到签名服务后）
+```
+tauri build --no-bundle                 → target/release/GenomeDock.exe
+检查版本信息（ProductName/CompanyName/ProductVersion）
+[标签 + 已配置] 上传 → SignPath 签名（等待人工批准）→ 替换为已签名的 exe
+tauri bundle --bundles nsis --no-binary-patching → GenomeDock_<ver>_x64-setup.exe（不改动已签名的 exe）
+检查版本信息
+[标签 + 已配置] 上传 → SignPath 签名 → 替换 → Get-AuthenticodeSignature 必须为 Valid
+生成 .sha256 并上传产物；标签构建会创建草稿 Release
+```
 
-1. 在仓库 **Settings → Secrets and variables → Actions** 中保存签名服务给出的凭据（切勿提交到代码里）。
-2. 在 `.github/workflows/packages.yml` 的 Windows 任务中增加签名：
-   - **SignPath**：先上传未签名的构建产物，再用 `signpath/github-action-submit-signing-request` 提交签名请求并下载签名后的安装包。
-   - **Azure Trusted Signing / 其他云 HSM**：在 `apps/desktop/src-tauri/tauri.conf.json` 设置
-     `bundle.windows.signCommand`（Tauri 2 会对应用 exe、引擎和安装包逐个调用，`%1` 为文件路径），
-     或在 `tauri build` 之后用 `signtool` / 服务商提供的命令行工具签名。
-3. 需要签名的文件：`GenomeDock.exe`、`resources/engines/*.exe`（samtools、bgzip、tabix、aria2c）、NSIS 安装包和 MSI。
-4. 签名后用 `signtool verify /pa /v <文件>` 或右键 → 属性 → 数字签名 检查。
+- 只有**推送 `v*` 标签**且配置了 `SIGNPATH_API_TOKEN` 与 `SIGNPATH_ORGANIZATION_ID` 时才签名；
+  其他构建（main 分支、手动运行、Fork）照常产出未签名安装包，不会失败。
+- 每次签名请求都需要维护者在 SignPath 网页上**人工批准**（SignPath Foundation 的要求），CI 最多等待 60 分钟。
 
-确定方案并拿到凭据后，把服务名称告诉维护者（或 Claude），即可在 CI 中接入对应的签名步骤。
+需要在仓库 **Settings → Secrets and variables → Actions** 中添加：
+
+| 类型 | 名称 | 值 |
+|---|---|---|
+| Secret | `SIGNPATH_API_TOKEN` | SignPath 中 CI 提交用户（Submitter）的 API Token |
+| Variable | `SIGNPATH_ORGANIZATION_ID` | SignPath 组织 ID（Organization settings 中可见） |
+| Variable（可选） | `SIGNPATH_PROJECT_SLUG` | 默认 `genomedock` |
+| Variable（可选） | `SIGNPATH_SIGNING_POLICY_SLUG` | 默认 `release-signing` |
+| Variable（可选） | `SIGNPATH_ARTIFACT_CONFIGURATION_SLUG` | 默认 `windows` |
+
+## 须知
+
+- 签名后安装包的“发布者”显示为 **SignPath Foundation**（证书主体），不是个人名字；程序的版本信息里仍是
+  `GenomeDock` / `Viper-Boss`。
+- 新证书也需要积累下载量后 SmartScreen 提示才会消失（EV 证书自 2024 年起同样如此）。
+- 签名后可用 `signtool verify /pa /v <文件>` 或 右键 → 属性 → 数字签名 检查。
+
+## 其它方案（SignPath 未通过时）
+
+| 方案 | 费用 | 说明 |
+|---|---|---|
+| Certum 开源代码签名证书 | 每年几十欧元量级 | 证书主体为个人姓名；通过 SimplySign 云签名，可在 CI 中使用但配置较繁琐 |
+| Azure Trusted Signing | 约每月 10 美元 | 资格限于部分国家/地区，中国大陆个人开发者通常无法申请 |
+| 商业 OV 证书 + 云 HSM（DigiCert KeyLocker、SSL.com eSigner 等） | 每年数百美元 | 可在 `tauri.conf.json` 设置 `bundle.windows.signCommand` 接入 |
+
+自 2023 年 6 月起证书私钥必须保存在硬件或云 HSM 中，不能再把 `.pfx` 放进 GitHub Secrets。

@@ -104,6 +104,9 @@ impl App {
         jobs::recover(&app).await?;
         jobs::spawn_monitor_loop(&app);
         downloads::start(&app).await;
+        if let Err(e) = usage::apply_installer_optout(&app).await {
+            tracing::warn!(error = %e.message_en, "could not apply the installer statistics choice");
+        }
         usage::spawn_loop(&app);
         Ok(app)
     }
