@@ -2,19 +2,54 @@
 
 <h1 align="center">GenomeDock</h1>
 
-<p align="center">开源、隐私优先的个人基因组数据管理工具 · Open-source, privacy-first personal genome data manager</p>
+<p align="center"><b>以热爱，改写生命的边界</b><br><i>Built for love, to redraw the limits of life.</i></p>
 
 <p align="center">
-  Windows 桌面版（.exe 安装包） · 飞牛 fnOS（x86 / ARM64 .fpk） · Docker
+开源、隐私优先的个人基因组数据工具 · Open-source, privacy-first personal genome toolkit
+</p>
+
+<p align="center">
+  <a href="https://github.com/Viper-Boss/GenomeDock/actions/workflows/ci.yml"><img src="https://github.com/Viper-Boss/GenomeDock/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/Viper-Boss/GenomeDock/releases"><img src="https://img.shields.io/github/v/release/Viper-Boss/GenomeDock?include_prereleases&label=release" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="AGPL-3.0"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20fnOS%20%7C%20Docker-555" alt="Platforms">
+</p>
+
+<p align="center">
+  <a href="docs/media/genomedock-film.mp4"><img src="docs/media/teaser.webp" width="800" alt="GenomeDock film teaser"></a><br>
+  <a href="docs/media/genomedock-film.mp4"><b>▶ 观看 66 秒宣传片《生命之书》/ Watch the 66-second film</b></a>
 </p>
 
 ---
 
-拿到了 30× 全基因组测序的 CRAM/BAM/VCF，却不会用命令行？GenomeDock 把 **Samtools/HTSlib**
-这些专业工具包装成一个图形界面：登记文件、自动识别需要的参考基因组、下载并按 MD5 校验、
-一键把 CRAM 解压成 BAM / FASTQ、建索引、做统计——**所有数据只在你的电脑或 NAS 上处理**。
+拿到了 30× 全基因组测序的 CRAM / BAM / VCF，却不会用命令行？
+
+GenomeDock 把 **Samtools / HTSlib** 这些专业工具做成了一个图形界面：登记文件、自动识别需要的参考基因组、
+下载并按 MD5 校验、一键把 CRAM 解压成 BAM / FASTQ、建索引、做统计——**所有数据只在你自己的电脑或 NAS 上处理，
+从不上传**。开源、免费、没有广告。
 
 > ⚠️ 本软件仅用于个人数据管理与格式处理，**不提供任何医疗诊断或建议**。
+
+## 截图
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/media/screenshot-dashboard.webp" alt="首页"><p align="center">首页 · 深色主题</p></td>
+    <td width="50%"><img src="docs/media/screenshot-dashboard-light.webp" alt="首页浅色"><p align="center">首页 · 浅色主题</p></td>
+  </tr>
+  <tr>
+    <td><img src="docs/media/screenshot-files.webp" alt="基因组文件"><p align="center">基因组文件：只登记路径，不复制、不修改原始数据</p></td>
+    <td><img src="docs/media/screenshot-convert.webp" alt="格式转换"><p align="center">格式转换：CRAM ↔ BAM、提取 FASTQ、VCF → BGZF、建索引</p></td>
+  </tr>
+  <tr>
+    <td><img src="docs/media/screenshot-references.webp" alt="参考基因组"><p align="center">参考基因组：按每条序列的 MD5 精确匹配</p></td>
+    <td><img src="docs/media/screenshot-jobs.webp" alt="任务中心"><p align="center">任务中心：进度、时间线、结果与命令记录</p></td>
+  </tr>
+  <tr>
+    <td><img src="docs/media/screenshot-downloads.webp" alt="下载管理"><p align="center">下载管理：aria2 引擎，BT + 官方 Web Seed</p></td>
+    <td><img src="docs/media/screenshot-dashboard-en.webp" alt="English UI"><p align="center">English UI</p></td>
+  </tr>
+</table>
 
 ## 功能
 
@@ -26,7 +61,7 @@
 | 统计与校验 | quickcheck、flagstat、stats、覆盖度（实测深度，区别于文件名里的“标称 30×”）、SHA-256 |
 | 下载管理 | aria2 引擎：HTTPS/FTP/磁力/种子；**BT + 官方 Web Seed**：用的人越多越快，没人做种时自动走官方源；每日 BT 上传配额；可选交给已安装的迅雷 |
 | 资源监控 | 类似任务管理器的 CPU / 内存 / 磁盘读写实时曲线与任务进程表，**只在任务运行时出现**，结束后自动隐藏 |
-| 使用人数统计 | 通过 **NKN 区块链**匿名统计 24 小时 / 30 天 / 90 天使用人数，显示在右上角；首次启动在本机生成 NKN 地址；**默认开启**，首次启动向导中说明并可一键关闭，关闭后不再联网签到 |
+| 使用人数统计 | 通过 **NKN 区块链**匿名统计 24 小时 / 30 天 / 90 天使用人数；**默认开启**，安装程序、首次启动向导和设置页都可以一键关闭；自动发现并缓存可直连的 NKN 节点，也可以填写自己的节点 |
 | 界面 | 浅色 / 深色主题，简体中文 / English，桌面与手机浏览器自适应 |
 
 ## 下载安装
@@ -48,6 +83,78 @@
 - 所有外部工具以参数数组调用（不经过 shell），输出先写 `.part` 临时文件，校验通过后才原子改名，取消/失败只清理本任务的临时文件。
 - 详见 [SECURITY.md](docs/SECURITY.md)。
 
+## 路线图
+
+从读懂一份基因组开始，一步一步，走向生命更远的地方。
+
+| | 阶段 | 状态 |
+|---|---|---|
+| 01 | **基因数据工作台**：CRAM / BAM / VCF 的转换、索引与校验，开源免费，数据不出本机 | ✅ 已完成 |
+| 02 | **从基因看见容貌**：以 AI 解读基因组，重建可能的面容轮廓 | 下一步 |
+| 03 | **遗传风险预警**：在疾病到来之前读懂它 | 规划中 |
+| 04 | **个体化人造血液**：以自己的细胞培育血液，手术不再等待血源 | 远景 |
+| 05 | **体外器官再生**：在实验室中用自己的细胞培育器官，无需等待捐献，不伤害任何生命 | 远景 |
+| 06 | **身体焕新**：当身体老去，心智依然年轻 | 远景 |
+| 07 | **超越寿命的边界** | 远景 |
+| 08 | **飞向星辰大海** | 远景 |
+
+> 路线图越往后越遥远：每一步都需要科学突破，并经过严格的伦理审查与法律许可。它是我们的方向，而非承诺——但每一段伟大的旅程，都始于第一步。
+> 近期的开发计划见 [docs/PLAN.md](docs/PLAN.md)。
+
+## 赞助
+
+这个项目没有公司，没有融资，只有无数个下班之后的深夜。如今的软件由人与 AI 协作完成，而每一次思考都有成本——
+**一次公交车的车费，两块钱**，就会化作下一段算力、下一个功能。
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/media/alipay.png" width="220" alt="支付宝"><br><b>支付宝</b></td>
+    <td align="center"><img src="docs/media/wechat.png" width="220" alt="微信支付"><br><b>微信支付</b></td>
+  </tr>
+</table>
+
+- 付款时在备注里留下邮箱或微信号，新功能内测时你将第一批收到邀请。
+- 赞助不是购买：GenomeDock 始终开源免费。
+- 区块链赞助（USDT / ETH / BTC）即将开放；软件左侧的「赞助作者」页面有完整的故事。
+
+<p align="center"><img src="docs/media/screenshot-sponsor.webp" width="800" alt="赞助页面"></p>
+
+## 宣传片
+
+[`docs/media/genomedock-film.mp4`](docs/media/genomedock-film.mp4)：66 秒，1920×1080，中英双语字幕，原创配乐。
+
+用 [Remotion](https://www.remotion.dev/) 以代码制作，源码在 [`promo/`](promo/)：粒子双螺旋、测序成本计数器、
+路线图环绕的细胞、群星连成的双螺旋星座都是实时计算绘制的；配乐由 [`promo/music/score.py`](promo/music/score.py)
+从零合成（F 小调、112.5 BPM，每小节正好 64 帧，所有转场都卡在小节线上），没有使用任何采样或版权音乐。
+
+```bash
+cd promo && pnpm install && pnpm render   # → promo/out/genomedock-film.mp4
+```
+
+## 从源码构建
+
+需要 Rust (stable)、Node.js 22 + pnpm 10；运行时需要 samtools/bgzip/tabix/aria2（`packaging/engines/` 提供固定版本与 SHA-256 的构建脚本）。
+
+```bash
+pnpm -C apps/web install && pnpm -C apps/web build   # 前端
+cargo test                                            # 单元 + 集成测试（有 samtools/aria2 时跑真实引擎）
+cargo run -p genomedock-server -- serve --root /path/to/genomes   # NAS/服务器模式，http://localhost:17878
+pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build  # 桌面安装包
+# fnOS / Windows / Docker 打包步骤见 docs/PACKAGING.md
+```
+
+| 目录 | 内容 |
+|---|---|
+| `crates/` | Rust 核心：格式识别、参考匹配、任务调度、下载（aria2）、NKN 统计、HTTP API |
+| `apps/web/` | Vue 3 前端（中英文、深浅色主题） |
+| `apps/desktop/` | Tauri 桌面壳与 Windows 安装包 |
+| `apps/server/` | NAS / Docker 服务端 |
+| `packaging/` | fnOS fpk、Docker、引擎构建、SignPath 签名配置 |
+| `promo/` | 宣传片工程（Remotion）与配乐合成脚本 |
+| `docs/` | 用户指南、隐私政策、安全、架构决策、API、打包说明 |
+
+架构与决策见 [docs/ADR-001.md](docs/ADR-001.md)，接口见 [docs/API.md](docs/API.md)。
+
 ## Code signing policy
 
 Windows 版本的代码签名方案 / Windows code signing:
@@ -66,21 +173,19 @@ Windows 版本的代码签名方案 / Windows code signing:
   [privacy policy](docs/PRIVACY.md), which are shown during installation and can be turned off there or at any time in Settings.
   见 [隐私政策](docs/PRIVACY.md)。
 
-## 从源码构建
+## English
 
-需要 Rust (stable)、Node.js 22 + pnpm 10；运行时需要 samtools/bgzip/tabix/aria2（`packaging/engines/` 提供固定版本与 SHA-256 的构建脚本）。
+GenomeDock turns Samtools / HTSlib into a desktop and NAS app for your own genome data: register CRAM / BAM / VCF files
+(paths only, originals are never copied or changed), match the exact reference genome by per-sequence MD5, download
+references over HTTPS or BitTorrent with official web seeds, convert CRAM → BAM / FASTQ, build indexes and compute
+statistics — **everything runs on your own computer or NAS**. Windows installer, fnOS packages (x86 / ARM64) and Docker
+are available on the [Releases](https://github.com/Viper-Boss/GenomeDock/releases) page. The UI is available in English
+(switch in the top bar). The only background network activity is an anonymous user count on the NKN blockchain, which you
+can decline during installation or turn off at any time; see the [privacy policy](docs/PRIVACY.md).
 
-```bash
-pnpm -C apps/web install && pnpm -C apps/web build   # 前端
-cargo test                                            # 单元 + 集成测试（有 samtools/aria2 时跑真实引擎）
-cargo run -p genomedock-server -- serve --root /path/to/genomes   # NAS/服务器模式，http://localhost:17878
-pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build  # 桌面安装包
-# fnOS / Windows / Docker 打包步骤见 docs/PACKAGING.md
-```
+<p align="center"><img src="docs/media/screenshot-sponsor-en.webp" width="800" alt="Sponsor page"></p>
 
-架构与决策见 [docs/ADR-001.md](docs/ADR-001.md)，接口见 [docs/API.md](docs/API.md)，路线图见 [docs/PLAN.md](docs/PLAN.md)。
-
-## 许可
+## 许可 / License
 
 Copyright (C) 2026 Viper-Boss and GenomeDock contributors.
 
