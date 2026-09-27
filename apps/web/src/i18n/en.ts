@@ -113,7 +113,8 @@ const en: Shape<typeof zh> = {
     speedChart: 'Transfer speed', down: 'Download', up: 'Upload', net: 'Network', totalDown: 'Download speed', totalUp: 'Upload speed', active: 'Active tasks', engine: 'Engine',
     engineMissing: 'aria2 download engine not found', recommend: 'Recommended', more: 'More resources', eta: 'ETA', peers: 'Connections', noTasks: 'No downloads',
     status: { waiting: 'Waiting', active: 'Downloading', paused: 'Paused', seeding: 'Seeding', complete: 'Completed', verifying: 'Verifying', verified: 'Verified', checksum_failed: 'Checksum failed', error: 'Error', removed: 'Removed' },
-    removeConfirm: 'Stop and remove this download?', removeWithFiles: 'Also delete downloaded files (inside the downloads folder only)', quotaPaused: 'Paused by upload quota',
+    cancelDownload: 'Cancel download', deleteDownload: 'Delete download', removeConfirm: 'Stop and remove this download task? Downloaded files are kept by default.',
+    deleteConfirm: 'Remove this completed download record? Downloaded files are kept by default.', removeWithFiles: 'Also delete downloaded files (inside the downloads folder only)', quotaPaused: 'Paused by upload quota',
     privateNote: 'Personal CRAM/VCF/FASTQ files are never seeded or added to BitTorrent; BT is only used for public reference data.', noChart: 'No transfer data yet',
     settings: {
       maxConcurrent: 'Concurrent downloads', maxDown: 'Global download limit', maxUp: 'Global upload limit', unit: 'MB/s, 0 = unlimited',

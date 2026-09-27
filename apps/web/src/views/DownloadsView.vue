@@ -3,8 +3,9 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { ArrowDown, ArrowUp, Download, FileArchive, Globe, Magnet, Pause, Play, Plus, Radio, Settings2, Wifi, X, Zap } from 'lucide-vue-next'
+import { ArrowDown, ArrowUp, Download, FileArchive, Globe, Magnet, Pause, Play, Plus, Radio, Settings2, Trash2, Wifi, X, Zap } from 'lucide-vue-next'
 import LineChart from '../components/LineChart.vue'
+import Modal from '../components/Modal.vue'
 import { api, errorText, requestId } from '../api/client'
 import type { CatalogEntry, DownloadRecord, DownloadSettings, DownloadsView } from '../api/types'
 import { useApp } from '../stores/app'
@@ -27,6 +28,11 @@ const recommended = ref<CatalogEntry[]>([])
 const settings = ref<DownloadSettings | null>(null)
 const quotaChoice = ref('10')
 const customGb = ref(10)
+const pendingRemoval = ref<DownloadRecord | null>(null)
+const deleteFiles = ref(false)
+const removing = ref(false)
+const finishedStatuses = ['complete', 'seeding', 'verified', 'checksum_failed']
+const isFinished = (d: DownloadRecord) => finishedStatuses.includes(d.status)
 
 async function load() {
   try {
@@ -117,14 +123,23 @@ async function act(d: DownloadRecord, a: 'pause' | 'resume') {
     app.fail(e)
   }
 }
-async function remove(d: DownloadRecord) {
-  if (!confirm(t('dl.removeConfirm'))) return
-  const withFiles = confirm(t('dl.removeWithFiles'))
+function askRemove(d: DownloadRecord) {
+  pendingRemoval.value = d
+  deleteFiles.value = false
+}
+async function remove() {
+  const d = pendingRemoval.value
+  if (!d || removing.value) return
+  removing.value = true
   try {
-    await api.del(`/api/v1/downloads/${d.id}?delete_files=${withFiles}`)
-    load()
+    await api.del(`/api/v1/downloads/${d.id}?delete_files=${deleteFiles.value}`)
+    pendingRemoval.value = null
+    await load()
   } catch (e) {
     app.fail(e)
+    await load()
+  } finally {
+    removing.value = false
   }
 }
 async function download(c: CatalogEntry) {
@@ -202,7 +217,7 @@ const mbps = (v: number) => +(v / 1024 / 1024).toFixed(2)
               <div class="da">
                 <button v-if="['active', 'waiting', 'seeding'].includes(d.status)" class="btn sm icon-only" :title="t('common.pause')" @click="act(d, 'pause')"><Pause :size="15" /></button>
                 <button v-else-if="['paused', 'error'].includes(d.status)" class="btn sm icon-only" :title="t('common.resume')" @click="act(d, 'resume')"><Play :size="15" /></button>
-                <button class="btn sm icon-only" :title="t('common.remove')" @click="remove(d)"><X :size="15" /></button>
+                <button class="btn sm icon-only" :title="t(isFinished(d) ? 'dl.deleteDownload' : 'dl.cancelDownload')" :aria-label="t(isFinished(d) ? 'dl.deleteDownload' : 'dl.cancelDownload')" @click="askRemove(d)"><Trash2 v-if="isFinished(d)" :size="15" /><X v-else :size="15" /></button>
               </div>
             </div>
           </div>
@@ -296,6 +311,15 @@ const mbps = (v: number) => +(v / 1024 / 1024).toFixed(2)
         </section>
       </div>
     </div>
+    <Modal v-if="pendingRemoval" :title="t(isFinished(pendingRemoval) ? 'dl.deleteDownload' : 'dl.cancelDownload')" @close="!removing && (pendingRemoval = null)">
+      <p>{{ t(isFinished(pendingRemoval) ? 'dl.deleteConfirm' : 'dl.removeConfirm') }}</p>
+      <p class="small muted" style="margin-top: 8px">{{ pendingRemoval.name }}</p>
+      <label class="row" style="margin-top: 16px"><input v-model="deleteFiles" type="checkbox" :disabled="removing" />{{ t('dl.removeWithFiles') }}</label>
+      <template #footer>
+        <button class="btn" :disabled="removing" @click="pendingRemoval = null">{{ t('common.cancel') }}</button>
+        <button class="btn primary" :disabled="removing" @click="remove">{{ t(isFinished(pendingRemoval) ? 'dl.deleteDownload' : 'dl.cancelDownload') }}</button>
+      </template>
+    </Modal>
   </div>
 </template>
 

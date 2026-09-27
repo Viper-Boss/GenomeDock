@@ -64,10 +64,25 @@ export async function request<T>(method: string, path: string, body?: unknown): 
     })
   }
   const text = await res.text()
-  const data = text ? JSON.parse(text) : null
+  if (res.status === 401 && !path.startsWith('/api/v1/auth/')) unauthorizedHandlers.forEach((f) => f())
+  let data: unknown = null
+  if (text) {
+    try {
+      data = JSON.parse(text)
+    } catch {
+      throw new ApiError(res.status, {
+        code: 'HTTP_' + res.status,
+        message_zh: '服务返回了无法解析的响应',
+        message_en: 'The service returned an unreadable response',
+        retryable: !res.ok,
+        detail: text.slice(0, 300),
+      })
+    }
+  }
   if (!res.ok) {
-    if (res.status === 401 && !path.startsWith('/api/v1/auth/')) unauthorizedHandlers.forEach((f) => f())
-    throw new ApiError(res.status, data ?? { code: 'HTTP_' + res.status, message_zh: '请求失败', message_en: 'Request failed', retryable: true })
+    throw new ApiError(res.status, data && typeof data === 'object' && 'message_en' in data
+      ? data as ApiErrorBody
+      : { code: 'HTTP_' + res.status, message_zh: '请求失败', message_en: 'Request failed', retryable: true })
   }
   return data as T
 }
