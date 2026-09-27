@@ -8,7 +8,7 @@
 //! * On first start every installation generates a random ed25519 key
 //!   locally. Its NKN wallet address (`NKN…`) is shown in the UI. The key
 //!   holds no funds and is not linked to any personal data.
-//! * If the user agreed, once every 24 hours the app signs three zero-fee
+//! * Unless the user switched it off, once every 24 hours the app signs three zero-fee
 //!   `SUBSCRIBE` transactions, one per topic, whose on-chain expiry differs:
 //!
 //!   | topic                    | expiry        | blocks (20 s) |

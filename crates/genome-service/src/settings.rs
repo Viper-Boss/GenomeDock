@@ -124,10 +124,18 @@ impl Default for StorageSettings {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UsageStatsSettings {
-    /// None = the user has not decided yet (asked in the first-run wizard).
+    /// None = the user has not changed it: statistics are ON by default
+    /// (disclosed in the first-run wizard and Settings; can be turned off).
     pub enabled: Option<bool>,
     pub last_signed_at: Option<String>,
     pub last_error: Option<String>,
+}
+
+impl UsageStatsSettings {
+    /// Anonymous statistics are enabled unless the user switched them off.
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -146,9 +154,14 @@ mod tests {
         let d = DownloadSettings::default();
         assert_eq!(d.daily_upload_quota, Some(10 << 30));
         assert!(
-            UsageStatsSettings::default().enabled.is_none(),
-            "stats need an explicit decision"
+            UsageStatsSettings::default().is_enabled(),
+            "anonymous stats are on by default"
         );
+        assert!(!UsageStatsSettings {
+            enabled: Some(false),
+            ..Default::default()
+        }
+        .is_enabled());
         let p = PerformanceSettings::default();
         assert_eq!(p.cpu_jobs, 1);
         assert!(p.effective_threads(Some(10_000)) >= 1);
