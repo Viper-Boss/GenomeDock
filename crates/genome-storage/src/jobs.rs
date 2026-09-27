@@ -282,9 +282,10 @@ pub fn events(conn: &Connection, job_id: &str) -> AppResult<Vec<JobEvent>> {
 /// `interrupted`; jobs that never started are returned so they can be
 /// re-queued.
 pub fn recover_after_restart(conn: &Connection) -> AppResult<Vec<String>> {
-    let (all, _) = list(conn, "all", 1, 200)?;
+    let (mut pending, _) = list(conn, "running", 1, 200)?;
+    pending.extend(list(conn, "waiting", 1, 200)?.0);
     let mut requeue = Vec::new();
-    for j in all.into_iter().filter(|j| !j.state.is_terminal()) {
+    for j in pending.into_iter().filter(|j| !j.state.is_terminal()) {
         match j.state {
             JobState::Created
             | JobState::Validating
