@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.3 — 2026-10-08
 
 ### Added
 - Local VCF workbench powered by BCFtools: whole-file variant statistics, bounded site previews by chromosome/region or existing variant ID, SNP/indel, PASS and minimum QUAL filters, and full filtered BGZF VCF exports with optional CSI indexes.
