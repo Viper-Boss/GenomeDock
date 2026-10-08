@@ -64,7 +64,7 @@ async function finish() {
 
       <template v-else-if="step === 2 && info">
         <h3>{{ t('onboard.enginesTitle') }}</h3>
-        <div v-for="k in ['samtools', 'bgzip', 'tabix', 'aria2c']" :key="k" class="row eng">
+        <div v-for="k in ['bcftools', 'samtools', 'bgzip', 'tabix', 'aria2c']" :key="k" class="row eng">
           <b>{{ k }}</b><span class="muted small">{{ info.engines[k].version ?? '' }}</span><span class="spacer" />
           <span class="tag" :class="info.engines[k].ok ? 'ok' : 'err'">{{ info.engines[k].ok ? t('onboard.ready') : t('onboard.missing') }}</span>
         </div>

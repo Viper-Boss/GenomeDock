@@ -14,6 +14,7 @@ export const router = createRouter({
     { path: '/downloads', component: () => import('./views/DownloadsView.vue') },
     { path: '/jobs', component: () => import('./views/JobsView.vue') },
     { path: '/explorer', component: () => import('./views/ExplorerView.vue') },
+    { path: '/vcf', component: () => import('./views/VcfWorkbenchView.vue') },
     { path: '/tools', component: () => import('./views/ToolsView.vue') },
     { path: '/settings', component: () => import('./views/SettingsView.vue') },
     { path: '/sponsor', component: () => import('./views/SponsorView.vue') },

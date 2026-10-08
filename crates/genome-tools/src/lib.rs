@@ -5,6 +5,7 @@
 //! re-implements CRAM/BAM/VCF codecs; it orchestrates pinned, checksummed
 //! Samtools/HTSlib builds through the fixed templates in [`samtools`].
 
+pub mod bcftools;
 pub mod engine;
 pub mod runner;
 pub mod samtools;

@@ -58,6 +58,7 @@ GenomeDock 把 **Samtools / HTSlib** 这些专业工具做成了一个图形界�
 | 基因组文件 | 登记 CRAM/BAM/SAM/VCF(.gz)/gVCF/FASTQ(.gz)/FASTA(.gz)；按魔数识别格式；读取文件头（@SQ/@RG/@PG）；只登记路径，从不复制或修改原始文件 |
 | 参考基因组 | 按每条序列的 M5（MD5）精确匹配，名称相同但内容不同时**拒绝转换**；内置 NCBI / 1000 Genomes / UCSC 官方资源目录 |
 | 格式转换 | CRAM→BAM、BAM→CRAM、提取 FASTQ（collate 后分 R1/R2/singleton/other）、BAM↔SAM、VCF→BGZF、BAI/CSI/CRAI/TBI/FAI 索引 |
+| VCF 工作台 | 工具箱内打开；BCFtools 全文件统计、染色体/坐标/已有 rsID 查询、SNP/Indel、PASS 和最低 QUAL 筛选，导出新的 BGZF VCF.gz 和可选 CSI 索引；全部本地处理 |
 | 统计与校验 | quickcheck、flagstat、stats、覆盖度（实测深度，区别于文件名里的“标称 30×”）、SHA-256 |
 | 下载管理 | aria2 引擎：HTTPS/FTP/磁力/种子；**BT + 官方 Web Seed**：用的人越多越快，没人做种时自动走官方源；每日 BT 上传配额；可选交给已安装的迅雷 |
 | 资源监控 | 类似任务管理器的 CPU / 内存 / 磁盘读写实时曲线与任务进程表，**只在任务运行时出现**，结束后自动隐藏 |
@@ -68,7 +69,7 @@ GenomeDock 把 **Samtools / HTSlib** 这些专业工具做成了一个图形界�
 
 在 [Releases](https://github.com/Viper-Boss/GenomeDock/releases) 页面下载：
 
-- **Windows 10/11 x64**：`GenomeDock_<版本>_x64-setup.exe`。安装包已内置 samtools、bgzip、tabix、aria2，无需安装 Rust/Python/WSL。
+- **Windows 10/11 x64**：`GenomeDock_<版本>_x64-setup.exe`。安装包已内置 BCFtools、samtools、bgzip、tabix、aria2，无需安装 Rust/Python/WSL。
 - **飞牛 fnOS**：x86 机器用 `genomedock_<版本>_x86.fpk`，ARM64 机器用 `genomedock_<版本>_arm.fpk`。在「应用中心 → 手动安装」上传，安装向导中设置管理员账号，之后在桌面图标或 `http://<NAS地址>:17878` 打开。
 - **Docker**：`docker compose -f packaging/docker/compose.yaml up -d`，然后访问 `http://<主机>:17878`。
 

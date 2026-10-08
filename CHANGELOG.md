@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Local VCF workbench powered by BCFtools: whole-file variant statistics, bounded site previews by chromosome/region or existing variant ID, SNP/indel, PASS and minimum QUAL filters, and full filtered BGZF VCF exports with optional CSI indexes.
+- Bundle pinned, checksum-verified BCFtools 1.24 in Windows, fnOS and Docker packages. Original files stay read-only; exports are verified before publication and run as cancellable jobs.
+
 ## 0.1.2 — 2026-09-28
 
 - Download actions now show a reliable in-app confirmation. Active tasks can be cancelled; completed

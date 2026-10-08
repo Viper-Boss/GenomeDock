@@ -34,6 +34,7 @@ pub struct EngineInfo {
 }
 
 pub const SAMTOOLS: &str = "samtools";
+pub const BCFTOOLS: &str = "bcftools";
 pub const BGZIP: &str = "bgzip";
 pub const TABIX: &str = "tabix";
 pub const ARIA2C: &str = "aria2c";
@@ -141,7 +142,7 @@ pub fn parse_version(name: &str, text: &str) -> (Option<String>, Option<String>)
         .last()
         .map(str::to_string)
         .filter(|v| v.chars().next().is_some_and(|c| c.is_ascii_digit()));
-    let detail = if name == SAMTOOLS {
+    let detail = if name == SAMTOOLS || name == BCFTOOLS {
         text.lines()
             .find(|l| l.starts_with("Using htslib"))
             .map(|l| l.trim_start_matches("Using ").to_string())

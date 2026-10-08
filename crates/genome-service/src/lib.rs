@@ -14,6 +14,7 @@ pub mod monitor;
 pub mod references;
 pub mod settings;
 pub mod usage;
+pub mod vcf;
 
 use crate::config::{AppConfig, Mode};
 use crate::events::Event;
@@ -34,6 +35,7 @@ pub use genome_storage;
 #[derive(Debug, Clone, Serialize)]
 pub struct EngineSet {
     pub samtools: EngineInfo,
+    pub bcftools: EngineInfo,
     pub bgzip: EngineInfo,
     pub tabix: EngineInfo,
     pub aria2c: EngineInfo,
@@ -178,14 +180,16 @@ impl App {
 
 async fn probe_engines(cfg: &AppConfig) -> EngineSet {
     let d = &cfg.engine_dirs;
-    let (samtools, bgzip, tabix, aria2c) = tokio::join!(
+    let (samtools, bcftools, bgzip, tabix, aria2c) = tokio::join!(
         engine::probe(engine::SAMTOOLS, d),
+        engine::probe(engine::BCFTOOLS, d),
         engine::probe(engine::BGZIP, d),
         engine::probe(engine::TABIX, d),
         engine::probe(engine::ARIA2C, d),
     );
     EngineSet {
         samtools,
+        bcftools,
         bgzip,
         tabix,
         aria2c,
