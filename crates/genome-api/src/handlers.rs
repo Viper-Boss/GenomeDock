@@ -33,7 +33,7 @@ pub async fn health(State(s): State<ApiState>) -> Json<Value> {
     Json(json!({
         "status": "ok",
         "version": genome_core::VERSION,
-        "engines": {"samtools": e.samtools.ok, "aria2": e.aria2c.ok},
+        "engines": {"bcftools": e.bcftools.ok, "samtools": e.samtools.ok, "aria2": e.aria2c.ok},
     }))
 }
 
@@ -277,6 +277,14 @@ pub async fn remove_file(State(s): State<ApiState>, Path(id): Path<String>) -> A
     Ok(Json(
         json!({"ok": true, "note_zh": "仅从 GenomeDock 移除，原始文件不会删除", "note_en": "Removed from GenomeDock only; the original file was not deleted"}),
     ))
+}
+
+pub async fn query_vcf(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+    Json(request): Json<genome_service::vcf::QueryRequest>,
+) -> ApiResult<genome_service::vcf::QueryResult> {
+    Ok(Json(genome_service::vcf::query(&s.app, &id, request).await?))
 }
 
 pub async fn match_file(

@@ -10,11 +10,12 @@ each keeps its own license. Their license texts are shipped in
 
 | Component | Version | License | Source |
 |---|---|---|---|
+| BCFtools | 1.24 | MIT/Expat | https://github.com/samtools/bcftools |
 | Samtools | 1.24 | MIT/Expat | https://github.com/samtools/samtools |
-| HTSlib (bgzip, tabix, linked into samtools) | 1.24 | MIT/Expat + modified 3-clause BSD | https://github.com/samtools/htslib |
+| HTSlib (bgzip, tabix, linked into samtools and bcftools) | 1.24 | MIT/Expat + modified 3-clause BSD | https://github.com/samtools/htslib |
 | aria2 (Windows build) | 1.37.0 | GPL-2.0-or-later with OpenSSL exception | https://github.com/aria2/aria2 |
 | aria2 static Linux build | 1.37.0 | GPL-2.0-or-later (build scripts: https://github.com/abcfy2/aria2-static-build) | https://github.com/aria2/aria2 |
-| zlib, bzip2, xz/liblzma, libdeflate (statically linked into samtools) | distro versions | zlib / bzip2 / 0BSD & public domain / MIT | respective upstreams |
+| zlib, bzip2, xz/liblzma, libdeflate (statically linked into samtools and bcftools) | distro versions | zlib / bzip2 / 0BSD & public domain / MIT | respective upstreams |
 
 **aria2 source offer (GPL-2.0 §3):** the unmodified source code of aria2 1.37.0 is available at
 https://github.com/aria2/aria2/releases/tag/release-1.37.0 . GenomeDock does not modify aria2.

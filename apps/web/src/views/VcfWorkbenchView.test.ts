@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, nextTick } from 'vue'
+import { createPinia } from 'pinia'
+import VcfWorkbench from './VcfWorkbenchView.vue'
+import { useApp } from '../stores/app'
+import { useLive } from '../stores/live'
+import { i18n } from '../i18n'
+import type { About, FileRecord } from '../api/types'
+
+const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), push: vi.fn() }))
+vi.mock('../api/client', () => ({ api: { get: mocks.get, post: mocks.post }, requestId: () => 'test-id', errorText: (e: unknown) => String(e) }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: mocks.push }) }))
+const fixture = { id: 'fixture', display_name: 'synthetic.vcf', format: 'vcf', exists: true, path_redacted: '…/synthetic.vcf', stats_json: null } as FileRecord
+let host: HTMLDivElement
+let mounted: ReturnType<typeof createApp>
+const tick = async () => { await new Promise(resolve => setTimeout(resolve, 0)); await nextTick() }
+const button = (text: string) => Array.from(host.querySelectorAll('button')).find(b => b.textContent?.trim() === text)!
+const input = (placeholder: string) => host.querySelector<HTMLInputElement>(`input[placeholder="${placeholder}"]`)!
+async function change(el: HTMLInputElement | HTMLSelectElement, value: string) {
+  el.value = value
+  el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }))
+  await tick()
+}
+
+beforeEach(async () => {
+  vi.clearAllMocks()
+  mocks.get.mockImplementation(async (path: string) => path.includes('?')
+    ? { items: path.includes('format=vcf&') ? [fixture] : [], total: path.includes('format=vcf&') ? 1 : 0 }
+    : { file: fixture })
+  mocks.post.mockResolvedValue({ id: 'job1', title: 'VCF', state: 'queued' })
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  const pinia = createPinia()
+  mounted = createApp(VcfWorkbench).use(pinia).use(i18n)
+  useApp(pinia).about = { engines: { bcftools: { ok: true, version: '1.24' } } } as About
+  i18n.global.locale.value = 'en'
+  mounted.mount(host)
+  await tick()
+  await change(host.querySelector('select')!, 'fixture')
+})
+afterEach(() => { mounted.unmount(); host.remove() })
+
+describe('VCF workbench interactions', () => {
+  it('exports all matching records with filters and normalizes empty QUAL', async () => {
+    await change(input('chr1:10000-20000'), 'chr1:10-30')
+    const qual = host.querySelector<HTMLInputElement>('input[type="number"]')!
+    await change(qual, '30')
+    mocks.post.mockResolvedValueOnce({ id: 'job0', title: 'VCF', state: 'completed' })
+    button('Export filtered copy').click()
+    await tick()
+    expect(mocks.post).toHaveBeenLastCalledWith('/api/v1/jobs', expect.objectContaining({ vcf_options: expect.objectContaining({ min_qual: 30 }) }))
+    await change(qual, '')
+    button('Export filtered copy').click()
+    await tick()
+    expect(mocks.post).toHaveBeenCalledWith('/api/v1/jobs', expect.objectContaining({
+      kind: 'vcf_filter', file_id: 'fixture', output_name: 'synthetic.filtered.vcf.gz', create_index: true,
+      vcf_options: { region: 'chr1:10-30', variant_id: '', variant_type: 'all', pass_only: false, min_qual: null },
+    }))
+    expect(button('View / cancel task')).toBeTruthy()
+    expect(host.textContent).toContain('Queued')
+  })
+  it('discards a stale preview after conditions change', async () => {
+    let resolve!: (value: unknown) => void
+    mocks.post.mockImplementationOnce(() => new Promise(r => { resolve = r }))
+    button('Preview first 100').click()
+    await tick()
+    await change(input('rs123'), 'rs2')
+    resolve({ rows: [{ chromosome: 'chr1', position: 10, id: 'stale-rs1', reference: 'A', alternate: 'G', filter: 'PASS' }], has_more: false })
+    await tick()
+    expect(host.textContent).not.toContain('stale-rs1')
+    expect(host.querySelector('table')).toBeNull()
+  })
+  it('refreshes persisted statistics on file changes', async () => {
+    mocks.get.mockResolvedValue({ file: { ...fixture, stats_json: { vcf: { computed_at: '2026-10-08', data: { counts: { 'number of records': 1234 }, transversions: 0, ti_tv: 0 } } } } })
+    useLive().filesTick++
+    await tick()
+    expect(host.textContent).toContain('1,234')
+    expect(host.textContent).toContain('2026-10-08')
+  })
+})

@@ -92,6 +92,8 @@ str_enum!(
         BamToSam = "bam_to_sam",
         SamToBam = "sam_to_bam",
         VcfBgzip = "vcf_bgzip",
+        VcfStats = "vcf_stats",
+        VcfFilter = "vcf_filter",
         Flagstat = "flagstat",
         Stats = "stats",
         Coverage = "coverage",
@@ -112,6 +114,8 @@ impl JobKind {
                 | JobKind::BamToSam
                 | JobKind::SamToBam
                 | JobKind::VcfBgzip
+                | JobKind::VcfStats
+                | JobKind::VcfFilter
                 | JobKind::Stats
                 | JobKind::Coverage
                 | JobKind::Extract
@@ -128,6 +132,7 @@ impl JobKind {
                 | JobKind::BamToSam
                 | JobKind::SamToBam
                 | JobKind::VcfBgzip
+                | JobKind::VcfFilter
                 | JobKind::Extract
         )
     }

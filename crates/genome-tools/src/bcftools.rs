@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Fixed, local-only BCFtools templates. User input never becomes a shell command
+//! or an unrestricted BCFtools expression (expressions can read external files).
+
+use crate::ToolCommand;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VariantType {
+    #[default]
+    All,
+    Snps,
+    Indels,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VcfOptions {
+    pub region: String,
+    pub variant_id: String,
+    pub variant_type: VariantType,
+    pub pass_only: bool,
+    pub min_qual: Option<f64>,
+}
+
+impl VcfOptions {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let region = self.region.trim();
+        if region.len() > 160 || self.variant_id.len() > 200 {
+            return Err("query is too long");
+        }
+        if !region.is_empty() {
+            let (contig, range) = region.split_once(':').map_or((region, None), |(c, r)| (c, Some(r)));
+            if contig.is_empty() || !contig.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c)) {
+                return Err("invalid chromosome name");
+            }
+            if let Some(range) = range {
+                let (start, end) = range.split_once('-').unwrap_or((range, range));
+                let start = start.parse::<u64>().ok().filter(|v| *v > 0);
+                let end = end.parse::<u64>().ok().filter(|v| *v > 0);
+                if !matches!((start, end), (Some(s), Some(e)) if s <= e) {
+                    return Err("use chromosome:start-end with positive, ordered coordinates");
+                }
+            }
+        }
+        if !self
+            .variant_id
+            .trim()
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.:-".contains(&c))
+        {
+            return Err("invalid variant ID");
+        }
+        if self
+            .min_qual
+            .is_some_and(|q| !q.is_finite() || !(0.0..=1e9).contains(&q))
+        {
+            return Err("invalid minimum QUAL");
+        }
+        Ok(())
+    }
+
+    fn apply(&self, mut cmd: ToolCommand) -> ToolCommand {
+        if !self.region.trim().is_empty() {
+            // Streaming targets also work on plain or unindexed VCF files.
+            cmd = cmd.args(["--targets", self.region.trim()]);
+        }
+        let mut expressions = Vec::new();
+        if !self.variant_id.trim().is_empty() {
+            expressions.push(format!("ID=\"{}\"", self.variant_id.trim()));
+        }
+        if let Some(q) = self.min_qual {
+            expressions.push(format!("QUAL>={q}"));
+        }
+        match self.variant_type {
+            VariantType::Snps => expressions.push("TYPE=\"snp\"".into()),
+            VariantType::Indels => expressions.push("TYPE=\"indel\"".into()),
+            VariantType::All => {}
+        }
+        if self.pass_only {
+            expressions.push("FILTER=\"PASS\"".into());
+        }
+        if !expressions.is_empty() {
+            cmd = cmd.args(["--include", &expressions.join(" && ")]);
+        }
+        cmd
+    }
+
+    pub fn query(&self, engine: &Path, input: &Path) -> ToolCommand {
+        self.apply(ToolCommand::new(engine).args([
+            "query",
+            "--allow-undef-tags",
+            "--format",
+            "%CHROM\t%POS\t%ID\t%REF\t%ALT\t%QUAL\t%FILTER\t%INFO/DP\n",
+        ]))
+        .arg(input)
+    }
+
+    pub fn filter(&self, engine: &Path, input: &Path, output: &Path, threads: u32) -> ToolCommand {
+        self.apply(ToolCommand::new(engine).args([
+            "view",
+            "--no-version",
+            "--output-type",
+            "z",
+            "--threads",
+            &threads.saturating_sub(1).to_string(),
+        ]))
+        .arg(input)
+        .stdout_to(output)
+    }
+}
+
+pub fn stats(engine: &Path, input: &Path) -> ToolCommand {
+    ToolCommand::new(engine).arg("stats").arg(input)
+}
+
+pub fn index(engine: &Path, input: &Path, output: &Path) -> ToolCommand {
+    ToolCommand::new(engine)
+        .args(["index", "--csi", "--output"])
+        .arg(output)
+        .arg(input)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VcfSummary {
+    pub counts: BTreeMap<String, u64>,
+    pub transitions: Option<u64>,
+    pub transversions: Option<u64>,
+    pub ti_tv: Option<f64>,
+}
+
+pub fn parse_stats(text: &str) -> Option<VcfSummary> {
+    let mut result = VcfSummary {
+        counts: BTreeMap::new(),
+        transitions: None,
+        transversions: None,
+        ti_tv: None,
+    };
+    for line in text.lines() {
+        let cols: Vec<_> = line.split('\t').collect();
+        if cols.first() == Some(&"SN") && cols.get(1) == Some(&"0") && cols.len() >= 4 {
+            if let Ok(n) = cols[3].parse() {
+                result.counts.insert(cols[2].trim_end_matches(':').to_string(), n);
+            }
+        } else if cols.first() == Some(&"TSTV") && cols.get(1) == Some(&"0") && cols.len() >= 5 {
+            result.transitions = cols[2].parse().ok();
+            result.transversions = cols[3].parse().ok();
+            result.ti_tv = cols[4].parse::<f64>().ok().filter(|v| v.is_finite());
+        }
+    }
+    result.counts.contains_key("number of records").then_some(result)
+}
+
+#[derive(Debug, Serialize)]
+pub struct VcfRow {
+    pub chromosome: String,
+    pub position: u64,
+    pub id: String,
+    pub reference: String,
+    pub alternate: String,
+    pub qual: Option<f64>,
+    pub filter: String,
+    /// Site-level INFO/DP, not per-sample FORMAT/DP.
+    pub info_depth: Option<u64>,
+}
+
+pub fn parse_row(line: &str) -> Option<VcfRow> {
+    let cols: Vec<_> = line.split('\t').collect();
+    if cols.len() != 8 {
+        return None;
+    }
+    Some(VcfRow {
+        chromosome: cols[0].into(),
+        position: cols[1].parse().ok()?,
+        id: cols[2].into(),
+        reference: cols[3].into(),
+        alternate: cols[4].into(),
+        qual: cols[5].parse::<f64>().ok().filter(|v| v.is_finite()),
+        filter: cols[6].into(),
+        info_depth: cols[7].parse().ok(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_expression_and_file_injection() {
+        for id in ["rs1\" || QUAL>0", "@/private/file", "rs1\nrs2"] {
+            assert!(VcfOptions {
+                variant_id: id.into(),
+                ..Default::default()
+            }
+            .validate()
+            .is_err());
+        }
+        for region in ["chr1:0-10", "chr1:20-10", "../secret", "chr1:1-2,chr2"] {
+            assert!(VcfOptions {
+                region: region.into(),
+                ..Default::default()
+            }
+            .validate()
+            .is_err());
+        }
+        assert!(VcfOptions {
+            region: "chr1:10-20".into(),
+            variant_id: "rs123".into(),
+            min_qual: Some(30.0),
+            ..Default::default()
+        }
+        .validate()
+        .is_ok());
+    }
+
+    #[test]
+    fn parses_missing_fields_and_stats() {
+        let row = parse_row("chr1\t10\t.\tA\tG\t.\tPASS\t.").unwrap();
+        assert_eq!(row.qual, None);
+        assert_eq!(row.info_depth, None);
+        let stats =
+            parse_stats("SN\t0\tnumber of records:\t3\nSN\t0\tnumber of SNPs:\t2\nTSTV\t0\t2\t1\t2.00\t2\t1\t2.00\n")
+                .unwrap();
+        assert_eq!(stats.counts["number of records"], 3);
+        assert_eq!(stats.ti_tv, Some(2.0));
+        assert!(parse_stats("invalid output").is_none());
+    }
+}

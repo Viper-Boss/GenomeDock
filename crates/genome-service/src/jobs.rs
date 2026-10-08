@@ -47,6 +47,7 @@ pub struct CreateJobRequest {
     pub quickcheck_after: Option<bool>,
     pub csi: Option<bool>,
     pub client_request_id: Option<String>,
+    pub vcf_options: Option<genome_tools::bcftools::VcfOptions>,
     /// Internal: reference import source (set by the references service).
     #[serde(skip_deserializing)]
     pub source_path: Option<String>,
@@ -69,6 +70,7 @@ impl Default for CreateJobRequest {
             quickcheck_after: None,
             csi: None,
             client_request_id: None,
+            vcf_options: None,
             source_path: None,
             checksum_algo: None,
             checksum_expected: None,
@@ -257,6 +259,7 @@ fn estimate_output(kind: JobKind, input: &FileRecord) -> u64 {
         (JobKind::SamToBam, _) => 0.5,
         (JobKind::VcfBgzip, FileFormat::Vcf) => 0.5,
         (JobKind::VcfBgzip, _) => 1.3,
+        (JobKind::VcfFilter, _) => 1.5,
         _ => 0.05,
     };
     (s * factor) as u64
@@ -454,6 +457,33 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
                 ));
             }
         }
+        JobKind::VcfStats | JobKind::VcfFilter => {
+            require_format(&f, &[Vcf, VcfGz])?;
+            app.policy.check_existing(Path::new(&f.path))?;
+            crate::vcf::engine(app).await?;
+            progress_kind = ProgressKind::Unsupported;
+            let options = req.vcf_options.clone().unwrap_or_default();
+            crate::vcf::validate_options(&options)?;
+            params["vcf_options"] = json!(options);
+            if req.kind == JobKind::VcfFilter {
+                let out = output_target(app, &f, req, format!("{stem}.filtered.vcf.gz")).await?;
+                if !out.to_string_lossy().ends_with(".vcf.gz") {
+                    return Err(AppError::invalid(
+                        "输出文件名必须以 .vcf.gz 结尾",
+                        "Output must end in .vcf.gz",
+                    ));
+                }
+                if create_index {
+                    let idx = app
+                        .policy
+                        .check_new_file(Path::new(&format!("{}.csi", out.display())))?;
+                    if idx.exists() {
+                        return Err(AppError::new(ErrorCode::OutputExists).with_detail(redact_path(&idx)));
+                    }
+                }
+                output = Some(out);
+            }
+        }
         JobKind::Sha256 => progress_kind = ProgressKind::Exact,
         JobKind::Extract | JobKind::ReferenceImport => {
             return Err(AppError::invalid(
@@ -497,6 +527,8 @@ pub fn kind_title(k: JobKind) -> &'static str {
         JobKind::BamToSam => "BAM → SAM",
         JobKind::SamToBam => "SAM → BAM",
         JobKind::VcfBgzip => "VCF → BGZF",
+        JobKind::VcfStats => "VCF 统计 / VCF statistics",
+        JobKind::VcfFilter => "VCF 筛选导出 / Filter VCF",
         JobKind::Flagstat => "Flagstat",
         JobKind::Stats => "测序统计 Stats",
         JobKind::Coverage => "覆盖度 Coverage",
@@ -986,6 +1018,103 @@ async fn run(app: Arc<App>, id: String) -> AppResult<()> {
     Ok(())
 }
 
+async fn execute_vcf(ctx: &Ctx, f: &FileRecord) -> FResult<Value> {
+    use genome_tools::bcftools;
+    let app = &ctx.app;
+    let input = app.policy.check_existing(Path::new(&f.path))?;
+    let engine = crate::vcf::engine(app).await?;
+    ctx.check_cancel()?;
+    if ctx.job.kind == JobKind::VcfStats {
+        let out = ctx
+            .run_tools(
+                vec![bcftools::stats(&engine, &input)],
+                "computing_stats",
+                Some(input),
+                vec![],
+            )
+            .await?;
+        let summary = bcftools::parse_stats(&out.stdout_text())
+            .ok_or_else(|| AppError::new(ErrorCode::EngineFailed).with_detail("Invalid BCFtools statistics"))?;
+        ctx.check_cancel()?;
+        let v = json!(summary);
+        let (fid, saved) = (f.id.clone(), v.clone());
+        app.db
+            .call(move |c| {
+                genome_storage::files::merge_stats(
+                    c,
+                    &fid,
+                    "vcf",
+                    json!({"computed_at": crate::now(), "tool": "bcftools stats", "data": saved}),
+                )
+            })
+            .await?;
+        app.emit(Event::FilesChanged);
+        return Ok(v);
+    }
+    let options: bcftools::VcfOptions =
+        serde_json::from_value(ctx.job.params["vcf_options"].clone()).map_err(|e| AppError::internal(e.to_string()))?;
+    crate::vcf::validate_options(&options)?;
+    let out = PathBuf::from(
+        ctx.job
+            .output_path
+            .as_deref()
+            .ok_or_else(|| AppError::internal("VCF output"))?,
+    );
+    app.policy.check_new_file(&out)?;
+    let part = ctx.part_keep_ext(&out);
+    ctx.run_tools(
+        vec![options.filter(&engine, &input, &part, ctx.threads())],
+        "filtering",
+        Some(input),
+        vec![part.clone()],
+    )
+    .await?;
+    ctx.check_cancel()?;
+    ctx.set_state(JobState::Verifying, "verifying").await?;
+    // Read the complete temporary output before publishing it; header-only checks
+    // cannot detect truncated BGZF data at the end of a large VCF.
+    let verify = ctx
+        .run_tools(
+            vec![bcftools::stats(&engine, &part)],
+            "verifying",
+            Some(part.clone()),
+            vec![],
+        )
+        .await?;
+    let summary = bcftools::parse_stats(&verify.stdout_text())
+        .ok_or_else(|| AppError::new(ErrorCode::EngineFailed).with_detail("Invalid filtered VCF"))?;
+    let index = if ctx.flag("create_index") {
+        let idx = app
+            .policy
+            .check_new_file(Path::new(&format!("{}.csi", out.display())))?;
+        let ipart = ctx.part_for(&idx);
+        ctx.run_tools(
+            vec![bcftools::index(&engine, &part, &ipart)],
+            "indexing",
+            Some(part.clone()),
+            vec![ipart.clone()],
+        )
+        .await?;
+        Some((ipart, idx))
+    } else {
+        None
+    };
+    ctx.check_cancel()?;
+    finalize(&part, &out)?;
+    if let Some((ipart, idx)) = &index {
+        if let Err(e) = finalize(ipart, idx) {
+            // This output was just created by this job; the source is untouched.
+            let _ = std::fs::remove_file(&out);
+            return Err(e.into());
+        }
+    }
+    let record = crate::files::register(app, &out.to_string_lossy(), false).await?;
+    app.emit(Event::FilesChanged);
+    Ok(
+        json!({"output": redact_path(&out), "file_id": record.id, "summary": summary, "index": index.map(|(_, p)| redact_path(&p))}),
+    )
+}
+
 async fn execute(ctx: &Ctx) -> FResult<Value> {
     let app = &ctx.app;
     let kind = ctx.job.kind;
@@ -997,6 +1126,9 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
         .ok_or_else(|| AppError::invalid("缺少文件", "missing file"))?;
     let f = crate::files::get(app, &file_id).await?;
     let input = PathBuf::from(&f.path);
+    if matches!(kind, JobKind::VcfStats | JobKind::VcfFilter) {
+        return execute_vcf(ctx, &f).await;
+    }
     let tools = app.tools().await?;
     let threads = ctx.threads();
     let reference = ctx.param_str("reference_path").map(PathBuf::from);
@@ -1313,7 +1445,9 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
                 json!({"sha256": hex, "note_zh": "全文件哈希，不等于生物学数据有效性", "note_en": "Whole-file hash; not a check of biological validity"}),
             )
         }
-        JobKind::ReferenceImport | JobKind::Extract => Err(AppError::internal("unreachable").into()),
+        JobKind::ReferenceImport | JobKind::Extract | JobKind::VcfStats | JobKind::VcfFilter => {
+            Err(AppError::internal("unreachable").into())
+        }
     }
 }
 

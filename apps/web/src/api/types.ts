@@ -104,7 +104,7 @@ export type JobState =
   | 'completed' | 'cancel_requested' | 'cancelling' | 'cancelled' | 'failed' | 'interrupted'
 export type JobKind =
   | 'quickcheck' | 'index' | 'faidx' | 'cram_to_bam' | 'bam_to_cram' | 'to_fastq' | 'bam_to_sam' | 'sam_to_bam'
-  | 'vcf_bgzip' | 'flagstat' | 'stats' | 'coverage' | 'sha256' | 'reference_import' | 'extract'
+  | 'vcf_stats' | 'vcf_filter' | 'vcf_bgzip' | 'flagstat' | 'stats' | 'coverage' | 'sha256' | 'reference_import' | 'extract'
 export interface Job {
   id: string; kind: JobKind; title: string
   input_file_id: string | null; input_redacted: string | null
@@ -144,7 +144,7 @@ export interface MonitorSample {
 }
 
 export interface EngineInfo { name: string; source: string; version: string | null; detail: string | null; ok: boolean; error: string | null }
-export interface EngineSet { samtools: EngineInfo; bgzip: EngineInfo; tabix: EngineInfo; aria2c: EngineInfo }
+export interface EngineSet { bcftools: EngineInfo; samtools: EngineInfo; bgzip: EngineInfo; tabix: EngineInfo; aria2c: EngineInfo }
 export interface About {
   name: string; version: string; license: string; copyright: string; source_url: string
   mode: 'desktop' | 'server'; platform: string; engines: EngineSet; schema_version: number
@@ -180,3 +180,8 @@ export interface DownloadSettings {
 export interface GeneralSettings { language: 'zh-CN' | 'en'; theme: 'light' | 'dark' | 'system' }
 export interface PerformanceSettings { cpu_jobs: number; io_jobs: number; threads: number }
 export interface StorageSettings { output_dir: string; low_water_bytes: number }
+
+export interface VcfOptions { region: string; variant_id: string; variant_type: 'all' | 'snps' | 'indels'; pass_only: boolean; min_qual: number | null }
+export interface VcfRow { chromosome: string; position: number; id: string; reference: string; alternate: string; qual: number | null; filter: string; info_depth: number | null }
+export interface VcfQueryResult { rows: VcfRow[]; has_more: boolean; limit: number; tool_version: string | null }
+export interface VcfSummary { counts: Record<string, number>; transitions: number | null; transversions: number | null; ti_tv: number | null }

@@ -55,6 +55,11 @@ async function run(tool: Tool) {
     <div class="page-head"><div><h1>{{ t('tools.title') }}</h1><p>{{ t('tools.subtitle') }}</p></div></div>
     <div class="tools">
       <article class="card tool">
+        <div class="card-title"><ListTree :size="18" class="icon" />{{ t('vcf.title') }}</div>
+        <p class="muted small">{{ t('vcf.subtitle') }}</p>
+        <button class="btn primary sm" @click="router.push('/vcf')">{{ t('vcf.open') }} →</button>
+      </article>
+      <article class="card tool">
         <div class="card-title"><FileSearch :size="18" class="icon" />{{ t('tools.header') }}</div>
         <p class="muted small">{{ t('tools.headerDesc') }}</p>
         <button class="btn sm" @click="router.push('/files')">{{ t('nav.files') }} →</button>

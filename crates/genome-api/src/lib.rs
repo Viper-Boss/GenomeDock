@@ -184,6 +184,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/files", get(h::list_files))
         .route("/files/register", post(h::register_files))
         .route("/files/{id}", get(h::file_detail))
+        .route("/files/{id}/vcf/query", post(h::query_vcf))
         .route("/files/{id}/check", post(h::check_file))
         .route("/files/{id}/registration", delete(h::remove_file))
         .route("/files/{id}/match", post(h::match_file))

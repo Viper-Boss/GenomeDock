@@ -80,7 +80,7 @@ jobs:
             base-devel make perl curl unzip
             mingw-w64-x86_64-gcc mingw-w64-x86_64-zlib mingw-w64-x86_64-bzip2
             mingw-w64-x86_64-xz mingw-w64-x86_64-libdeflate mingw-w64-x86_64-libsystre
-      - name: Build samtools/bgzip/tabix (static, pinned + verified)
+      - name: Build bcftools/samtools/bgzip/tabix (static, pinned + verified)
         shell: msys2 {0}
         env:
           CPPFLAGS: -DLZMA_API_STATIC
@@ -92,6 +92,8 @@ jobs:
         shell: pwsh
         run: |
           $e = "apps/desktop/src-tauri/resources/engines"
+          & "$e/bcftools.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "BCFtools failed to start" }
           & "$e/samtools.exe" --version
           & "$e/bgzip.exe" --version
           & "$e/aria2c.exe" --version
@@ -242,7 +244,7 @@ jobs:
         with:
           name: web-dist
           path: apps/web/dist
-      - name: Build static samtools/bgzip/tabix in Alpine (native arch)
+      - name: Build static bcftools/samtools/bgzip/tabix in Alpine (native arch)
         run: |
           mkdir -p engines
           docker run --rm -v "$PWD/packaging/engines:/src:ro" -v "$PWD/engines:/out" alpine:3.22 sh -c \
@@ -262,6 +264,7 @@ jobs:
       - name: Smoke test binaries
         run: |
           target/${{ matrix.target }}/release/genomedock-server --version
+          engines/bcftools --version | head -1
           engines/samtools --version | head -1
           engines/aria2c --version | head -1
       - name: Assemble .fpk
@@ -283,6 +286,7 @@ jobs:
           bash "$work/pkg/cmd/main" start
           for i in $(seq 1 20); do curl -fsS http://127.0.0.1:17878/health && break; sleep 1; done
           curl -fsS http://127.0.0.1:17878/health | grep '"samtools":true'
+          curl -fsS http://127.0.0.1:17878/health | grep '"bcftools":true'
           bash "$work/pkg/cmd/main" status
           grep -q "declined during installation" "$work/var/genomedock.log"
           bash "$work/pkg/cmd/main" stop
@@ -302,6 +306,7 @@ jobs:
           docker run -d --name gd -p 17878:17878 genomedock:ci
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:17878/health && break; sleep 1; done
           curl -fsS http://127.0.0.1:17878/health | grep '"samtools":true'
+          curl -fsS http://127.0.0.1:17878/health | grep '"bcftools":true'
           docker logs gd | tail -20
 
   release:

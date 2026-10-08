@@ -19,6 +19,7 @@
 | GET | `/files?search=&format=&reference=matched\|unmatched&sort=&page=&page_size=` | 文件列表 |
 | POST | `/files/register` `{paths:[…]}` | 登记（零复制） |
 | GET | `/files/{id}` | 详情、参考匹配、候选资源 |
+| POST | `/files/{id}/vcf/query` `{options,limit?}` | 本地 VCF 预览，最多 200 条，限时 30 秒 |
 | POST | `/files/{id}/check` | 创建 quickcheck 任务 |
 | DELETE | `/files/{id}/registration` | 仅移除记录 |
 | POST | `/files/{id}/match` · PUT `/files/{id}/reference` `{reference_id}` | 自动匹配 / 关联（仅完全匹配可关联） |
@@ -43,3 +44,11 @@
 任务 `kind`：`quickcheck, index, faidx, cram_to_bam, bam_to_cram, to_fastq, bam_to_sam, sam_to_bam, vcf_bgzip, flagstat, stats, coverage, sha256`（`reference_import` 由参考导入/下载自动创建）。
 
 错误码：`REFERENCE_MISMATCH, REFERENCE_MISSING, DISK_SPACE_LOW, PATH_FORBIDDEN, FORMAT_UNSUPPORTED, INDEX_REQUIRED, ENGINE_NOT_FOUND, ENGINE_FAILED, DOWNLOAD_QUOTA_REACHED, CHECKSUM_FAILED, JOB_INTERRUPTED, OUTPUT_EXISTS, SAME_FILE, NOT_FOUND, INVALID_INPUT, CONFLICT, IN_USE, UNAUTHORIZED, FORBIDDEN, RATE_LIMITED, INTERNAL`。
+
+## VCF workbench
+
+`options` / `vcf_options`: `{region:"chr1:10-100", variant_id:"rs123", variant_type:"all"|"snps"|"indels", pass_only:false, min_qual:null}`. All fields optional. Regions use exact contig names, 1-based inclusive coordinates and streaming targets (no input index required). IDs match the input ID column; no online lookup. Filters combine with AND. Arbitrary BCFtools expressions and file-list arguments are not accepted.
+
+`POST /files/{id}/vcf/query` returns `{rows,has_more,limit,tool_version}`; each row contains `chromosome,position,id,reference,alternate,qual,filter,info_depth`. Missing QUAL/INFO DP are null; INFO/DP is site-level. Preview default is 100 rows, maximum 200, 4 MiB and 30 seconds, with two concurrent previews. No sample genotypes are returned.
+
+`POST /jobs` with `kind:"vcf_stats"` computes whole-file SN/TiTv statistics, storing `stats_json.vcf` on the input. `kind:"vcf_filter"` accepts `vcf_options`, `output_dir`, `output_name` (must end `.vcf.gz`) and `create_index` (default true). The full filtered VCF retains all samples, is verified before publication, and is registered as a new file. CSI indexing requires sorted input. Both operations use the cancellable job queue and never overwrite source or existing outputs.
