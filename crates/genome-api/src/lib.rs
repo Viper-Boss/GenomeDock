@@ -209,7 +209,22 @@ pub fn router(state: ApiState) -> Router {
         .route("/downloads/{id}/pause", post(h::pause_download))
         .route("/downloads/{id}/resume", post(h::resume_download))
         .route("/downloads/thunder-link", post(h::thunder_link))
-        .route("/settings/{key}", get(h::get_settings).put(h::put_settings))
+        .route(
+            "/settings/general",
+            get(h::get_settings_general).put(h::put_settings_general),
+        )
+        .route(
+            "/settings/performance",
+            get(h::get_settings_performance).put(h::put_settings_performance),
+        )
+        .route(
+            "/settings/downloads",
+            get(h::get_settings_downloads).put(h::put_settings_downloads),
+        )
+        .route(
+            "/settings/storage",
+            get(h::get_settings_storage).put(h::put_settings_storage),
+        )
         .route("/engines", get(h::engines))
         .route("/engines/reprobe", post(h::reprobe))
         .route("/monitor", get(h::monitor))

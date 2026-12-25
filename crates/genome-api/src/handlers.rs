@@ -6,6 +6,7 @@
 
 use crate::auth::{self, AuthMode};
 use crate::{client_ip, session_token, ApiError, ApiResult, ApiState};
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::{header, HeaderMap};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -534,64 +535,77 @@ pub async fn thunder_link(Json(t): Json<ThunderReq>) -> ApiResult<Value> {
 
 // --------------------------------------------------------------- settings
 
-pub async fn get_settings(State(s): State<ApiState>, Path(key): Path<String>) -> ApiResult<Value> {
-    let v = match key.as_str() {
-        "general" => json!(s.app.get_setting::<GeneralSettings>(KEY_GENERAL).await?),
-        "performance" => json!(s.app.get_setting::<PerformanceSettings>(KEY_PERFORMANCE).await?),
-        "downloads" => json!(s.app.get_setting::<DownloadSettings>(KEY_DOWNLOADS).await?),
-        "storage" => json!(s.app.get_setting::<StorageSettings>(KEY_STORAGE).await?),
-        _ => return Err(AppError::not_found().into()),
-    };
-    Ok(Json(v))
+pub async fn get_settings_general(State(s): State<ApiState>) -> ApiResult<GeneralSettings> {
+    Ok(Json(s.app.get_setting::<GeneralSettings>(KEY_GENERAL).await?))
 }
 
-fn parse<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, ApiError> {
-    serde_json::from_value(v)
-        .map_err(|e| ApiError(AppError::invalid("设置格式无效", "Invalid settings").with_detail(e.to_string())))
+pub async fn get_settings_performance(State(s): State<ApiState>) -> ApiResult<PerformanceSettings> {
+    Ok(Json(s.app.get_setting::<PerformanceSettings>(KEY_PERFORMANCE).await?))
 }
 
-pub async fn put_settings(
+pub async fn get_settings_downloads(State(s): State<ApiState>) -> ApiResult<DownloadSettings> {
+    Ok(Json(s.app.get_setting::<DownloadSettings>(KEY_DOWNLOADS).await?))
+}
+
+pub async fn get_settings_storage(State(s): State<ApiState>) -> ApiResult<StorageSettings> {
+    Ok(Json(s.app.get_setting::<StorageSettings>(KEY_STORAGE).await?))
+}
+
+fn json_body<T>(payload: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+    payload
+        .map(|Json(v)| v)
+        .map_err(|e| ApiError(AppError::invalid("设置格式无效", "Invalid settings").with_detail(e.body_text())))
+}
+
+pub async fn put_settings_general(
     State(s): State<ApiState>,
-    Path(key): Path<String>,
-    Json(v): Json<Value>,
+    payload: Result<Json<GeneralSettings>, JsonRejection>,
 ) -> ApiResult<Value> {
-    match key.as_str() {
-        "general" => {
-            let g: GeneralSettings = parse(v)?;
-            if !matches!(g.language.as_str(), "zh-CN" | "en")
-                || !matches!(g.theme.as_str(), "light" | "dark" | "system")
-            {
-                return Err(AppError::invalid("语言或主题无效", "Invalid language or theme").into());
-            }
-            s.app.put_setting(KEY_GENERAL, g).await?;
-        }
-        "performance" => {
-            let p: PerformanceSettings = parse(v)?;
-            s.app.put_setting(KEY_PERFORMANCE, p).await?;
-        }
-        "downloads" => {
-            let d: DownloadSettings = parse(v)?;
-            if d.max_concurrent == 0 || d.max_concurrent > 16 || d.seed_ratio < 0.0 {
-                return Err(AppError::invalid("下载设置超出范围", "Download settings out of range").into());
-            }
-            downloads::apply_settings(&s.app, &d).await?;
-            s.app.put_setting(KEY_DOWNLOADS, d).await?;
-        }
-        "storage" => {
-            let st: StorageSettings = parse(v)?;
-            if !st.output_dir.trim().is_empty() {
-                let p = s
-                    .app
-                    .policy
-                    .check_existing(std::path::Path::new(st.output_dir.trim()))?;
-                if !p.is_dir() {
-                    return Err(AppError::invalid("输出目录不是文件夹", "Output directory is not a folder").into());
-                }
-            }
-            s.app.put_setting(KEY_STORAGE, st).await?;
-        }
-        _ => return Err(AppError::not_found().into()),
+    let g = json_body(payload)?;
+    if !matches!(g.language.as_str(), "zh-CN" | "en") || !matches!(g.theme.as_str(), "light" | "dark" | "system") {
+        return Err(AppError::invalid("语言或主题无效", "Invalid language or theme").into());
     }
+    s.app.put_setting(KEY_GENERAL, g).await?;
+    Ok(ok())
+}
+
+pub async fn put_settings_performance(
+    State(s): State<ApiState>,
+    payload: Result<Json<PerformanceSettings>, JsonRejection>,
+) -> ApiResult<Value> {
+    let p = json_body(payload)?;
+    s.app.put_setting(KEY_PERFORMANCE, p).await?;
+    Ok(ok())
+}
+
+pub async fn put_settings_downloads(
+    State(s): State<ApiState>,
+    payload: Result<Json<DownloadSettings>, JsonRejection>,
+) -> ApiResult<Value> {
+    let d = json_body(payload)?;
+    if d.max_concurrent == 0 || d.max_concurrent > 16 || d.seed_ratio < 0.0 {
+        return Err(AppError::invalid("下载设置超出范围", "Download settings out of range").into());
+    }
+    downloads::apply_settings(&s.app, &d).await?;
+    s.app.put_setting(KEY_DOWNLOADS, d).await?;
+    Ok(ok())
+}
+
+pub async fn put_settings_storage(
+    State(s): State<ApiState>,
+    payload: Result<Json<StorageSettings>, JsonRejection>,
+) -> ApiResult<Value> {
+    let st = json_body(payload)?;
+    if !st.output_dir.trim().is_empty() {
+        let p = s
+            .app
+            .policy
+            .check_existing(std::path::Path::new(st.output_dir.trim()))?;
+        if !p.is_dir() {
+            return Err(AppError::invalid("输出目录不是文件夹", "Output directory is not a folder").into());
+        }
+    }
+    s.app.put_setting(KEY_STORAGE, st).await?;
     Ok(ok())
 }
 
