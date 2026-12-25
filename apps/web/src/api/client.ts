@@ -87,8 +87,28 @@ export async function request<T>(method: string, path: string, body?: unknown): 
   return data as T
 }
 
+export async function requestText(path: string): Promise<string> {
+  await init()
+  const res = await fetch(base + path, {
+    method: 'GET',
+    headers: headers(false),
+    credentials: 'same-origin',
+  })
+  if (res.status === 401 && !path.startsWith('/api/v1/auth/')) unauthorizedHandlers.forEach((f) => f())
+  if (!res.ok) {
+    throw new ApiError(res.status, {
+      code: 'HTTP_' + res.status,
+      message_zh: '无法加载报告内容',
+      message_en: 'Failed to load report content',
+      retryable: false,
+    })
+  }
+  return await res.text()
+}
+
 export const api = {
   get: <T>(p: string) => request<T>('GET', p),
+  getText: (p: string) => requestText(p),
   post: <T>(p: string, b: unknown = {}) => request<T>('POST', p, b),
   put: <T>(p: string, b: unknown) => request<T>('PUT', p, b),
   del: <T>(p: string) => request<T>('DELETE', p),

@@ -40,6 +40,7 @@ GenomeDock 是在**你自己的电脑或 NAS 上**运行的开源软件，没有
 | 行为 | 连接对象 | 说明 |
 |---|---|---|
 | 下载参考基因组 / 公开资源 | 资源目录中的官方源（NCBI、1000 Genomes/EBI、UCSC 等）或你输入的地址 | 通过内置 aria2 下载；会一并下载发布方的校验文件。 |
+| 安装开源生信工具与运行时 | `tools-manifest.json` 中的官方源（GitHub Releases、Adoptium Temurin、Cog Genomics、SnpEff 等） | 仅在你点击「一键安装」时通过 HTTPS 下载，并校验上游发布的 SHA-256 / MD5 校验值；不会上传任何个人文件或路径。 |
 | BT 下载与做种 | BT 网络中的其他用户、DHT、种子里的 Tracker | 只用于**公开**参考数据。其他用户能看到你的 IP 和你在下载/做种的公开文件。每日上传配额可设为 0 关闭上传。 |
 | “实时获取大小” | 官方资源的下载地址 | 发送 HTTP HEAD 请求读取文件大小。 |
 | 交给迅雷（Windows） | 由迅雷处理 | 只把公开资源的下载链接交给你已安装的迅雷。 |
@@ -75,8 +76,10 @@ project; the maintainers never receive your data.
   public IP address. Turn it off in the Windows installer (answer "No"), in the fnOS install wizard, with
   `GENOMEDOCK_USAGE_STATS=off` (Docker), in the first-run wizard, or at any time in Settings → Privacy.
 - **Only when you act**: downloads of public reference data from official sources (NCBI, 1000 Genomes/EBI, UCSC)
-  or a URL you enter; BitTorrent download/seeding of **public** data only (peers see your IP; upload quota can be
-  0); HTTP HEAD size queries when you click "fetch size"; handing a public link to Thunder; the Windows installer
+  or a URL you enter; on-demand downloads of open-source bioinformatics tools and shared runtimes (Temurin JRE 21,
+  uv, SeqKit, PLINK 2, mosdepth, SnpEff) from their official HTTPS sources with checksum verification when published
+  (only when you click Install); BitTorrent download/seeding of **public** data only (peers see your IP; upload quota
+  can be 0); HTTP HEAD size queries when you click "fetch size"; handing a public link to Thunder; the Windows installer
   downloads WebView2 from Microsoft if it is missing.
 - No update checks, crash reporting, ads or third-party analytics.
 - Local data (database, settings, NKN identity) stays in the app data directory and can be deleted at any time.

@@ -12,19 +12,25 @@ pub mod files;
 pub mod jobs;
 pub mod monitor;
 pub mod references;
+pub mod reports;
 pub mod settings;
+pub mod tools;
 pub mod usage;
 pub mod vcf;
+pub mod workflows;
 
 use crate::config::{AppConfig, Mode};
 use crate::events::Event;
 use genome_core::paths::PathPolicy;
 use genome_core::{AppError, AppResult, ErrorCode};
 use genome_storage::Db;
+use genome_tools::adapter::AdapterRegistry;
+use genome_tools::backend::{self, BackendStatus};
 use genome_tools::engine::{self, EngineInfo};
 use genome_tools::samtools::Tools;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{broadcast, RwLock};
 use tokio_util::sync::CancellationToken;
@@ -47,6 +53,9 @@ pub struct App {
     pub policy: PathPolicy,
     events: broadcast::Sender<Event>,
     pub engines: RwLock<EngineSet>,
+    pub dynamic_engines: RwLock<HashMap<String, EngineInfo>>,
+    pub backends: RwLock<BackendStatus>,
+    pub adapters: Arc<AdapterRegistry>,
     pub monitor: monitor::Monitor,
     pub jobs: jobs::JobRuntime,
     pub downloads: downloads::DownloadRuntime,
@@ -100,9 +109,11 @@ impl App {
             }
         };
         let engines = probe_engines(&cfg).await;
+        let (backends, dynamic_engines) = probe_dynamic_and_backends(&cfg).await;
         tracing::info!(
             samtools = ?engines.samtools.version,
             aria2 = ?engines.aria2c.version,
+            java = ?backends.jvm.as_ref().and_then(|j| j.version.clone()),
             "engines probed"
         );
         let perf: settings::PerformanceSettings =
@@ -113,6 +124,9 @@ impl App {
             policy,
             events: tx,
             engines: RwLock::new(engines),
+            dynamic_engines: RwLock::new(dynamic_engines),
+            backends: RwLock::new(backends),
+            adapters: Arc::new(AdapterRegistry::with_builtins()),
             monitor: monitor::Monitor::new(),
             jobs: jobs::JobRuntime::new(perf.cpu_jobs, perf.io_jobs),
             downloads: downloads::DownloadRuntime::default(),
@@ -160,7 +174,11 @@ impl App {
 
     pub async fn reprobe_engines(&self) -> EngineSet {
         let e = probe_engines(&self.cfg).await;
+        let (b, dyn_e) = probe_dynamic_and_backends(&self.cfg).await;
         *self.engines.write().await = e.clone();
+        *self.backends.write().await = b;
+        *self.dynamic_engines.write().await = dyn_e;
+        self.emit(Event::EnginesChanged);
         e
     }
 
@@ -198,12 +216,14 @@ impl App {
 
 async fn probe_engines(cfg: &AppConfig) -> EngineSet {
     let d = &cfg.engine_dirs;
+    let m = Some(cfg.managed_engines_dir());
+    let md = m.as_deref();
     let (samtools, bcftools, bgzip, tabix, aria2c) = tokio::join!(
-        engine::probe(engine::SAMTOOLS, d),
-        engine::probe(engine::BCFTOOLS, d),
-        engine::probe(engine::BGZIP, d),
-        engine::probe(engine::TABIX, d),
-        engine::probe(engine::ARIA2C, d),
+        engine::probe_in(engine::SAMTOOLS, "--version", md, d),
+        engine::probe_in(engine::BCFTOOLS, "--version", md, d),
+        engine::probe_in(engine::BGZIP, "--version", md, d),
+        engine::probe_in(engine::TABIX, "--version", md, d),
+        engine::probe_in(engine::ARIA2C, "--version", md, d),
     );
     EngineSet {
         samtools,
@@ -212,6 +232,45 @@ async fn probe_engines(cfg: &AppConfig) -> EngineSet {
         tabix,
         aria2c,
     }
+}
+
+pub fn total_memory_bytes() -> u64 {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_memory();
+    sys.total_memory()
+}
+
+async fn probe_dynamic_and_backends(cfg: &AppConfig) -> (BackendStatus, HashMap<String, EngineInfo>) {
+    let managed = cfg.managed_engines_dir();
+    let backends = backend::probe_backends(&managed, &cfg.engine_dirs, total_memory_bytes()).await;
+    let java_path = backends.jvm.as_ref().filter(|j| j.ok).map(|j| j.path.as_path());
+    let mut dyn_engines = HashMap::new();
+    let manifest = genome_tools::manifest::load();
+    for pkg in manifest.packages {
+        if pkg.kind == "runtime" {
+            let info = match pkg.id.as_str() {
+                "jre21" => backends.jvm.clone(),
+                "uv" => backends.python_uv.clone(),
+                _ => None,
+            };
+            if let Some(i) = info {
+                dyn_engines.insert(pkg.id, i);
+            }
+            continue;
+        }
+        let info = if let Some(jar_name) = &pkg.jar_name {
+            engine::probe_jar(&pkg.id, jar_name, Some(&managed), java_path).await
+        } else {
+            let arg = if pkg.id == engine::SEQKIT {
+                "version"
+            } else {
+                "--version"
+            };
+            engine::probe_in(&pkg.binary_name, arg, Some(&managed), &cfg.engine_dirs).await
+        };
+        dyn_engines.insert(pkg.id, info);
+    }
+    (backends, dyn_engines)
 }
 
 /// Current time as RFC 3339 (UTC, milliseconds).

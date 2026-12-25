@@ -25,6 +25,7 @@ pub enum FileFormat {
     FastqGz,
     Fasta,
     FastaGz,
+    Bed,
     /// gzip container whose content is not one of the above (e.g. tar.gz)
     Gzip,
     TarGz,
@@ -48,6 +49,7 @@ impl FileFormat {
             FileFormat::FastqGz => "fastq_gz",
             FileFormat::Fasta => "fasta",
             FileFormat::FastaGz => "fasta_gz",
+            FileFormat::Bed => "bed",
             FileFormat::Gzip => "gzip",
             FileFormat::TarGz => "tar_gz",
             FileFormat::Tar => "tar",
@@ -70,6 +72,7 @@ impl FileFormat {
             "fastq_gz" => FileFormat::FastqGz,
             "fasta" => FileFormat::Fasta,
             "fasta_gz" => FileFormat::FastaGz,
+            "bed" => FileFormat::Bed,
             "gzip" => FileFormat::Gzip,
             "tar_gz" => FileFormat::TarGz,
             "tar" => FileFormat::Tar,
@@ -104,6 +107,7 @@ impl FileFormat {
                 | FileFormat::FastqGz
                 | FileFormat::Fasta
                 | FileFormat::FastaGz
+                | FileFormat::Bed
         )
     }
 
@@ -131,6 +135,8 @@ impl FileFormat {
             FileFormat::FastaGz
         } else if ends(&[".fa", ".fasta", ".fna"]) {
             FileFormat::Fasta
+        } else if ends(&[".bed", ".bed.gz"]) {
+            FileFormat::Bed
         } else if ends(&[".tar.gz", ".tgz"]) {
             FileFormat::TarGz
         } else if ends(&[".tar"]) {
@@ -229,6 +235,8 @@ pub fn detect_bytes(head: &[u8], file_name: &str) -> Detection {
             FileFormat::FastqGz
         } else if is_tar(&inner) {
             FileFormat::TarGz
+        } else if ext == FileFormat::Bed {
+            FileFormat::Bed
         } else {
             FileFormat::Gzip
         };
@@ -253,6 +261,8 @@ pub fn detect_bytes(head: &[u8], file_name: &str) -> Detection {
         d.version = sam_hd_version(head);
     } else if looks_like_fastq(head) {
         d.format = FileFormat::Fastq;
+    } else if ext == FileFormat::Bed {
+        d.format = FileFormat::Bed;
     }
 
     d.extension_mismatch = ext != FileFormat::Unknown && d.format != FileFormat::Unknown && !compatible(ext, d.format);

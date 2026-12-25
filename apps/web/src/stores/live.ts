@@ -14,6 +14,8 @@ export const useLive = defineStore('live', () => {
   const jobTick = ref(0)
   const filesTick = ref(0)
   const refsTick = ref(0)
+  const enginesTick = ref(0)
+  const workflowsTick = ref(0)
   const samples = ref<MonitorSample[]>([])
   const monitorActive = ref(false)
   const downloads = ref<DownloadsView | null>(null)
@@ -55,6 +57,12 @@ export const useLive = defineStore('live', () => {
           case 'usage_stats':
             app.usage = e.data as UsageStatus
             break
+          case 'engines_changed':
+            enginesTick.value++
+            break
+          case 'workflow_updated':
+            workflowsTick.value++
+            break
         }
       },
       (c) => (connected.value = c),
@@ -66,5 +74,5 @@ export const useLive = defineStore('live', () => {
     stop = null
   }
 
-  return { connected, jobs, jobTick, filesTick, refsTick, samples, monitorActive, downloads, start, stopAll }
+  return { connected, jobs, jobTick, filesTick, refsTick, enginesTick, workflowsTick, samples, monitorActive, downloads, start, stopAll }
 })

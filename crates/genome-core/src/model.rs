@@ -100,6 +100,8 @@ str_enum!(
         Sha256 = "sha256",
         ReferenceImport = "reference_import",
         Extract = "extract",
+        ToolRun = "tool_run",
+        ToolInstall = "tool_install",
     }
 );
 
@@ -119,6 +121,7 @@ impl JobKind {
                 | JobKind::Stats
                 | JobKind::Coverage
                 | JobKind::Extract
+                | JobKind::ToolRun
         )
     }
 
@@ -134,6 +137,7 @@ impl JobKind {
                 | JobKind::VcfBgzip
                 | JobKind::VcfFilter
                 | JobKind::Extract
+                | JobKind::ToolRun
         )
     }
 }
@@ -331,6 +335,58 @@ impl DownloadRecord {
     pub fn is_bt(&self) -> bool {
         matches!(self.source_kind.as_str(), "magnet" | "torrent")
     }
+}
+
+str_enum!(
+    /// Multi-step workflow lifecycle.
+    WorkflowState {
+        Pending = "pending",
+        Running = "running",
+        Completed = "completed",
+        Failed = "failed",
+        Cancelled = "cancelled",
+    }
+);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowStepRecord {
+    pub id: i64,
+    pub workflow_id: String,
+    pub step_index: u32,
+    pub tool_id: String,
+    pub label: String,
+    pub job_id: Option<String>,
+    pub state: WorkflowState,
+    pub output_file_id: Option<String>,
+    pub error_message: Option<String>,
+    pub params: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowRecord {
+    pub id: String,
+    pub template_id: String,
+    pub title: String,
+    pub state: WorkflowState,
+    pub input_file_id: Option<String>,
+    pub output_dir: Option<String>,
+    pub cleanup_intermediates: bool,
+    pub created_at: String,
+    pub finished_at: Option<String>,
+    pub error_message: Option<String>,
+    pub steps: Vec<WorkflowStepRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobReportRecord {
+    pub id: String,
+    pub job_id: String,
+    pub tool_id: String,
+    pub title: String,
+    pub path: String,
+    pub path_redacted: String,
+    pub byte_size: u64,
+    pub created_at: String,
 }
 
 #[cfg(test)]

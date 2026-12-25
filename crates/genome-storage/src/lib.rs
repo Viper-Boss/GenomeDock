@@ -11,7 +11,9 @@ pub mod downloads;
 pub mod files;
 pub mod jobs;
 pub mod references;
+pub mod reports;
 pub mod settings;
+pub mod workflows;
 
 use genome_core::{AppError, AppResult};
 use rusqlite::Connection;
@@ -20,7 +22,10 @@ use std::sync::{Arc, Mutex};
 
 pub use rusqlite;
 
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/001_init.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/001_init.sql"),
+    include_str!("../migrations/002_workflows_reports.sql"),
+];
 
 #[derive(Clone)]
 pub struct Db {

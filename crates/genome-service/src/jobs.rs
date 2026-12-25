@@ -48,6 +48,12 @@ pub struct CreateJobRequest {
     pub csi: Option<bool>,
     pub client_request_id: Option<String>,
     pub vcf_options: Option<genome_tools::bcftools::VcfOptions>,
+    /// Internal: plugin tool / package id for `ToolRun` and `ToolInstall`.
+    pub tool_id: Option<String>,
+    /// Internal: secondary input file id (e.g. R2 FASTQ or BED).
+    pub second_file_id: Option<String>,
+    /// Internal: validated JSON parameters for `ToolRun`.
+    pub tool_params: Option<Value>,
     /// Internal: reference import source (set by the references service).
     #[serde(skip_deserializing)]
     pub source_path: Option<String>,
@@ -71,6 +77,9 @@ impl Default for CreateJobRequest {
             csi: None,
             client_request_id: None,
             vcf_options: None,
+            tool_id: None,
+            second_file_id: None,
+            tool_params: None,
             source_path: None,
             checksum_algo: None,
             checksum_expected: None,
@@ -361,6 +370,53 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
         "quickcheck_after": quickcheck_after,
     });
 
+    if req.kind == JobKind::ToolInstall {
+        let tid = req
+            .tool_id
+            .clone()
+            .ok_or_else(|| AppError::invalid("缺少工具 ID", "Missing tool ID"))?;
+        params["tool_id"] = json!(tid);
+        return Ok(Planned {
+            title: format!("安装工具 / Install tool: {tid}"),
+            input_file_id: None,
+            input_path: None,
+            output_path: None,
+            progress_kind: ProgressKind::Exact,
+            params,
+        });
+    }
+
+    if req.kind == JobKind::ToolRun {
+        let tid = req
+            .tool_id
+            .clone()
+            .ok_or_else(|| AppError::invalid("缺少工具 ID", "Missing tool ID"))?;
+        let fid = req
+            .file_id
+            .clone()
+            .ok_or_else(|| AppError::invalid("缺少输入文件", "Missing input file"))?;
+        let f = crate::files::get(app, &fid).await?;
+        let out_dir = req.output_dir.clone().unwrap_or_else(|| {
+            Path::new(&f.path)
+                .parent()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default()
+        });
+        params["tool_id"] = json!(tid);
+        params["file_id"] = json!(fid);
+        params["second_file_id"] = json!(req.second_file_id);
+        params["output_dir"] = json!(out_dir);
+        params["tool_params"] = req.tool_params.clone().unwrap_or_else(|| json!({}));
+        return Ok(Planned {
+            title: format!("{} · {}", tid, f.display_name),
+            input_file_id: Some(f.id),
+            input_path: Some(f.path),
+            output_path: Some(out_dir),
+            progress_kind: ProgressKind::Estimated,
+            params,
+        });
+    }
+
     if req.kind == JobKind::ReferenceImport {
         let rid = req
             .reference_id
@@ -555,7 +611,7 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
             }
         }
         JobKind::Sha256 => progress_kind = ProgressKind::Exact,
-        JobKind::Extract | JobKind::ReferenceImport => {
+        JobKind::Extract | JobKind::ReferenceImport | JobKind::ToolRun | JobKind::ToolInstall => {
             return Err(AppError::invalid(
                 "此任务类型不能直接创建",
                 "This job type cannot be created directly",
@@ -605,6 +661,8 @@ pub fn kind_title(k: JobKind) -> &'static str {
         JobKind::Sha256 => "SHA-256",
         JobKind::ReferenceImport => "参考导入",
         JobKind::Extract => "解压",
+        JobKind::ToolRun => "生信插件 Tool",
+        JobKind::ToolInstall => "安装工具 Install",
     }
 }
 
@@ -745,7 +803,7 @@ pub fn spawn_monitor_loop(app: &Arc<App>) {
 
 // --------------------------------------------------------------- execution
 
-enum Fail {
+pub(crate) enum Fail {
     Cancelled,
     Error(AppError),
 }
@@ -766,27 +824,57 @@ impl From<std::io::Error> for Fail {
     }
 }
 
-type FResult<T> = Result<T, Fail>;
+pub(crate) type FResult<T> = Result<T, Fail>;
 
-struct Ctx {
-    app: Arc<App>,
-    job: Job,
-    cancel: CancellationToken,
+pub(crate) struct Ctx {
+    pub(crate) app: Arc<App>,
+    pub(crate) job: Job,
+    pub(crate) cancel: CancellationToken,
     parts: Mutex<Vec<PathBuf>>,
+    part_dirs: Mutex<Vec<PathBuf>>,
     commands: Mutex<Vec<String>>,
 }
 
 impl Ctx {
-    fn param_str(&self, k: &str) -> Option<String> {
+    pub(crate) fn param_str(&self, k: &str) -> Option<String> {
         self.job.params.get(k).and_then(Value::as_str).map(String::from)
     }
 
-    fn threads(&self) -> u32 {
+    pub(crate) fn threads(&self) -> u32 {
         self.job.params.get("threads").and_then(Value::as_u64).unwrap_or(1) as u32
     }
 
-    fn flag(&self, k: &str) -> bool {
+    pub(crate) fn flag(&self, k: &str) -> bool {
         self.job.params.get(k).and_then(Value::as_bool).unwrap_or(false)
+    }
+
+    pub(crate) fn track_part(&self, p: &Path) {
+        self.parts
+            .lock()
+            .unwrap_or_else(|x| x.into_inner())
+            .push(p.to_path_buf());
+    }
+
+    pub(crate) fn track_dir(&self, d: &Path) {
+        self.part_dirs
+            .lock()
+            .unwrap_or_else(|x| x.into_inner())
+            .push(d.to_path_buf());
+    }
+
+    pub(crate) async fn update_exact_progress(&self, fraction: Option<f64>, bytes_written: u64) {
+        let id = self.job.id.clone();
+        if let Ok(Some(j)) = self
+            .app
+            .db
+            .call(move |c| {
+                store::update_progress(c, &id, None, ProgressKind::Exact, fraction, Some(bytes_written))?;
+                store::get(c, &id)
+            })
+            .await
+        {
+            self.app.emit(Event::JobUpdated(j));
+        }
     }
 
     fn part_for(&self, out: &Path) -> PathBuf {
@@ -808,7 +896,7 @@ impl Ctx {
         p
     }
 
-    async fn stage(&self, stage: &str, kind: ProgressKind, value: Option<f64>) {
+    pub(crate) async fn stage(&self, stage: &str, kind: ProgressKind, value: Option<f64>) {
         let (id, st) = (self.job.id.clone(), stage.to_string());
         if let Ok(Some(j)) = self
             .app
@@ -824,7 +912,7 @@ impl Ctx {
         }
     }
 
-    async fn set_state(&self, to: JobState, code: &str) -> AppResult<()> {
+    pub(crate) async fn set_state(&self, to: JobState, code: &str) -> AppResult<()> {
         let (id, code) = (self.job.id.clone(), code.to_string());
         let j = self
             .app
@@ -837,7 +925,7 @@ impl Ctx {
 
     /// Run tools with progress estimation from the input read position
     /// and the size of the files being written.
-    async fn run_tools(
+    pub(crate) async fn run_tools(
         &self,
         cmds: Vec<ToolCommand>,
         stage: &str,
@@ -954,7 +1042,7 @@ impl Ctx {
         }
     }
 
-    fn check_cancel(&self) -> FResult<()> {
+    pub(crate) fn check_cancel(&self) -> FResult<()> {
         if self.cancel.is_cancelled() {
             Err(Fail::Cancelled)
         } else {
@@ -964,7 +1052,7 @@ impl Ctx {
 }
 
 /// Move `part` to `final_path` without ever overwriting an existing file.
-fn finalize(part: &Path, final_path: &Path) -> AppResult<()> {
+pub(crate) fn finalize(part: &Path, final_path: &Path) -> AppResult<()> {
     if final_path.exists() {
         return Err(AppError::new(ErrorCode::OutputExists).with_detail(redact_path(final_path)));
     }
@@ -1027,16 +1115,22 @@ async fn run(app: Arc<App>, id: String) -> AppResult<()> {
         job,
         cancel: token,
         parts: Mutex::new(vec![]),
+        part_dirs: Mutex::new(vec![]),
         commands: Mutex::new(vec![]),
     };
     let result = execute(&ctx).await;
     app.jobs.running.fetch_sub(1, Ordering::Relaxed);
     drop(permit);
 
-    // Remove this job's temporary files (never anything else).
+    // Remove this job's temporary files and directories (never anything else).
     for p in ctx.parts.lock().unwrap_or_else(|x| x.into_inner()).iter() {
         if p.exists() {
             let _ = std::fs::remove_file(p);
+        }
+    }
+    for d in ctx.part_dirs.lock().unwrap_or_else(|x| x.into_inner()).iter() {
+        if d.is_dir() {
+            let _ = std::fs::remove_dir_all(d);
         }
     }
     let jid = id.clone();
@@ -1188,6 +1282,12 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
     let kind = ctx.job.kind;
     if kind == JobKind::ReferenceImport {
         return reference_import(ctx).await;
+    }
+    if kind == JobKind::ToolInstall {
+        return crate::tools::execute_install(ctx).await;
+    }
+    if kind == JobKind::ToolRun {
+        return crate::tools::execute_run(ctx).await;
     }
     let file_id = ctx
         .param_str("file_id")
@@ -1582,9 +1682,12 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
                 json!({"sha256": hex, "note_zh": "全文件哈希，不等于生物学数据有效性", "note_en": "Whole-file hash; not a check of biological validity"}),
             )
         }
-        JobKind::ReferenceImport | JobKind::Extract | JobKind::VcfStats | JobKind::VcfFilter => {
-            Err(AppError::internal("unreachable").into())
-        }
+        JobKind::ReferenceImport
+        | JobKind::Extract
+        | JobKind::VcfStats
+        | JobKind::VcfFilter
+        | JobKind::ToolRun
+        | JobKind::ToolInstall => Err(AppError::internal("unreachable").into()),
     }
 }
 

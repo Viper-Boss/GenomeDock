@@ -16,6 +16,8 @@ pub enum Event {
     Monitor(crate::monitor::MonitorSample),
     MonitorIdle,
     UsageStats(serde_json::Value),
+    EnginesChanged,
+    WorkflowUpdated(serde_json::Value),
 }
 
 impl Event {
@@ -28,6 +30,8 @@ impl Event {
             Event::Monitor(_) => "monitor",
             Event::MonitorIdle => "monitor_idle",
             Event::UsageStats(_) => "usage_stats",
+            Event::EnginesChanged => "engines_changed",
+            Event::WorkflowUpdated(_) => "workflow_updated",
         }
     }
 }

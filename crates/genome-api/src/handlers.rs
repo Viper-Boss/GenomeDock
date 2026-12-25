@@ -15,7 +15,7 @@ use axum::Json;
 use futures_util::Stream;
 use genome_core::{AppError, ErrorCode};
 use genome_service::settings::*;
-use genome_service::{dashboard, downloads, files, jobs, references, usage};
+use genome_service::{dashboard, downloads, files, jobs, references, reports, tools, usage, workflows};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::convert::Infallible;
@@ -610,10 +610,7 @@ pub async fn put_settings_storage(
         }
     }
     if !st.temp_dir.trim().is_empty() {
-        let p = s
-            .app
-            .policy
-            .check_existing(std::path::Path::new(st.temp_dir.trim()))?;
+        let p = s.app.policy.check_existing(std::path::Path::new(st.temp_dir.trim()))?;
         if !p.is_dir() {
             return Err(AppError::invalid("临时目录不是文件夹", "Temporary directory is not a folder").into());
         }
@@ -635,11 +632,9 @@ pub async fn put_settings_storage(
             .into());
         }
         if p.exists() && !p.is_dir() {
-            return Err(AppError::invalid(
-                "公共资源目录不是文件夹",
-                "Public resources directory is not a folder",
-            )
-            .into());
+            return Err(
+                AppError::invalid("公共资源目录不是文件夹", "Public resources directory is not a folder").into(),
+            );
         }
         if !p.exists() {
             std::fs::create_dir_all(p).map_err(AppError::from)?;
@@ -753,4 +748,90 @@ pub async fn events(State(s): State<ApiState>) -> Sse<impl Stream<Item = Result<
         SseEvent::default().event(e.name()).json_data(&e).ok().map(Ok)
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+// ------------------------------------------------------------ tools & store
+
+pub async fn tools_catalog(State(s): State<ApiState>) -> ApiResult<tools::ToolCatalogView> {
+    Ok(Json(tools::catalog(&s.app).await))
+}
+
+pub async fn install_tool(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<genome_core::model::Job> {
+    Ok(Json(tools::install(&s.app, &id).await?))
+}
+
+pub async fn uninstall_tool(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<Value> {
+    tools::uninstall(&s.app, &id).await?;
+    Ok(ok())
+}
+
+pub async fn run_tool(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+    Json(req): Json<tools::RunToolRequest>,
+) -> ApiResult<genome_core::model::Job> {
+    Ok(Json(tools::run(&s.app, &id, req).await?))
+}
+
+// ---------------------------------------------------------------- workflows
+
+pub async fn workflow_templates() -> ApiResult<Vec<workflows::WorkflowTemplate>> {
+    Ok(Json(workflows::templates()))
+}
+
+pub async fn list_workflows(State(s): State<ApiState>) -> ApiResult<Vec<genome_core::model::WorkflowRecord>> {
+    Ok(Json(workflows::list(&s.app).await?))
+}
+
+pub async fn start_workflow(
+    State(s): State<ApiState>,
+    Json(req): Json<workflows::StartWorkflowRequest>,
+) -> ApiResult<genome_core::model::WorkflowRecord> {
+    Ok(Json(workflows::start(&s.app, req).await?))
+}
+
+pub async fn get_workflow(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+) -> ApiResult<genome_core::model::WorkflowRecord> {
+    Ok(Json(workflows::get(&s.app, &id).await?))
+}
+
+pub async fn cancel_workflow(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+) -> ApiResult<genome_core::model::WorkflowRecord> {
+    Ok(Json(workflows::cancel(&s.app, &id).await?))
+}
+
+pub async fn resume_workflow(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+) -> ApiResult<genome_core::model::WorkflowRecord> {
+    Ok(Json(workflows::resume(&s.app, &id).await?))
+}
+
+// ------------------------------------------------------------- HTML reports
+
+pub async fn job_reports(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<genome_core::model::JobReportRecord>> {
+    Ok(Json(reports::list_for_job(&s.app, &id).await?))
+}
+
+pub async fn report_content(State(s): State<ApiState>, Path(id): Path<String>) -> Result<Response, ApiError> {
+    let (_name, bytes) = reports::read_content(&s.app, &id).await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; frame-ancestors 'self'",
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
 }

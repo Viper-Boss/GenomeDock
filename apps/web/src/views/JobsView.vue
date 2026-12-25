@@ -3,12 +3,13 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { ListChecks, RotateCcw, Square } from 'lucide-vue-next'
+import { FileText, ListChecks, RotateCcw, Square } from 'lucide-vue-next'
 import JobStateTag from '../components/JobState.vue'
 import JobProgress from '../components/JobProgress.vue'
 import CopyText from '../components/CopyText.vue'
+import ReportModal from '../components/ReportModal.vue'
 import { api } from '../api/client'
-import type { Job, JobEvent } from '../api/types'
+import type { Job, JobEvent, JobReportRecord } from '../api/types'
 import { useApp } from '../stores/app'
 import { useLive } from '../stores/live'
 import { bytes, dateTime, elapsed } from '../utils/format'
@@ -22,6 +23,8 @@ const group = ref('all')
 const list = ref<Job[]>([])
 const selectedId = ref<string | null>((route.query.id as string) || null)
 const events = ref<JobEvent[]>([])
+const reports = ref<JobReportRecord[]>([])
+const openReport = ref<JobReportRecord | null>(null)
 const loading = ref(true)
 
 async function load() {
@@ -38,9 +41,13 @@ async function load() {
 async function loadEvents() {
   if (!selectedId.value) return
   try {
-    events.value = await api.get<JobEvent[]>(`/api/v1/jobs/${selectedId.value}/events`)
+    ;[events.value, reports.value] = await Promise.all([
+      api.get<JobEvent[]>(`/api/v1/jobs/${selectedId.value}/events`),
+      api.get<JobReportRecord[]>(`/api/v1/jobs/${selectedId.value}/reports`).catch(() => []),
+    ])
   } catch {
     events.value = []
+    reports.value = []
   }
 }
 onMounted(load)
@@ -124,9 +131,10 @@ async function retry() {
         <div v-else class="stack">
           <div class="row wrap"><b style="font-size: 16px">{{ job.title }}</b><span class="spacer" /><JobStateTag :state="job.state" /></div>
           <JobProgress :job="job" />
-          <div class="row">
+          <div class="row wrap">
             <button v-if="active" class="btn sm danger" @click="cancel"><Square :size="14" />{{ t('common.cancel') }}</button>
             <button v-if="['failed', 'cancelled', 'interrupted'].includes(job.state)" class="btn sm" @click="retry"><RotateCcw :size="14" />{{ t('common.retry') }}</button>
+            <button v-for="rep in reports" :key="rep.id" class="btn sm primary" @click="openReport = rep"><FileText :size="14" />{{ t('tools.viewReport') }}: {{ rep.title }}</button>
           </div>
           <dl class="kv">
             <dt>ID</dt><dd class="mono small">{{ job.id }}</dd>
@@ -159,6 +167,7 @@ async function retry() {
         </div>
       </section>
     </div>
+    <ReportModal v-if="openReport" :report-id="openReport.id" :title="openReport.title" @close="openReport = null" />
   </div>
 </template>
 

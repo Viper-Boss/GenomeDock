@@ -104,7 +104,7 @@ export type JobState =
   | 'completed' | 'cancel_requested' | 'cancelling' | 'cancelled' | 'failed' | 'interrupted'
 export type JobKind =
   | 'quickcheck' | 'index' | 'faidx' | 'cram_to_bam' | 'bam_to_cram' | 'to_fastq' | 'bam_to_sam' | 'sam_to_bam'
-  | 'vcf_stats' | 'vcf_filter' | 'vcf_bgzip' | 'flagstat' | 'stats' | 'coverage' | 'sha256' | 'reference_import' | 'extract'
+  | 'vcf_stats' | 'vcf_filter' | 'vcf_bgzip' | 'flagstat' | 'stats' | 'coverage' | 'sha256' | 'reference_import' | 'extract' | 'tool_run' | 'tool_install'
 export interface Job {
   id: string; kind: JobKind; title: string
   input_file_id: string | null; input_redacted: string | null
@@ -185,3 +185,129 @@ export interface VcfOptions { region: string; variant_id: string; variant_type: 
 export interface VcfRow { chromosome: string; position: number; id: string; reference: string; alternate: string; qual: number | null; filter: string; info_depth: number | null }
 export interface VcfQueryResult { rows: VcfRow[]; has_more: boolean; limit: number; indexed: boolean; tool_version: string | null }
 export interface VcfSummary { counts: Record<string, number>; transitions: number | null; transversions: number | null; ti_tv: number | null }
+
+export type ToolTier = 'native' | 'jvm' | 'python_uv' | 'container_or_wsl'
+export type ParamKind = 'boolean' | 'integer' | 'number' | 'string' | 'select'
+export interface SelectOption { value: string; label_zh: string; label_en: string }
+export interface ParamSpec {
+  key: string
+  label_zh: string
+  label_en: string
+  description_zh: string | null
+  description_en: string | null
+  kind: ParamKind
+  required: boolean
+  default: any
+  min: number | null
+  max: number | null
+  options: SelectOption[]
+  placeholder: string | null
+}
+export interface SecondInputSpec { label_zh: string; label_en: string; formats: string[]; required: boolean }
+export interface ToolDescriptor {
+  id: string
+  package_id: string
+  name: string
+  tier: ToolTier
+  category: string
+  description_zh: string
+  description_en: string
+  input_formats: string[]
+  second_input: SecondInputSpec | null
+  output_summary_zh: string
+  output_summary_en: string
+  produces_html_report: boolean
+  cost: string
+  params: ParamSpec[]
+}
+export interface ToolPackage {
+  id: string
+  name: string
+  kind: string
+  tier: ToolTier
+  version: string
+  license: string
+  homepage: string
+  description_zh: string
+  description_en: string
+  requires_runtime: string | null
+  docker_image: string | null
+  binary_name: string
+  jar_name: string | null
+}
+export interface BackendStatus {
+  native: boolean
+  jvm: EngineInfo | null
+  recommended_jvm_heap_mb: number
+  python_uv: EngineInfo | null
+  wsl: { available: boolean; detail: string | null }
+  docker: EngineInfo | null
+}
+export interface RuntimeItem {
+  package: ToolPackage
+  available_for_platform: boolean
+  size_mb: number | null
+  engine: EngineInfo | null
+  managed_installed: boolean
+}
+export interface ToolCatalogItem {
+  descriptor: ToolDescriptor
+  package: ToolPackage
+  available_for_platform: boolean
+  size_mb: number | null
+  engine: EngineInfo | null
+  managed_installed: boolean
+  runtime_ready: boolean
+}
+export interface ToolCatalogView {
+  platform: string
+  managed_dir: string
+  backends: BackendStatus
+  runtimes: RuntimeItem[]
+  tools: ToolCatalogItem[]
+}
+export interface WorkflowTemplateStep { tool_id: string; label_zh: string; label_en: string; default_params: any }
+export interface WorkflowTemplate {
+  id: string
+  name_zh: string
+  name_en: string
+  description_zh: string
+  description_en: string
+  input_formats: string[]
+  steps: WorkflowTemplateStep[]
+}
+export type WorkflowState = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled'
+export interface WorkflowStepRecord {
+  id: number
+  workflow_id: string
+  step_index: number
+  tool_id: string
+  label: string
+  job_id: string | null
+  state: WorkflowState
+  output_file_id: string | null
+  error_message: string | null
+  params: any
+}
+export interface WorkflowRecord {
+  id: string
+  template_id: string
+  title: string
+  state: WorkflowState
+  input_file_id: string | null
+  output_dir: string | null
+  cleanup_intermediates: boolean
+  created_at: string
+  finished_at: string | null
+  error_message: string | null
+  steps: WorkflowStepRecord[]
+}
+export interface JobReportRecord {
+  id: string
+  job_id: string
+  tool_id: string
+  title: string
+  path_redacted: string
+  byte_size: number
+  created_at: string
+}

@@ -59,6 +59,10 @@ impl AppConfig {
         self.public_dir.join("references")
     }
 
+    pub fn managed_engines_dir(&self) -> PathBuf {
+        self.public_dir.join("engines")
+    }
+
     pub fn aria2_state_dir(&self) -> PathBuf {
         self.data_dir.join("aria2")
     }
@@ -86,6 +90,7 @@ impl AppConfig {
             self.ref_cache_dir(),
             self.downloads_dir(),
             self.references_dir(),
+            self.managed_engines_dir(),
             self.aria2_state_dir(),
         ] {
             std::fs::create_dir_all(d)?;
