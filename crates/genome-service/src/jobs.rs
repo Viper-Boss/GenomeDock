@@ -371,7 +371,9 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
             .source_path
             .clone()
             .ok_or_else(|| AppError::invalid("缺少源文件", "Missing source"))?;
-        let src_size = std::fs::metadata(&src)?.len();
+        let src_path = app.policy.check_existing(Path::new(&src))?;
+        let src = src_path.to_string_lossy().to_string();
+        let src_size = std::fs::metadata(&src_path)?.len();
         if src != r.fasta_path {
             // decompression target in the references directory
             check_space(app, &app.cfg.references_dir(), src_size.saturating_mul(4)).await?;

@@ -19,7 +19,7 @@
     "pinia": "^3.0.4",
     "qrcode-generator": "^2.0.4",
     "vue": "^3.5.43",
-    "vue-i18n": "^11.4.12",
+    "vue-i18n": "^11.6.0",
     "vue-router": "^4.6.4"
   },
   "devDependencies": {
@@ -27,9 +27,19 @@
     "@vue/test-utils": "^2.4.6",
     "jsdom": "^26.1.0",
     "typescript": "~5.9.3",
-    "vite": "^7.3.6",
-    "vitest": "^4.1.11",
+    "vite": "^7.3.8",
+    "vitest": "^4.1.12",
     "vue-tsc": "^3.3.11"
+  },
+  "pnpm": {
+    "overrides": {
+      "source-map-js@^1": ">=1.2.2",
+      "ws@^8": ">=8.23.0",
+      "parse5@^7": ">=8.1.1",
+      "minimatch": ">=11.0.8",
+      "glob": ">=14.0.6",
+      "semver@^7": ">=7.8.6"
+    }
   },
   "packageManager": "pnpm@10.33.0"
 }
