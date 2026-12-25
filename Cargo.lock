@@ -1702,6 +1702,7 @@ name = "genome-tools"
 version = "0.1.3"
 dependencies = [
  "flate2",
+ "futures-util",
  "genome-core",
  "libc",
  "serde",
@@ -1710,6 +1711,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

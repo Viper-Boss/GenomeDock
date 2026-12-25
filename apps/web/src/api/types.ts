@@ -179,9 +179,9 @@ export interface DownloadSettings {
 }
 export interface GeneralSettings { language: 'zh-CN' | 'en'; theme: 'light' | 'dark' | 'system' }
 export interface PerformanceSettings { cpu_jobs: number; io_jobs: number; threads: number }
-export interface StorageSettings { output_dir: string; low_water_bytes: number }
+export interface StorageSettings { output_dir: string; temp_dir: string; public_dir: string; low_water_bytes: number }
 
 export interface VcfOptions { region: string; variant_id: string; variant_type: 'all' | 'snps' | 'indels'; pass_only: boolean; min_qual: number | null }
 export interface VcfRow { chromosome: string; position: number; id: string; reference: string; alternate: string; qual: number | null; filter: string; info_depth: number | null }
-export interface VcfQueryResult { rows: VcfRow[]; has_more: boolean; limit: number; tool_version: string | null }
+export interface VcfQueryResult { rows: VcfRow[]; has_more: boolean; limit: number; indexed: boolean; tool_version: string | null }
 export interface VcfSummary { counts: Record<string, number>; transitions: number | null; transversions: number | null; ti_tv: number | null }

@@ -15,7 +15,24 @@ const route = useRoute()
 const router = useRouter()
 const app = useApp()
 const files = ref<FileRecord[]>([])
+const filesTotal = ref(0)
+const fileSearch = ref('')
 const chosen = ref<Record<string, string>>({})
+let listGen = 0
+
+async function loadFiles() {
+  const gen = ++listGen
+  try {
+    const q = new URLSearchParams({ page_size: '200' })
+    if (fileSearch.value.trim()) q.set('search', fileSearch.value.trim())
+    const res = await api.get<{ items: FileRecord[]; total: number }>(`/api/v1/files?${q}`)
+    if (gen !== listGen) return
+    files.value = res.items
+    filesTotal.value = res.total
+  } catch (e) {
+    app.fail(e)
+  }
+}
 
 interface Tool { kind: JobKind; icon: any; formats: string[]; cost: 'low' | 'medium' | 'high'; output: string }
 const TOOLS: Tool[] = [
@@ -29,13 +46,7 @@ const TOOLS: Tool[] = [
 ]
 const focus = computed(() => route.query.kind as string | undefined)
 
-onMounted(async () => {
-  try {
-    files.value = (await api.get<{ items: FileRecord[] }>('/api/v1/files?page_size=200')).items
-  } catch (e) {
-    app.fail(e)
-  }
-})
+onMounted(loadFiles)
 const eligible = (tool: Tool) => files.value.filter((f) => !tool.formats.length || tool.formats.includes(f.format))
 async function run(tool: Tool) {
   const id = chosen.value[tool.kind]
@@ -53,6 +64,11 @@ async function run(tool: Tool) {
 <template>
   <div class="page">
     <div class="page-head"><div><h1>{{ t('tools.title') }}</h1><p>{{ t('tools.subtitle') }}</p></div></div>
+    <form class="row wrap" style="margin-bottom: 12px" @submit.prevent="loadFiles">
+      <input v-model="fileSearch" class="input" :placeholder="t('common.search')" :aria-label="t('common.search')" />
+      <button class="btn sm" type="submit">{{ t('common.search') }}</button>
+      <span v-if="filesTotal > files.length" class="muted small">{{ t('vcf.listLimit') }}</span>
+    </form>
     <div class="tools">
       <article class="card tool">
         <div class="card-title"><ListTree :size="18" class="icon" />{{ t('vcf.title') }}</div>

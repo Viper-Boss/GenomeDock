@@ -30,6 +30,8 @@ const KINDS: KindDef[] = [
 const kind = ref<JobKind>((route.query.kind as JobKind) || 'cram_to_bam')
 const def = computed(() => KINDS.find((k) => k.kind === kind.value) ?? KINDS[0])
 const files = ref<FileRecord[]>([])
+const filesTotal = ref(0)
+const fileSearch = ref('')
 const refs = ref<ReferenceRecord[]>([])
 const fileId = ref<string>((route.query.file as string) || '')
 const referenceId = ref('')
@@ -42,11 +44,25 @@ const detail = ref<FileDetail | null>(null)
 const busy = ref(false)
 const error = ref('')
 const picking = ref(false)
+let listGen = 0
+
+async function loadFiles() {
+  const gen = ++listGen
+  try {
+    const q = new URLSearchParams({ page_size: '200' })
+    if (fileSearch.value.trim()) q.set('search', fileSearch.value.trim())
+    const f = await api.get<{ items: FileRecord[]; total: number }>(`/api/v1/files?${q}`)
+    if (gen !== listGen) return
+    files.value = f.items
+    filesTotal.value = f.total
+  } catch (e) {
+    app.fail(e)
+  }
+}
 
 onMounted(async () => {
   try {
-    const [f, r] = await Promise.all([api.get<{ items: FileRecord[] }>('/api/v1/files?page_size=200'), api.get<ReferenceRecord[]>('/api/v1/references')])
-    files.value = f.items
+    const [, r] = await Promise.all([loadFiles(), api.get<ReferenceRecord[]>('/api/v1/references')])
     refs.value = r.filter((x) => x.validation_status === 'verified')
   } catch (e) {
     app.fail(e)
@@ -123,10 +139,15 @@ async function start() {
       <section class="card stack">
         <div class="field">
           <label>{{ t('convert.input') }}</label>
+          <form class="row" @submit.prevent="loadFiles">
+            <input v-model="fileSearch" class="input" style="flex: 1" :placeholder="t('common.search')" :aria-label="t('common.search')" />
+            <button class="btn sm" type="submit">{{ t('common.search') }}</button>
+          </form>
           <select v-model="fileId" class="select">
             <option value="">{{ t('convert.chooseFile') }}</option>
             <option v-for="f in eligible" :key="f.id" :value="f.id">{{ f.display_name }} · {{ bytes(f.byte_size) }}</option>
           </select>
+          <span v-if="filesTotal > files.length" class="hint">{{ t('vcf.listLimit') }}</span>
           <span v-if="!eligible.length" class="hint">{{ t('convert.needsFormat') }}: {{ def.inputs.join(', ') }} — <router-link to="/files?import=1">{{ t('files.import') }}</router-link></span>
         </div>
 

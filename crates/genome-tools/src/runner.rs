@@ -5,7 +5,8 @@
 //! vector — never through a shell — so user supplied paths cannot inject
 //! commands. Pipelines (`a | b`) are wired with OS pipes and have
 //! `pipefail` semantics. Cancellation terminates only the processes this
-//! runner started (own process group on Unix), never other system processes.
+//! runner started (own process group on Unix, Win32 Job Object on Windows),
+//! never other system processes.
 
 use genome_core::paths::redact_path;
 use std::collections::VecDeque;
@@ -113,6 +114,108 @@ pub fn hide_console(cmd: &mut Command) {
     let _ = cmd;
 }
 
+/// Keeps spawned child processes tied to a single lifetime/cancellation scope.
+/// On Windows this uses a Win32 Job Object with
+/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so grandchild processes are terminated
+/// on cancel or if GenomeDock exits unexpectedly.
+#[cfg(windows)]
+pub struct ProcessTreeGuard {
+    handle: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+// SAFETY: A Win32 Job Object handle may be shared and closed across threads.
+unsafe impl Send for ProcessTreeGuard {}
+#[cfg(windows)]
+unsafe impl Sync for ProcessTreeGuard {}
+
+#[cfg(windows)]
+impl Default for ProcessTreeGuard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(windows)]
+impl ProcessTreeGuard {
+    pub fn new() -> Self {
+        use std::mem::size_of;
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::System::JobObjects::{
+            CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+        let handle = unsafe { CreateJobObjectW(null(), null()) };
+        if handle.is_null() {
+            return Self { handle: null_mut() };
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = unsafe {
+            SetInformationJobObject(
+                handle,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const _,
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if ok == 0 {
+            tracing::debug!("failed to configure Windows Job Object limit");
+        }
+        Self { handle }
+    }
+
+    pub fn assign(&self, pid: u32) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
+        if self.handle.is_null() {
+            return;
+        }
+        let proc_handle = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid) };
+        if !proc_handle.is_null() {
+            let _ = unsafe { AssignProcessToJobObject(self.handle, proc_handle) };
+            unsafe { CloseHandle(proc_handle) };
+        }
+    }
+
+    pub fn terminate(&self) {
+        use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+        if !self.handle.is_null() {
+            unsafe {
+                let _ = TerminateJobObject(self.handle, 1);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ProcessTreeGuard {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        if !self.handle.is_null() {
+            unsafe {
+                CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+#[derive(Default)]
+pub struct ProcessTreeGuard;
+
+#[cfg(not(windows))]
+impl ProcessTreeGuard {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn assign(&self, _pid: u32) {}
+
+    pub fn terminate(&self) {}
+}
+
 #[derive(Debug, Clone)]
 pub struct RunOutput {
     /// Exit code of the first failing process (pipefail), or 0.
@@ -182,6 +285,7 @@ pub async fn run(
             })
             .collect::<Vec<_>>(),
     );
+    let guard = ProcessTreeGuard::new();
     let mut children: Vec<Child> = Vec::new();
     let mut readers = Vec::new();
     let mut prev_stdout: Option<Stdio> = None;
@@ -217,12 +321,16 @@ pub async fn run(
         let mut child = match cmd.spawn() {
             Ok(ch) => ch,
             Err(e) => {
+                guard.terminate();
                 for ch in &mut children {
                     let _ = ch.start_kill();
                 }
                 return Err(RunError::Spawn(format!("{}: {e}", c.summary())));
             }
         };
+        if let Some(pid) = child.id() {
+            guard.assign(pid);
+        }
         if i + 1 < n {
             let out = child.stdout.take().expect("piped stdout");
             prev_stdout = Some(
@@ -274,22 +382,21 @@ pub async fn run(
         })
     });
 
-    let mut codes = Vec::with_capacity(children.len());
-    let mut cancelled = false;
-    for ch in children.iter_mut() {
+    let codes = {
+        let wait_all = futures_util::future::join_all(children.iter_mut().map(|ch| ch.wait()));
         tokio::select! {
-            c = ch.wait() => codes.push(c),
-            _ = cancel.cancelled() => { cancelled = true; break; }
+            res = wait_all => Some(res),
+            _ = cancel.cancelled() => None,
         }
-    }
-    if cancelled {
-        terminate(&mut children).await;
+    };
+    let Some(codes) = codes else {
+        terminate(&mut children, &guard).await;
         for r in readers {
             let _ = r.await;
         }
         let t = tail.lock().unwrap_or_else(|p| p.into_inner()).iter().cloned().collect();
         return Err(RunError::Cancelled { stderr_tail: t });
-    }
+    };
 
     for r in readers {
         let _ = r.await;
@@ -299,12 +406,20 @@ pub async fn run(
         None => Vec::new(),
     };
     let mut code = 0;
+    let mut sigpipe_only = false;
     for c in codes {
         let c = c.map_err(|e| RunError::Io(e.to_string()))?;
         let v = c.code().unwrap_or(-1);
         if v != 0 && code == 0 {
-            code = v;
+            if is_sigpipe(&c) {
+                sigpipe_only = true;
+            } else {
+                code = v;
+            }
         }
+    }
+    if code == 0 && sigpipe_only {
+        code = -1;
     }
     let stderr_tail = tail.lock().unwrap_or_else(|p| p.into_inner()).iter().cloned().collect();
     Ok(RunOutput {
@@ -314,8 +429,21 @@ pub async fn run(
     })
 }
 
+fn is_sigpipe(status: &std::process::ExitStatus) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status.signal() == Some(libc::SIGPIPE)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        false
+    }
+}
+
 /// Graceful stop then forced kill after a timeout.
-async fn terminate(children: &mut [Child]) {
+async fn terminate(children: &mut [Child], guard: &ProcessTreeGuard) {
     #[cfg(unix)]
     for ch in children.iter() {
         if let Some(pid) = ch.id() {
@@ -326,9 +454,14 @@ async fn terminate(children: &mut [Child]) {
         }
     }
     #[cfg(not(unix))]
-    for ch in children.iter_mut() {
-        let _ = ch.start_kill();
+    {
+        guard.terminate();
+        for ch in children.iter_mut() {
+            let _ = ch.start_kill();
+        }
     }
+    #[cfg(unix)]
+    let _ = guard;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     for ch in children.iter_mut() {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -425,6 +558,21 @@ mod tests {
         let r = run(vec![sh("sleep 30")], token, vec![], |pids| assert_eq!(pids.len(), 1)).await;
         assert!(matches!(r, Err(RunError::Cancelled { .. })));
         assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn pipeline_exits_promptly_when_downstream_fails() {
+        let start = std::time::Instant::now();
+        let out = run(
+            vec![sh("while :; do echo x || exit 0; sleep 0.02; done"), sh("exit 7")],
+            CancellationToken::new(),
+            vec![],
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.code, 7);
+        assert!(start.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

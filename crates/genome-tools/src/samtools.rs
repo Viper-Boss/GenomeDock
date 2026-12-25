@@ -50,6 +50,16 @@ impl Tools {
         self.sam().arg("faidx").arg(fasta)
     }
 
+    /// Build FASTA index (and optional `.gzi` for BGZF-compressed FASTA) at
+    /// explicit output paths so callers can stage through `.part` files.
+    pub fn faidx_to(&self, fasta: &Path, fai_out: &Path, gzi_out: Option<&Path>) -> ToolCommand {
+        let mut c = self.sam().args(["faidx", "--fai-idx"]).arg(fai_out);
+        if let Some(gzi) = gzi_out {
+            c = c.arg("--gzi-idx").arg(gzi);
+        }
+        c.arg(fasta)
+    }
+
     /// BAM/CRAM index. `csi` for contigs longer than 2^29 (BAI limit).
     /// `output` lets the index be written under a temporary name first.
     pub fn index(&self, input: &Path, output: &Path, csi: bool, threads: u32) -> ToolCommand {

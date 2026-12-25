@@ -108,6 +108,7 @@ async function start(kind: 'vcf_stats' | 'vcf_filter') {
       <label class="field">{{ t('vcf.input') }}<select v-model="fileId" class="select"><option value="">{{ t('convert.chooseFile') }}</option><option v-for="f in files" :key="f.id" :value="f.id" :disabled="!f.exists">{{ f.display_name }}</option></select></label>
       <p v-if="total > files.length" class="muted small">{{ t('vcf.listLimit') }}</p>
       <p v-if="detail" class="muted small">{{ detail.path_redacted }}</p>
+      <p v-if="detail && !(detail.format === 'vcf_gz' && detail.bgzf && detail.index_path)" class="notice small">{{ t('vcf.unindexedTip') }}</p>
     </section>
     <section class="card">
       <div class="row wrap"><h2>{{ t('vcf.stats') }}</h2><button class="btn primary" :disabled="!fileId || !engine?.ok || submitting || !!busyJob" @click="start('vcf_stats')">{{ t('vcf.compute') }}</button></div>
@@ -141,7 +142,7 @@ async function start(kind: 'vcf_stats' | 'vcf_filter') {
       <label class="field">{{ t('vcf.outputDir') }}<div class="row"><input v-model="outputDir" class="input" :placeholder="t('vcf.defaultDir')" /><button class="btn" @click="picker = true">{{ t('vcf.browse') }}</button></div></label>
       <label class="field">{{ t('vcf.outputName') }}<input v-model="outputName" class="input" /></label>
       <label class="row"><input v-model="createIndex" type="checkbox" />{{ t('vcf.index') }}</label><p class="muted small">{{ t('vcf.indexHelp') }}</p>
-      <button class="btn primary" :disabled="!fileId || !engine?.ok || !outputName.endsWith('.vcf.gz') || submitting || !!busyJob" @click="start('vcf_filter')">{{ t('vcf.export') }}</button>
+      <button class="btn primary" :disabled="!fileId || !engine?.ok || !/\.vcf\.gz$/i.test(outputName) || submitting || !!busyJob" @click="start('vcf_filter')">{{ t('vcf.export') }}</button>
     </section>
     <div v-if="activeJob" class="notice row wrap"><span>{{ activeJob.title }} · {{ t('jobs.state.' + activeJob.state) }}</span><button class="btn sm" @click="router.push('/jobs?id=' + activeJob.id)">{{ t('vcf.viewJob') }}</button><span v-if="activeJob.error_message">{{ activeJob.error_message }}</span></div>
     <PathPicker v-if="picker" mode="dir" @close="picker = false" @pick="paths => { outputDir = paths[0] ?? ''; picker = false }" />

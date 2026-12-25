@@ -567,6 +567,10 @@ pub async fn put_settings(
         }
         "performance" => {
             let p: PerformanceSettings = parse(v)?;
+            if !(1..=16).contains(&p.cpu_jobs) || !(1..=16).contains(&p.io_jobs) || p.threads > 256 {
+                return Err(AppError::invalid("性能设置超出范围", "Performance settings out of range").into());
+            }
+            s.app.jobs.update_limits(p.cpu_jobs, p.io_jobs);
             s.app.put_setting(KEY_PERFORMANCE, p).await?;
         }
         "downloads" => {
@@ -586,6 +590,39 @@ pub async fn put_settings(
                     .check_existing(std::path::Path::new(st.output_dir.trim()))?;
                 if !p.is_dir() {
                     return Err(AppError::invalid("输出目录不是文件夹", "Output directory is not a folder").into());
+                }
+            }
+            if !st.temp_dir.trim().is_empty() {
+                let p = s.app.policy.check_existing(std::path::Path::new(st.temp_dir.trim()))?;
+                if !p.is_dir() {
+                    return Err(AppError::invalid("临时目录不是文件夹", "Temporary directory is not a folder").into());
+                }
+            }
+            if !st.public_dir.trim().is_empty() {
+                if s.app.cfg.mode != genome_service::config::Mode::Desktop {
+                    return Err(AppError::invalid(
+                        "服务端模式下公共资源目录由启动参数配置",
+                        "In server mode, the public resources directory is set by startup options",
+                    )
+                    .into());
+                }
+                let p = std::path::Path::new(st.public_dir.trim());
+                if !p.is_absolute() {
+                    return Err(AppError::invalid(
+                        "公共资源目录必须是绝对路径",
+                        "Public resources directory must be an absolute path",
+                    )
+                    .into());
+                }
+                if p.exists() && !p.is_dir() {
+                    return Err(AppError::invalid(
+                        "公共资源目录不是文件夹",
+                        "Public resources directory is not a folder",
+                    )
+                    .into());
+                }
+                if !p.exists() {
+                    std::fs::create_dir_all(p).map_err(AppError::from)?;
                 }
             }
             s.app.put_setting(KEY_STORAGE, st).await?;

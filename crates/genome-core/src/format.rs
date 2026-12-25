@@ -9,7 +9,7 @@
 use flate2::read::MultiGzDecoder;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -275,6 +275,30 @@ fn compatible(ext: FileFormat, content: FileFormat) -> bool {
     )
 }
 
+/// Standard 28-byte empty BGZF EOF block defined by the SAM/BAM/BGZF specification.
+pub const BGZF_EOF_BLOCK: [u8; 28] = [
+    0x1f, 0x8b, 0x08, 0x04, 0, 0, 0, 0, 0, 0xff, 0x06, 0, 0x42, 0x43, 0x02, 0, 0x1b, 0, 0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+
+/// Fast O(1) check that a file starts with a BGZF header and ends with the
+/// standard 28-byte BGZF EOF marker (detects truncated outputs).
+pub fn has_bgzf_eof(path: &Path) -> io::Result<bool> {
+    let mut f = File::open(path)?;
+    let len = f.metadata()?.len();
+    if len < BGZF_EOF_BLOCK.len() as u64 {
+        return Ok(false);
+    }
+    let mut head = [0u8; 18];
+    f.read_exact(&mut head)?;
+    if !is_bgzf(&head) {
+        return Ok(false);
+    }
+    f.seek(SeekFrom::End(-(BGZF_EOF_BLOCK.len() as i64)))?;
+    let mut tail = [0u8; 28];
+    f.read_exact(&mut tail)?;
+    Ok(tail == BGZF_EOF_BLOCK)
+}
+
 fn is_bgzf(head: &[u8]) -> bool {
     // gzip header with FEXTRA flag and a "BC" subfield of length 2
     head.len() >= 18 && head[3] & 0x04 != 0 && head[12] == b'B' && head[13] == b'C' && head[14] == 2 && head[15] == 0
@@ -401,12 +425,21 @@ mod tests {
 
     #[test]
     fn detects_bgzf_marker() {
-        // Minimal BGZF header (EOF block from the SAM spec)
-        let eof: [u8; 28] = [
-            0x1f, 0x8b, 0x08, 0x04, 0, 0, 0, 0, 0, 0xff, 0x06, 0, 0x42, 0x43, 0x02, 0, 0x1b, 0, 0x03, 0, 0, 0, 0, 0, 0,
-            0, 0, 0,
-        ];
-        assert!(is_bgzf(&eof));
+        assert!(is_bgzf(&BGZF_EOF_BLOCK));
+        let d = tempfile::tempdir().unwrap();
+        let ok = d.path().join("ok.vcf.gz");
+        let mut data = BGZF_EOF_BLOCK.to_vec();
+        data.extend_from_slice(&BGZF_EOF_BLOCK);
+        std::fs::write(&ok, &data).unwrap();
+        assert!(has_bgzf_eof(&ok).unwrap());
+
+        let trunc = d.path().join("trunc.vcf.gz");
+        std::fs::write(&trunc, &data[..data.len() - 5]).unwrap();
+        assert!(!has_bgzf_eof(&trunc).unwrap());
+
+        let plain = d.path().join("plain.gz");
+        std::fs::write(&plain, gz(b"hello")).unwrap();
+        assert!(!has_bgzf_eof(&plain).unwrap());
     }
 
     #[test]

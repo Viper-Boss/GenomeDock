@@ -108,6 +108,13 @@ impl Default for DownloadSettings {
 pub struct StorageSettings {
     /// Default output directory for conversions (empty = next to input).
     pub output_dir: String,
+    /// Scratch directory for large intermediate files such as `samtools collate`
+    /// (empty = output directory).
+    pub temp_dir: String,
+    /// Desktop override for downloads and reference genomes (empty = default
+    /// `app_local_data_dir/public`). Ignored in Server mode or when
+    /// `GENOMEDOCK_PUBLIC_DIR` is set.
+    pub public_dir: String,
     /// Minimum free space to keep on the output volume (bytes).
     pub low_water_bytes: u64,
 }
@@ -116,6 +123,8 @@ impl Default for StorageSettings {
     fn default() -> Self {
         Self {
             output_dir: String::new(),
+            temp_dir: String::new(),
+            public_dir: String::new(),
             low_water_bytes: 5 * 1024 * 1024 * 1024,
         }
     }
@@ -175,5 +184,10 @@ mod tests {
         let s: DownloadSettings = serde_json::from_str(r#"{"max_concurrent": 5}"#).unwrap();
         assert_eq!(s.max_concurrent, 5);
         assert!(s.enable_dht);
+        let st: StorageSettings = serde_json::from_str(r#"{"output_dir": "/tmp"}"#).unwrap();
+        assert_eq!(st.output_dir, "/tmp");
+        assert!(st.temp_dir.is_empty());
+        assert!(st.public_dir.is_empty());
+        assert_eq!(st.low_water_bytes, 5 << 30);
     }
 }

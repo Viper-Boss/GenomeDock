@@ -291,41 +291,6 @@ pub fn declared_depth_from_name(name: &str) -> Option<f64> {
     None
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn state_machine() {
-        assert!(JobState::Queued.can_transition(JobState::Running));
-        assert!(JobState::Running.can_transition(JobState::CancelRequested));
-        assert!(!JobState::Completed.can_transition(JobState::Running));
-        assert!(!JobState::Queued.can_transition(JobState::Completed));
-        assert!(JobState::Running.can_transition(JobState::Interrupted));
-    }
-
-    #[test]
-    fn enums_roundtrip() {
-        for k in JobKind::ALL {
-            assert_eq!(JobKind::parse(k.as_str()), Some(*k));
-        }
-        assert_eq!(
-            serde_json::to_string(&JobState::WaitingReference).unwrap(),
-            "\"waiting_reference\""
-        );
-    }
-
-    #[test]
-    fn declared_depth() {
-        assert_eq!(declared_depth_from_name("WGS_30x_sample.cram"), Some(30.0));
-        assert_eq!(declared_depth_from_name("sample-30X.bam"), Some(30.0));
-        assert_eq!(declared_depth_from_name("s.15.5x.cram"), Some(15.5));
-        assert_eq!(declared_depth_from_name("hg19_chrX.bam"), None);
-        assert_eq!(declared_depth_from_name("box.cram"), None);
-        assert_eq!(declared_depth_from_name("sample.cram"), None);
-    }
-}
-
 /// Persisted download task (aria2 is the engine; this is our bookkeeping).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadRecord {
@@ -365,5 +330,40 @@ pub struct DownloadRecord {
 impl DownloadRecord {
     pub fn is_bt(&self) -> bool {
         matches!(self.source_kind.as_str(), "magnet" | "torrent")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_machine() {
+        assert!(JobState::Queued.can_transition(JobState::Running));
+        assert!(JobState::Running.can_transition(JobState::CancelRequested));
+        assert!(!JobState::Completed.can_transition(JobState::Running));
+        assert!(!JobState::Queued.can_transition(JobState::Completed));
+        assert!(JobState::Running.can_transition(JobState::Interrupted));
+    }
+
+    #[test]
+    fn enums_roundtrip() {
+        for k in JobKind::ALL {
+            assert_eq!(JobKind::parse(k.as_str()), Some(*k));
+        }
+        assert_eq!(
+            serde_json::to_string(&JobState::WaitingReference).unwrap(),
+            "\"waiting_reference\""
+        );
+    }
+
+    #[test]
+    fn declared_depth() {
+        assert_eq!(declared_depth_from_name("WGS_30x_sample.cram"), Some(30.0));
+        assert_eq!(declared_depth_from_name("sample-30X.bam"), Some(30.0));
+        assert_eq!(declared_depth_from_name("s.15.5x.cram"), Some(15.5));
+        assert_eq!(declared_depth_from_name("hg19_chrX.bam"), None);
+        assert_eq!(declared_depth_from_name("box.cram"), None);
+        assert_eq!(declared_depth_from_name("sample.cram"), None);
     }
 }

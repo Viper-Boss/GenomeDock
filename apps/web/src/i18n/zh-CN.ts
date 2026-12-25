@@ -37,7 +37,8 @@ export default {
     "index": "同时创建 CSI 索引",
     "indexHelp": "创建索引要求输入已按坐标排序；索引失败时不发布输出。未排序文件可取消此项。",
     "viewJob": "查看 / 取消任务",
-    "pass": "只保留 FILTER=PASS"
+    "pass": "只保留 FILTER=PASS",
+    "unindexedTip": "当前文件没有可用的 .tbi/.csi 索引，按区域查询将顺序扫描整个文件；大文件建议先转为 BGZF 并创建索引。"
 },
   app: {
     name: 'GenomeDock',
@@ -190,7 +191,9 @@ export default {
   settings: {
     title: '系统设置', general: '常规', storage: '存储', performance: '性能', engines: '工具引擎', privacy: '隐私与统计', account: '账号安全', about: '关于与许可',
     language: '语言', theme: '主题', light: '浅色', dark: '深色', system: '跟随系统', outputDir: '默认输出目录', outputDirHint: '留空 = 与输入文件相同目录',
-    lowWater: '磁盘低水位保留 (GiB)', cpuJobs: '并行转换任务数', ioJobs: '并行轻量任务数', threads: '每个任务线程数（0 = 自动）', restartNote: '并行数修改后需重启应用生效',
+    tempDir: '临时目录（大文件中间产物）', tempDirHint: '留空 = 使用输出目录（如提取 FASTQ 的 collate 临时文件）',
+    publicDirCustom: '公共资源目录（下载与参考基因组）', publicDirHint: '留空 = 使用默认应用数据目录', publicDirRestartNote: '修改公共资源目录后需重启应用生效；已有文件不会自动迁移',
+    lowWater: '磁盘低水位保留 (GiB)', cpuJobs: '并行转换任务数', ioJobs: '并行轻量任务数', threads: '每个任务线程数（0 = 自动）', restartNote: '并行数修改后对新提交的任务立即生效',
     engine: '引擎', version: '版本', sourceKind: '来源', reprobe: '重新检测', srcBundled: '内置', srcSystem: '系统', srcOverride: '自定义',
     dataDir: '应用数据目录', publicDir: '公共资源目录', roots: '授权目录',
     password: '修改密码', oldPw: '原密码', newPw: '新密码', sessions: '登录会话', revoke: '注销',

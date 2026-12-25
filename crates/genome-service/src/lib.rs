@@ -70,9 +70,27 @@ pub struct About {
 impl App {
     /// Initialise storage, probe engines, recover jobs and start background
     /// loops (job queue, monitor, downloads, usage statistics).
-    pub async fn start(cfg: AppConfig) -> AppResult<Arc<App>> {
-        cfg.ensure_dirs()?;
+    pub async fn start(mut cfg: AppConfig) -> AppResult<Arc<App>> {
+        std::fs::create_dir_all(&cfg.data_dir)?;
         let db = Db::open(&cfg.db_path())?;
+        if cfg.mode == Mode::Desktop && std::env::var_os("GENOMEDOCK_PUBLIC_DIR").is_none() {
+            let storage: settings::StorageSettings =
+                db.with(|c| genome_storage::settings::get_or_default(c, settings::KEY_STORAGE))?;
+            let custom = storage.public_dir.trim();
+            if !custom.is_empty() {
+                let p = std::path::PathBuf::from(custom);
+                if p.is_absolute() {
+                    if let Err(e) = std::fs::create_dir_all(&p) {
+                        tracing::warn!(error = %e, "configured public_dir unavailable; falling back to default");
+                    } else {
+                        cfg.public_dir = p;
+                    }
+                } else {
+                    tracing::warn!("configured public_dir is not absolute; falling back to default");
+                }
+            }
+        }
+        cfg.ensure_dirs()?;
         let policy = match cfg.mode {
             Mode::Desktop => PathPolicy::new(vec![], true),
             Mode::Server => {

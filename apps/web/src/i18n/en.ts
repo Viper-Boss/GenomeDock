@@ -41,7 +41,8 @@ const en: Shape<typeof zh> = {
     "index": "Also create a CSI index",
     "indexHelp": "Indexing requires coordinate-sorted input. An index failure prevents publication. Disable this option for unsorted files.",
     "viewJob": "View / cancel task",
-    "pass": "Keep only FILTER=PASS"
+    "pass": "Keep only FILTER=PASS",
+    "unindexedTip": "No .tbi/.csi index found for this file, so region queries scan the whole file. For large files, compress as BGZF and create an index first."
 },
   app: {
     name: 'GenomeDock',
@@ -194,7 +195,9 @@ const en: Shape<typeof zh> = {
   settings: {
     title: 'Settings', general: 'General', storage: 'Storage', performance: 'Performance', engines: 'Engines', privacy: 'Privacy & stats', account: 'Account', about: 'About & license',
     language: 'Language', theme: 'Theme', light: 'Light', dark: 'Dark', system: 'System', outputDir: 'Default output folder', outputDirHint: 'Empty = same folder as the input',
-    lowWater: 'Keep free on disk (GiB)', cpuJobs: 'Parallel conversions', ioJobs: 'Parallel light jobs', threads: 'Threads per job (0 = auto)', restartNote: 'Parallelism changes apply after a restart',
+    tempDir: 'Temporary folder (scratch files)', tempDirHint: 'Empty = use output folder (e.g. collate temp files for FASTQ extraction)',
+    publicDirCustom: 'Public resources folder (downloads & references)', publicDirHint: 'Empty = use default app data folder', publicDirRestartNote: 'Changes apply after a restart; existing files are not moved automatically',
+    lowWater: 'Keep free on disk (GiB)', cpuJobs: 'Parallel conversions', ioJobs: 'Parallel light jobs', threads: 'Threads per job (0 = auto)', restartNote: 'Parallelism changes apply immediately to new jobs',
     engine: 'Engine', version: 'Version', sourceKind: 'Source', reprobe: 'Re-detect', srcBundled: 'Bundled', srcSystem: 'System PATH', srcOverride: 'Custom',
     dataDir: 'App data folder', publicDir: 'Public resources folder', roots: 'Authorized folders',
     password: 'Change password', oldPw: 'Current password', newPw: 'New password', sessions: 'Sessions', revoke: 'Revoke',
