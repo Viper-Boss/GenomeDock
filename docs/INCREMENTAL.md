@@ -124,8 +124,21 @@ WSL cargo test 通过，bcftools stats -s - 统计合成 VCF，测试确认 3 �
 | 功能 | 已验证 | 范围与限制 |
 |---|---|---|
 | 全文件质控 | Windows x64、WSL Linux x64，真实 samtools 处理合成 BAM 和 CRAM。检查每序列覆盖碱基、六组深度分布、结构失败及不同来源统计拒绝合并 | 结构检查无全文件完整性保证。重复率依赖上游标记。按头部全部序列汇总，不判定测序是否合格 |
-| IGV.js 3.8.10 | 本地 Windows 服务和 Chrome 离线模式，选择 chr1 的 441–640，叠加经校验的 VCF，541 位点对齐。放大到 491–590 并改为 390 px 窄屏。校验缺索引、错误参考、越界及读名和标签清理 | 鉴权分段快照。一次最多 20 kb、5,000 条读段和 200 条变异。无远程搜索、基因注释或配对展示 |
+| IGV.js 3.8.10 | 本地 Windows 服务和 Chrome 离线模式，选择 chr1 的 441–640，叠加经校验的 VCF，541 位点对齐。放大到 491–590 并改为 390 px 窄屏。校验缺索引、错误参考、越界及读名和标签清理 | 鉴权分段快照。一次最多 20 kb、5,000 条读段和 200 条变异。无远程搜索或配对展示。本地注释见下节 |
 | 一键分析 | 两端实测补索引、取消后复用已完成的索引步骤、拒绝未确认重新比对、Minimap2 输出转入后续质控、原件字节不变。浏览器复测自动匹配、查看新 BAM 和 JSON 导出，不含样本名、路径及序列名 | 质控多次顺序扫描，正在运行的统计步骤中断后从该步重跑。未做强制断电恢复 |
 | 平台 | Windows Rust 116 项、WSL Rust 123 项、Web 22 项，格式、Clippy、类型检查和构建。浏览器测试未出现外部请求 | 尚未实测真实 30× WGS、系统级网络隔离、Windows 安装包及 Tauri WebView、fnOS x86/ARM64、Docker 和真实手机 |
 
 截图样本有 137 条合成主读段，其中 10 条设置重复标记。测试数据不代表真实人类基因组或临床结论。IGV.js 随包许可证见 [IGV-LICENSE.txt](../apps/web/public/IGV-LICENSE.txt)。
+
+## 基因轨道、质控导出和本地证据 · 实验预览
+
+#31 已合入 main，以上工作台和本节均未发版。[操作步骤](USER_GUIDE.md#本地基因注释与证据浏览) · [基因定位与轨道](media/incremental/gene-track.png) · [ClinVar](media/incremental/clinvar-evidence.png) · [PDF 渲染](media/incremental/qc-pdf.png) · [HTML](media/incremental/qc-html.png)
+
+| 范围 | 已验证 | 仍需验证或暂未支持 |
+| --- | --- | --- |
+| 基因定位 | Windows 本地服务和 Chrome 离线。合成 GTF 经任务建库，前缀定位，两个外显子、读段和变异同窗，缩放和 390 px 窄屏。移除索引后源文件摘要不变。单测覆盖 gzip、边界、参考绑定、摘要、取消和版本冲突 | 全量人类 GTF 的耗时和空间，GFF3、别名词库、编码区未支持 |
+| ClinVar | 合成快照按区间选变异，查看冲突与未知。自定义参考禁用联动。前端单测覆盖版本切换、逐 ALT 请求和过期响应，后端测试检查位点与版本 | 未用真实个人样本或完整人类库验收，无临床判定 |
+| 质控导出 | 合成 BAM 完成分析后下载 JSON、中文 PDF 和 HTML，检查数值、文件名与路径缺省、中文渲染和文字提取。英文 200 行合成表格生成 8 页，顺序完整 | Windows 安装版 WebView、fnOS 双架构、Docker 和打印机待验 |
+| 回归 | Windows Rust 119 项，WSL Linux x86_64 Rust 126 项，Web 24 项；fmt、Clippy 严格检查、类型检查与生产构建通过。本机 Chrome 页面拦截非本地请求，观测到 0 次 | 不覆盖系统级 DNS 或所有后台进程 |
+
+PDF 模块按需加载，内嵌 [Noto Sans SC](https://github.com/google/fonts/tree/a85815a42757630ce188fdad368c2dfc444d4773/ofl/notosanssc) 报告字符子集，随包附 [OFL 1.1](../apps/web/public/NotoSansSC-OFL.txt)。原始可变 TTF 的 SHA-256 为 `a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da`。用 fontTools 固化字重 450，保留 ASCII 可打印字符和报告中英文字形，去掉布局替换。修改 PDF 文案须重建子集并复核导出文字。

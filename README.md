@@ -231,3 +231,9 @@ Copyright (C) 2026 Viper-Boss and GenomeDock contributors.
 本项目以 **GNU AGPL-3.0-only** 发布（见 [LICENSE](LICENSE)）：你可以自由使用、修改和分发；分发修改版，
 或把修改版通过网络提供给他人使用时，必须以同样的许可公开完整源代码。第三方组件见
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+### 基因注释与证据浏览
+
+实验预览，可通过[操作指南](docs/USER_GUIDE.md#本地基因注释与证据浏览)导入本地 GTF，按基因名或 ID 定位并查看转录本与外显子。浏览器支持按区间和等位基因查本地 ClinVar，也可在工具箱独立浏览数据库。质控报告可导出 PDF、独立 HTML 和 JSON。功能尚未发版。
+
+Search local GTF annotations, inspect transcripts and exons in IGV.js, browse a local ClinVar snapshot and export QC to PDF or offline HTML. Research preview. No genotype or clinical interpretation.
