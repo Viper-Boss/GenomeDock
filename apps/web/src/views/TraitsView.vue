@@ -3,7 +3,8 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { ArrowRight, BookOpen, Check, Dna, Droplet, Eye, Palette, Waves } from 'lucide-vue-next'
+import { ArrowRight, BookOpen, Check, Dna, Droplet, Eye, Palette, Waves, Ear, Milk, FileDown } from 'lucide-vue-next'
+import TraitReport from '../components/TraitReport.vue'
 import TraitAnalysis from '../components/TraitAnalysis.vue'
 import { topics, type Bilingual } from './TraitsLibrary'
 
@@ -11,13 +12,15 @@ const { locale } = useI18n()
 const router = useRouter()
 const l = (zh: string, en: string) => (locale.value === 'en' ? en : zh)
 const translate = (pair: Bilingual) => l(...pair)
-const icons = { blood: Droplet, hair: Palette, eyes: Eye, texture: Waves }
+const icons = { blood: Droplet, hair: Palette, eyes: Eye, texture: Waves, earwax: Ear, lactose: Milk }
 const topic = ref(topics[0])
 const index = ref(0)
+const reporting = ref(false)
 const answer = ref<boolean | null>(null)
 const sample = computed(() => topic.value.examples[index.value])
 
 function select(item: (typeof topics)[number]) {
+  reporting.value = false
   if (item.id === topic.value.id) return
   topic.value = item
   index.value = 0
@@ -36,12 +39,15 @@ function select(item: (typeof topics)[number]) {
         <p>
           {{
             l(
-              '选择一个特征，对照图例了解遗传和环境的影响。默认不读取个人样本，可按需核对授权档案中的位点。',
+              '选择一个特征，对照图例了解遗传和环境的影响。默认不读取个人样本。单项分析和六项综合报告分别授权。',
               'Choose a trait to explore how genes and environment interact. Personal marker analysis is optional and requires an authorized profile.',
             )
           }}
         </p>
       </div>
+      <button id="traits-report" class="btn primary" :aria-expanded="reporting" @click="reporting = !reporting">
+        <FileDown :size="17" />{{ reporting ? l('关闭并清空', 'Close and clear') : l('综合 PDF 报告', 'Combined PDF') }}
+      </button>
     </header>
     <div class="choices" role="group" :aria-label="l('选择特征', 'Choose a trait')">
       <button
@@ -55,12 +61,8 @@ function select(item: (typeof topics)[number]) {
         <component :is="icons[item.id]" :size="19" aria-hidden="true" />{{ translate(item.label) }}
       </button>
     </div>
-    <TraitAnalysis
-      v-if="topic.id !== 'texture'"
-      :key="topic.id"
-      :topic="topic.id"
-      :title="translate(topic.label)"
-    />
+    <TraitReport v-if="reporting" />
+    <TraitAnalysis v-else :key="topic.id" :topic="topic.id" :title="translate(topic.label)" />
     <div class="grid content">
       <article class="card stack">
         <h2 aria-live="polite">{{ translate(topic.title) }}</h2>
@@ -107,6 +109,31 @@ function select(item: (typeof topics)[number]) {
               />
               <circle cx="105" cy="75" r="27" fill="#16212f" />
               <circle cx="83" cy="51" r="10" fill="#fff" opacity=".8" />
+            </g>
+            <g v-else-if="topic.id === 'earwax'">
+              <circle cx="105" cy="75" r="64" fill="#e2b268" opacity=".14" />
+              <g v-if="index === 0" fill="#ddba7a" stroke="#ac8540">
+                <path
+                  v-for="i in 8"
+                  :key="i"
+                  :transform="`rotate(${45 * i} 105 75) translate(0 ${(i % 2) * 17})`"
+                  d="M86 31 l18 -8 5 10 -6 6 -13 5Z"
+                />
+              </g>
+              <g v-else fill="#bb742c">
+                <path d="M105 25C92 47 67 74 76 96a33 33 0 0 0 62-7Q140 70 105 25Z" />
+                <path d="M86 88q1 13 13 15" fill="none" stroke="#ffdb97" stroke-width="6" stroke-linecap="round" />
+              </g>
+            </g>
+            <g v-else-if="topic.id === 'lactose'">
+              <path v-if="!index" d="M94 75H116" stroke="var(--deep)" stroke-width="6" />
+              <g :transform="index ? 'translate(-22 0)' : ''">
+                <path d="M31 75l17-29h34l17 29-17 29H48Z" fill="#4c88df" />
+              </g>
+              <g :transform="index ? 'translate(22 0)' : ''">
+                <path d="M111 75l17-29h34l17 29-17 29h-34Z" fill="#20a798" />
+              </g>
+              <path v-if="index" d="M95 75h20m-10-10v20" stroke="var(--deep)" stroke-width="3" />
             </g>
             <g v-else :stroke="sample.tint ?? 'var(--deep)'" stroke-linecap="round" fill="none">
               <path
@@ -235,7 +262,7 @@ h3 {
 }
 .choices {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
 .trait-choice {

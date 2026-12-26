@@ -10,6 +10,7 @@ const missing = computed(() =>
 )
 const abo = computed(() => ({
   insufficient: missing.value,
+  unsupported: missing.value,
   phase: l(
     '三个标记均为杂合。不能确定 B 相关标记和缺失是否在同一条染色体上。',
     'All three markers are heterozygous. The phase of B markers relative to the deletion is unknown.',
@@ -27,14 +28,21 @@ const shade = computed(() => props.prediction.pigment)
 </script>
 <script lang="ts">
 export interface Prediction {
+  summary_zh?: string
+  summary_en?: string
   candidate?: 'A' | 'B' | 'AB' | 'O' | null
-  reason?: 'insufficient' | 'phase' | 'conflict' | null
+  reason?: 'insufficient' | 'phase' | 'conflict' | 'unsupported' | null
   scores?: number[] | null
   pigment?: number | null
   red?: { cases: number; total: number; reason?: never } | { reason: 'phase' | 'unsupported' } | null
 }
 export function validPrediction(topic: string, p?: Prediction): boolean {
   if (!p || typeof p !== 'object') return false
+  if (['texture', 'earwax', 'lactose'].includes(topic))
+    return (
+      (p.reason === null || p.reason === 'insufficient' || p.reason === 'conflict' || p.reason === 'unsupported') &&
+      [p.summary_zh, p.summary_en].every((v) => typeof v === 'string' && v.length > 0 && v.length <= 400)
+    )
   if (topic === 'blood')
     return p.candidate === null
       ? ['phase', 'insufficient', 'conflict'].includes(p.reason ?? '')
@@ -67,10 +75,17 @@ export function validPrediction(topic: string, p?: Prediction): boolean {
 <template>
   <section id="trait-estimate" class="estimate stack" aria-live="polite">
     <header class="row wrap">
-      <b>{{ l('个人预测', 'Personal estimate') }}</b>
+      <b>{{
+        ['texture', 'lactose', 'earwax'].includes(topic)
+          ? l('个人位点解读', 'Marker interpretation')
+          : l('个人预测', 'Personal estimate')
+      }}</b>
       <span class="tag gray">{{ l('实验模型', 'Experimental') }}</span>
     </header>
-    <template v-if="topic === 'blood'">
+    <div v-if="prediction.summary_zh && prediction.summary_en">
+      {{ l(prediction.summary_zh, prediction.summary_en) }}
+    </div>
+    <template v-else-if="topic === 'blood'">
       <strong>{{
         prediction.candidate
           ? l('常见 ABO 候选 · ' + prediction.candidate, 'Common ABO candidate · ' + prediction.candidate)
@@ -113,7 +128,7 @@ export function validPrediction(topic: string, p?: Prediction): boolean {
         }}
       </div>
       <small
-        >IrisPlex · {{ l('早期六位点参数', 'Original six-marker parameters') }} · Walsh et al. · PMID 21813346</small
+        >IrisPlex · {{ l('六位点验证研究参数', 'Six-marker validation model') }} · Walsh et al. · PMID 20947461</small
       >
     </template>
     <template v-else>

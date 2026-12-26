@@ -87,10 +87,19 @@ async function run(action: 'list' | 'traits') {
       if (ticket !== generation) return
       if (
         r.topic !== props.topic ||
-        r.edition !== (predict.value ? 2 : 1) ||
+        r.edition !== (predict.value ? (props.topic === 'eyes' ? 3 : 2) : 1) ||
         (predict.value ? !validPrediction(props.topic, r.prediction) : r.prediction !== undefined) ||
         !['GRCh37', 'GRCh38'].includes(r.assembly) ||
-        r.rows.length !== (props.topic === 'blood' ? 3 : predict.value ? 6 : 2)
+        r.rows.length !==
+          (props.topic === 'blood'
+            ? 3
+            : ['earwax', 'lactose'].includes(props.topic)
+              ? 1
+              : props.topic === 'texture'
+                ? 2
+                : predict.value
+                  ? 6
+                  : 2)
       )
         throw Error()
       result.value = r
@@ -129,8 +138,8 @@ async function run(action: 'list' | 'traits') {
     <div class="muted small">
       {{
         l(
-          '默认仅查看位点。可另外授权运行个人预测模型，每项核对 3 或 6 个位点。使用已验证的 GRCh37 或 GRCh38 参考和单样本 VCF，仅在本机或 NAS 读取。',
-          'Optional models use three or six markers. Review calls using a verified GRCh37 or GRCh38 reference and a single-sample VCF on your device or NAS.',
+          '默认仅查看位点。可另外授权运行个人预测模型，每项核对 1 至 6 个位点。使用已验证的 GRCh37 或 GRCh38 参考和单样本 VCF，仅在本机或 NAS 读取。',
+          'Optional models use one to six markers. Review calls using a verified GRCh37 or GRCh38 reference and a single-sample VCF on your device or NAS.',
         )
       }}
     </div>
@@ -167,7 +176,7 @@ async function run(action: 'list' | 'traits') {
           />
           {{
             l(
-              '另行授权本次个人预测，了解模型可能不适用于我',
+              '另行授权本次个人预测或关联解读，了解模型可能不适用于我',
               'I also authorize a research estimate that may not generalize to me',
             )
           }}
@@ -225,8 +234,8 @@ async function run(action: 'list' | 'traits') {
                   'Does not establish ABO or Rh type. Do not use for transfusion or matching.',
                 )
               : l(
-                  '结果受其他基因、人群背景和年龄影响，无法确定实际外貌。',
-                  'Other genes, ancestry and age matter. Actual appearance may differ.',
+                  '研究关联受人群背景等因素影响，不能用于医疗判断。',
+                  'Associations vary across populations. Do not use for medical decisions.',
                 )
           }}
         </div>

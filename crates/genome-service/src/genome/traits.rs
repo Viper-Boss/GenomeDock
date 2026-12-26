@@ -7,6 +7,7 @@ use genome_tools::ToolCommand;
 use serde_json::json;
 
 mod abo;
+mod additional;
 mod models;
 #[cfg(test)]
 mod tests;
@@ -227,14 +228,17 @@ fn view(engine: &Path, path: &Path, region: &str) -> ToolCommand {
         .arg(path)
 }
 
-pub(super) async fn inspect(app: &App, src: Source, topic: &str, predict: bool) -> AppResult<Value> {
+pub(super) async fn inspect(app: &App, src: &Source, topic: &str, predict: bool) -> AppResult<Value> {
     let sites: &[Site] = match topic {
         "blood" => &BLOOD_SITES,
         "hair" => &HAIR_SITES,
         "eyes" => &EYE_SITES,
+        "texture" => &additional::TEXTURE,
+        "earwax" => &additional::EARWAX,
+        "lactose" => &additional::LACTOSE,
         _ => return Err(AppError::invalid("请选择支持的特征", "Choose a supported trait")),
     };
-    let sites = if !predict && topic != "blood" {
+    let sites = if !predict && matches!(topic, "eyes" | "hair") {
         &sites[..2]
     } else {
         sites
@@ -268,6 +272,9 @@ pub(super) async fn inspect(app: &App, src: Source, topic: &str, predict: bool) 
     let mut report = json!({"assembly":assembly,"topic":topic,"edition":if predict {2} else {1}});
     if predict {
         report["prediction"] = models::predict(topic, &rows);
+        if topic == "eyes" {
+            report["edition"] = json!(3);
+        }
     }
     report["rows"] = Value::Array(rows);
     Ok(report)

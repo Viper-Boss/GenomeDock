@@ -3,7 +3,7 @@
 export type Bilingual = [zh: string, en: string]
 
 interface Topic {
-  id: 'blood' | 'hair' | 'eyes' | 'texture'
+  id: 'blood' | 'hair' | 'eyes' | 'texture' | 'earwax' | 'lactose'
   label: Bilingual
   title: Bilingual
   explanation: Bilingual
@@ -183,5 +183,69 @@ export const topics: Topic[] = [
       ],
     },
     sources: [medline('Hair texture', 'hairtexture')],
+  },
+  {
+    id: 'earwax',
+    label: ['耳垢类型', 'Earwax'],
+    title: ['为什么耳垢有干湿之分？', 'Why can earwax be dry or wet?'],
+    explanation: [
+      '耳道分泌物的成分影响耳垢质地。ABCC11 的一种常见变异与干型或湿型有关。',
+      'Ear canal secretions influence wax consistency. A common ABCC11 variant is associated with dry or wet wax.',
+    ],
+    limit: [
+      '这里只看一种常见变异，未覆盖稀有缺失。干湿类型不能用来判断健康或祖源。',
+      'This check covers a common variant and misses rare deletions. Wax type cannot establish health or ancestry.',
+    ],
+    genes: ['ABCC11'],
+    examples: [
+      { name: ['干型', 'Dry'], detail: ['示意为较松散的浅色薄片。', 'Shown as scattered pale flakes.'] },
+      { name: ['湿型', 'Wet'], detail: ['示意为较黏稠的琥珀色分泌物。', 'Shown as thicker amber deposits.'] },
+    ],
+    quiz: {
+      question: ['只凭干湿类型能确定一个人的祖源吗？', 'Can earwax type alone determine ancestry?'],
+      correct: false,
+      why: [
+        '不同群体之间存在重叠，单一特征不足以判断祖源。',
+        'Populations overlap. A single trait cannot establish ancestry.',
+      ],
+    },
+    sources: [{ title: 'Yoshiura et al. · ABCC11', url: 'https://pubmed.ncbi.nlm.nih.gov/16444273/' }],
+  },
+  {
+    id: 'lactose',
+    label: ['乳糖耐受', 'Lactose'],
+    title: ['乳糖酶和乳糖耐受有什么关系？', 'How does lactase relate to lactose tolerance?'],
+    explanation: [
+      '乳糖酶能把乳糖分解成葡萄糖和半乳糖。MCM6 内的调控区域会影响邻近的 LCT 基因在成年后的表达。',
+      'Lactase splits lactose into glucose and galactose. A regulatory region in MCM6 affects expression of the nearby LCT gene in adulthood.',
+    ],
+    limit: [
+      '乳糖酶活性、乳糖吸收和进食后是否出现症状是不同问题。本页不能诊断或排除乳糖不耐受，也不用于判断牛奶过敏或制定饮食方案。',
+      'Lactase activity, lactose absorption and digestive symptoms are distinct. This page cannot diagnose or exclude intolerance, assess milk allergy or guide a diet.',
+    ],
+    genes: ['MCM6', 'LCT'],
+    examples: [
+      { name: ['分解前', 'Before'], detail: ['乳糖由相连的两部分组成。', 'Lactose consists of two linked sugars.'] },
+      {
+        name: ['分解后', 'After'],
+        detail: ['乳糖酶分开这两部分，形成葡萄糖和半乳糖。', 'Lactase separates them into glucose and galactose.'],
+      },
+    ],
+    quiz: {
+      question: ['乳糖吸收不良的人一定会有症状吗？', 'Does lactose malabsorption always cause symptoms?'],
+      correct: false,
+      why: [
+        '吸收不良的人也可能没有症状。遗传标记不足以预测实际反应。',
+        'Some people with malabsorption have no symptoms. A marker alone cannot predict a reaction.',
+      ],
+    },
+    sources: [
+      {
+        title: 'NIDDK · Lactose intolerance',
+        url: 'https://www.niddk.nih.gov/health-information/digestive-diseases/lactose-intolerance/definition-facts',
+      },
+      { title: 'Enattah et al. · LCT', url: 'https://pubmed.ncbi.nlm.nih.gov/11788828/' },
+      { title: 'Tishkoff et al. · Lactase persistence', url: 'https://pubmed.ncbi.nlm.nih.gov/17159977/' },
+    ],
   },
 ]
