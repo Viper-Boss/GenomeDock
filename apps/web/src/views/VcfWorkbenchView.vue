@@ -2,9 +2,10 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { api, requestId } from '../api/client'
 import type { FileDetail, FileRecord, Job, VcfOptions, VcfQueryResult, VcfSummary } from '../api/types'
+import VcfTransform from '../components/VcfTransform.vue'
 import ClinvarBatch from '../components/ClinvarBatch.vue'
 import PathPicker from '../components/PathPicker.vue'
 import { useApp } from '../stores/app'
@@ -12,6 +13,7 @@ import { useLive } from '../stores/live'
 
 const { t } = useI18n()
 const router = useRouter()
+const route = useRoute()
 const app = useApp()
 const live = useLive()
 const files = ref<FileRecord[]>([])
@@ -72,7 +74,11 @@ watch(fileId, () => {
 })
 watch(options, () => { queryGeneration++; result.value = null }, { deep: true })
 watch(() => live.filesTick, loadDetail)
-onMounted(loadFiles)
+onMounted(async () => {
+  const id = route.query.file
+  await loadFiles()
+  if (!disposed && !fileId.value && typeof id === 'string' && files.value.some(f => f.id === id && f.exists)) fileId.value = id
+})
 onUnmounted(() => { disposed = true; queryGeneration++; listGeneration++ })
 
 async function preview() {
@@ -111,6 +117,7 @@ async function start(kind: 'vcf_stats' | 'vcf_filter') {
       <p v-if="detail" class="muted small">{{ detail.path_redacted }}</p>
       <p v-if="detail && !(detail.format === 'vcf_gz' && detail.bgzf && detail.index_path)" class="notice small">{{ t('vcf.unindexedTip') }}</p>
     </section>
+    <VcfTransform :file="detail" />
     <ClinvarBatch :file-id="fileId" />
     <section class="card">
       <div class="row wrap"><h2>{{ t('vcf.stats') }}</h2><button class="btn primary" :disabled="!fileId || !engine?.ok || submitting || !!busyJob" @click="start('vcf_stats')">{{ t('vcf.compute') }}</button></div>

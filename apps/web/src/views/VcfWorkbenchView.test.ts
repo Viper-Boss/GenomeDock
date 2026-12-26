@@ -10,7 +10,7 @@ import type { About, FileRecord } from '../api/types'
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), push: vi.fn() }))
 vi.mock('../api/client', () => ({ api: { get: mocks.get, post: mocks.post }, requestId: () => 'test-id', errorText: (e: unknown) => String(e) }))
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: mocks.push }) }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: mocks.push }), useRoute: () => ({query:{}}) }))
 const fixture = { id: 'fixture', display_name: 'synthetic.vcf', format: 'vcf', exists: true, path_redacted: '…/synthetic.vcf', stats_json: null } as FileRecord
 let host: HTMLDivElement
 let mounted: ReturnType<typeof createApp>
@@ -25,7 +25,11 @@ async function change(el: HTMLInputElement | HTMLSelectElement, value: string) {
 
 beforeEach(async () => {
   vi.clearAllMocks()
-  mocks.get.mockImplementation(async (path: string) => path === '/api/v1/clinvar'
+  mocks.get.mockImplementation(async (path: string) => path === '/api/v1/references'
+    ? [{ id:'source', name:'Source', validation_status:'verified' }, { id:'target', name:'Target', validation_status:'verified' }, { id:'pending', validation_status:'pending' }]
+    : path === '/api/v1/tools/catalog'
+    ? { backends:{jvm:{ok:true, version:'17.0'}}, runtimes:[{package:{id:'picard'}, engine:{ok:true}}] }
+    : path === '/api/v1/clinvar'
     ? [{ date:'2026-01-01', assembly:'GRCh37', sha256:'a'.repeat(64), records:2 }] : path.includes('?')
     ? { items: path.includes('format=vcf&') ? [fixture] : [], total: path.includes('format=vcf&') ? 1 : 0 }
     : { file: fixture })
@@ -34,7 +38,7 @@ beforeEach(async () => {
   document.body.appendChild(host)
   const pinia = createPinia()
   mounted = createApp(VcfWorkbench).use(pinia).use(i18n)
-  useApp(pinia).about = { engines: { bcftools: { ok: true, version: '1.24' } } } as About
+  useApp(pinia).about = { engines: { samtools:{ok:true}, bcftools: { ok: true, version: '1.24' } } } as About
   i18n.global.locale.value = 'en'
   mounted.mount(host)
   await tick()
@@ -43,6 +47,29 @@ beforeEach(async () => {
 afterEach(() => { mounted.unmount(); host.remove() })
 
 describe('VCF workbench interactions', () => {
+  it('requires verified FASTA selections and resets the chain on a reference change', async () => {
+    const start = button('Create normalized copy')
+    const source = host.querySelector<HTMLSelectElement>('.transform select')!
+    expect(source.options).toHaveLength(3)
+    expect(start.disabled).toBe(true)
+    await change(source, 'source')
+    host.querySelector<HTMLInputElement>('.transform input[type=checkbox]')!.click()
+    await tick()
+    start.click()
+    await tick()
+    expect(mocks.post).toHaveBeenCalledWith('/api/v1/jobs', {
+      kind:'vcf_normalize', file_id:'fixture', reference_id:'source', atomize:false, split_alt:true, output_dir:null, client_request_id:'test-id',
+    })
+    button('Lift over VCF').click()
+    await tick()
+    const target = host.querySelectorAll<HTMLSelectElement>('.transform select')[1]
+    expect(target.options).toHaveLength(2)
+    await change(target, 'target')
+    expect(button('Create lifted VCF').disabled).toBe(true)
+    expect(button('Choose chain').disabled).toBe(false)
+    await change(source, 'target')
+    expect(button('Choose chain').disabled).toBe(true)
+  })
   it('requires explicit assembly and submits local IDs only for annotation', async () => {
     const submit = button('Create annotated copy')
     expect(submit.disabled).toBe(true)

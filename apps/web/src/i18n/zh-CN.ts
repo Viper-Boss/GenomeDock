@@ -112,6 +112,7 @@ export default {
     freeSpace: '所在卷可用', estSize: '预计输出（估算）',
   },
   kinds: {
+    vcf_normalize: '变异归一化', vcf_liftover: '转换参考版本',
     vcf_stats: 'VCF 统计', vcf_filter: 'VCF 筛选导出',
     cram_to_bam: 'CRAM → BAM', bam_to_cram: 'BAM → CRAM', to_fastq: '提取 FASTQ', bam_to_sam: 'BAM → SAM', sam_to_bam: 'SAM → BAM',
     vcf_bgzip: 'VCF → BGZF VCF', index: '生成索引', faidx: 'FASTA 索引', quickcheck: '快速检查', flagstat: 'Flagstat 统计',
