@@ -56,6 +56,10 @@ pub struct CreateJobRequest {
     pub quickcheck_after: Option<bool>,
     pub csi: Option<bool>,
     pub client_request_id: Option<String>,
+    pub target_reference_id: Option<String>,
+    pub chain_path: Option<String>,
+    pub split_alt: bool,
+    pub atomize: bool,
     pub vcf_options: Option<genome_tools::bcftools::VcfOptions>,
     /// Internal: plugin tool / package id for `ToolRun` and `ToolInstall`.
     pub tool_id: Option<String>,
@@ -91,6 +95,10 @@ impl Default for CreateJobRequest {
             quickcheck_after: None,
             csi: None,
             client_request_id: None,
+            target_reference_id: None,
+            chain_path: None,
+            split_alt: false,
+            atomize: false,
             vcf_options: None,
             tool_id: None,
             second_file_id: None,
@@ -353,6 +361,8 @@ fn estimate_output(kind: JobKind, input: &FileRecord) -> u64 {
         (JobKind::VcfBgzip, _) => 1.3,
         (JobKind::ClinvarAnnotate, FileFormat::VcfGz) => 12.0,
         (JobKind::ClinvarAnnotate, _) => 3.0,
+        (JobKind::VcfNormalize | JobKind::VcfLiftover, FileFormat::VcfGz) => 32.0,
+        (JobKind::VcfNormalize | JobKind::VcfLiftover, _) => 6.0,
         (JobKind::VcfFilter, _) => 1.5,
         _ => 0.05,
     };
@@ -660,6 +670,22 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
             }
             output = Some(output_target(app, &f, req, format!("{stem}.clinvar.{}.vcf", &sha[..8])).await?);
         }
+        JobKind::VcfNormalize | JobKind::VcfLiftover => {
+            require_format(&f, &[Vcf, VcfGz])?;
+            app.policy.check_existing(Path::new(&f.path))?;
+            let suffix = if req.kind == JobKind::VcfNormalize {
+                "norm"
+            } else {
+                "lifted"
+            };
+            if let Some(name) = &req.output_name {
+                genome_core::paths::validate_file_name(name)?;
+            }
+            let out = output_target(app, &f, req, format!("{stem}.{suffix}.vcf.gz")).await?;
+            crate::transform::prepare(app, req, &out, &mut params).await?;
+            progress_kind = ProgressKind::Unsupported;
+            output = Some(out);
+        }
         JobKind::VcfStats | JobKind::VcfFilter => {
             require_format(&f, &[Vcf, VcfGz])?;
             app.policy.check_existing(Path::new(&f.path))?;
@@ -719,13 +745,9 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
     }
     if let Some(out) = &output {
         if req.kind.produces_output() {
-            check_space(
-                app,
-                out.parent().unwrap_or(Path::new(".")),
-                estimate_output(req.kind, &f),
-            )
-            .await?;
-            params["estimated_output_bytes"] = json!(estimate_output(req.kind, &f));
+            let needed = estimate_output(req.kind, &f).saturating_add(params["staging_bytes"].as_u64().unwrap_or(0));
+            check_space(app, out.parent().unwrap_or(Path::new(".")), needed).await?;
+            params["estimated_output_bytes"] = json!(needed);
         }
     }
     params["file_id"] = json!(f.id);
@@ -751,6 +773,8 @@ pub fn kind_title(k: JobKind) -> &'static str {
         JobKind::BamToSam => "BAM → SAM",
         JobKind::SamToBam => "SAM → BAM",
         JobKind::VcfBgzip => "VCF → BGZF",
+        JobKind::VcfNormalize => "变异归一化 / Normalize VCF",
+        JobKind::VcfLiftover => "转换参考版本 / Lift over VCF",
         JobKind::VcfStats => "VCF 统计 / VCF statistics",
         JobKind::VcfFilter => "VCF 筛选导出 / Filter VCF",
         JobKind::Flagstat => "Flagstat",
@@ -1415,6 +1439,9 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
         .ok_or_else(|| AppError::invalid("缺少文件", "missing file"))?;
     let f = crate::files::get(app, &file_id).await?;
     let input = app.policy.check_existing(Path::new(&f.path))?;
+    if matches!(kind, JobKind::VcfNormalize | JobKind::VcfLiftover) {
+        return crate::transform::execute(ctx, input).await;
+    }
     if kind == JobKind::ClinvarAnnotate {
         let output = app.policy.check_new_file(Path::new(
             ctx.job.output_path.as_deref().ok_or_else(AppError::not_found)?,
@@ -1850,6 +1877,8 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
         }
         JobKind::ReferenceImport
         | JobKind::Extract
+        | JobKind::VcfNormalize
+        | JobKind::VcfLiftover
         | JobKind::VcfStats
         | JobKind::VcfFilter
         | JobKind::ToolRun

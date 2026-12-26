@@ -239,6 +239,9 @@ function tierLabel(tier: string) {
             >
               <Download :size="14" />{{ t('tools.install') }}{{ rt.size_mb ? ` (${rt.size_mb} MB)` : '' }}
             </button>
+            <button v-if="rt.package.id === 'picard' && rt.managed_installed" class="btn sm" @click="uninstallPkg(rt.package.id)">
+              <Trash2 :size="14" />{{ t('tools.uninstall') }}
+            </button>
           </div>
         </div>
       </section>

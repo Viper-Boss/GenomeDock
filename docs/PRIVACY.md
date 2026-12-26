@@ -10,6 +10,7 @@ GenomeDock 是在**你自己的电脑或 NAS 上**运行的开源软件，NAS �
 - CRAM/BAM/SAM/VCF/FASTQ/FASTA 文件只在自己的电脑或 NAS 上处理，**从不上传**，也从不做种或加入 BT。
 - 主数据库保存路径、文件头摘要和任务信息。开启断点后，应用数据目录 local-analysis 会保存含个人读段的分段、校验值和索引。它们未另行加密。成功后清理，取消、失败、中断时保留，可在任务中心清除。强制终止时输出目录也可能留下临时文件。请限制数据目录权限和备份范围。
 - ClinVar 索引只保存导入的公开记录子集及来源版本信息。建库路径会保留在本地任务记录中。查询通过本机或 NAS 的 POST 请求提交，不写入查询历史，不调用第三方服务。浏览器与 NAS 间请使用可信网络及加密连接。移除索引不会删除来源文件或清除任务历史。
+- 变异归一化和参考版本转换仅使用本地文件。任务保留输入、参考和映射文件的路径及摘要，输出目录内会暂存参考副本、个人 VCF 和排序文件。迁移新建的拒绝文件仍含源坐标、样本名及基因型，请与输出副本一起保护。强制退出时可能遗留 .vcf-part- 开头的目录。外部工具在本机运行，应用离线开关无法替代系统级网络隔离。
 - 批量注释逐行读取个人 VCF，在本机或 NAS 上查询索引。注释副本和写入中的临时文件含个人位点、样本名及基因型，未另行加密。任务记录包括文件信息、输入 SHA-256、数据库版本和数量汇总。请保护输出目录及备份，强制退出后留意残留临时文件。
 - 日志中的路径会脱敏；样本名（`@RG SM`）和原始命令行（`@PG CL`）不写入日志。
 
@@ -49,7 +50,7 @@ GenomeDock 是在**你自己的电脑或 NAS 上**运行的开源软件，NAS �
 |---|---|---|
 | 一键下载 / 更新 ClinVar | ftp.ncbi.nlm.nih.gov 的 GRCh37 或 GRCh38 公开目录 | 仅在主动提交或重试更新任务时通过 HTTPS 获取校验文件，必要时下载指定日期的公开 VCF。对方可见请求 IP、软件版本、所选参考版本和文件名。不会提交本地文件信息、位点或查询内容。完全离线模式下禁止更新。 |
 | 下载参考基因组 / 公开资源 | 资源目录中的官方源（NCBI、1000 Genomes/EBI、UCSC 等）或你输入的地址 | 通过内置 aria2 下载；会一并下载发布方的校验文件。 |
-| 安装开源生信工具与运行时 | 清单中固定版本的 GitHub Releases | 手动点击安装后通过 HTTPS 下载并核对 SHA-256。没有强校验值的条目不提供自动安装。 |
+| 安装开源生信工具与运行时 | 清单中固定版本的 GitHub Releases | 手动点击安装后通过 HTTPS 下载并核对 SHA-256。选择 Picard 时可能同时下载 Temurin 21，参考版本转换不会自动获取映射文件。没有强校验值的条目不提供自动安装。 |
 | BT 下载与做种 | BT 网络中的其他用户、DHT、种子里的 Tracker | 只用于**公开**参考数据。其他用户能看到你的 IP 和你在下载/做种的公开文件。每日上传配额可设为 0 关闭上传。 |
 | “实时获取大小” | 官方资源的下载地址 | 发送 HTTP HEAD 请求读取文件大小。 |
 | 交给迅雷（Windows） | 由迅雷处理 | 只把公开资源的下载链接交给你已安装的迅雷。 |
@@ -88,7 +89,7 @@ project; the maintainers never receive your data.
   `GENOMEDOCK_USAGE_STATS=off` (Docker), in the first-run wizard, or at any time in Settings → Privacy.
 - **Only when you act**: downloads of public reference data from official sources (NCBI, 1000 Genomes/EBI, UCSC)
   or a URL you enter; on-demand downloads of open-source bioinformatics tools and shared runtimes (Temurin JRE 21,
-  uv, SeqKit, mosdepth) from pinned HTTPS releases with mandatory SHA-256 verification
+  uv, SeqKit, mosdepth, Picard) from pinned HTTPS releases with mandatory SHA-256 verification
   (only when you click Install); BitTorrent download/seeding of **public** data only (peers see your IP; upload quota
   can be 0); HTTP HEAD size queries when you click "fetch size"; handing a public link to Thunder; the Windows installer
   downloads WebView2 from Microsoft if it is missing.
@@ -97,6 +98,7 @@ project; the maintainers never receive your data.
 
 - Optional conversion checkpoints contain sensitive reads in local app storage without extra encryption. Cancellation and failure retain segments until discarded or successfully resumed. Interrupted jobs can leave temporary files. Limit access and backups.
 - On an explicit ClinVar update or retry, the service requests the public checksum and, if needed, a dated VCF over HTTPS from ftp.ncbi.nlm.nih.gov. NCBI can see the requesting IP, application version, assembly and requested public filename. No personal file details or queries are sent. Offline mode blocks updates.
+- Normalization and liftover use local inputs. Installing Picard may also download a missing Java runtime. No automatic chain downloads. Local jobs retain paths and digests. Staging files, outputs and source-coordinate rejects contain personal data. Protect these directories and check for temporary files after a crash.
 - Batch annotation runs locally. Temporary and output VCFs contain private variants, samples and genotypes without additional encryption. Job history includes file information, input SHA-256, release and aggregate counts. Protect the output directory and backups.
 - Local ClinVar queries use POST to your own service without a query history or external API. Import jobs retain local paths. Removing an index retains the original file and job history.
 

@@ -63,13 +63,13 @@ const cram = computed(() => file.value?.format === 'cram')
         <small class="muted">{{ l('BAM 保存比对结果。提取 FASTQ 不能还原已丢失的读段、质量值或仪器信息。','BAM stores alignments. FASTQ extraction cannot recover lost reads, qualities or instrument metadata.') }}</small>
       </template>
       <div v-else>
-        <router-link v-if="file.format.startsWith('vcf')" class="btn" to="/vcf">{{ l('查看变异文件','Inspect variants') }}</router-link>
+        <router-link v-if="file.format.startsWith('vcf')" class="btn" :to="{path:'/vcf',query:{file:file.id}}">{{ l('查看变异、归一化或转换参考版本','Inspect, normalize or lift over VCF') }}</router-link>
         <router-link v-else-if="file.format.startsWith('fast')" class="btn" :to="{path:'/tools',query:{file:file.id}}">{{ l('查看数据质量 · 选择 SeqKit','Review data quality · Select SeqKit') }}</router-link>
         <router-link v-else class="btn" :to="{path:'/files',query:{open:file.id}}">{{ l('查看文件详情','View file details') }}</router-link>
       </div>
-      <details v-if="align || file.format.startsWith('vcf')" class="small muted">
+      <details v-if="align" class="small muted">
         <summary>{{ l('转换参考版本 · 暂不支持','Change reference assembly · Unavailable') }}</summary>
-        {{ align ? l('跨版本须用可恢复的读段重新比对，需额外磁盘和计算时间。修改文件头无法完成迁移。','Realignment needs recoverable reads, extra disk and CPU. Editing a header cannot migrate data.') : l('VCF 需坐标映射、目标参考等位基因校验和拒绝记录。尚未验证，不提供转换。','VCF migration requires a chain, target allele checks and rejected records. Unverified and disabled.') }}
+        {{ l('跨版本须用可恢复的读段重新比对，需额外磁盘和计算时间。修改文件头无法完成迁移。','Realignment needs recoverable reads, extra disk and CPU. Editing a header cannot migrate data.') }}
       </details>
     </template>
   </section>

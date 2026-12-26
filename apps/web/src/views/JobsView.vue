@@ -154,6 +154,18 @@ async function retry() {
             <span>{{ locale === 'en' ? 'Site matches only. No personal findings.' : '仅统计位点证据，不代表个人携带情况。' }}</span>
             <button v-if="job.result.output_file_id" class="btn sm" @click="router.push('/files?open='+job.result.output_file_id)">{{ locale === 'en' ? 'View output file' : '查看注释文件' }}</button>
           </div>
+          <div v-if="(job.kind==='vcf_normalize' || job.kind==='vcf_liftover') && job.result" class="notice stack small">
+            <b>{{ locale === 'en' ? 'Input records' : '输入记录' }} {{ job.result.input_records.toLocaleString() }} · {{ locale === 'en' ? 'Output' : '输出' }} {{ job.result.output_records.toLocaleString() }}</b>
+            <span v-if="job.kind === 'vcf_liftover'">
+              {{ locale === 'en' ? 'Rejected (source coordinates)' : '拒绝记录（源坐标）' }} {{ job.result.rejected_records.toLocaleString() }}
+            </span>
+            <b v-if="!job.result.output_records" role="alert">{{ locale === 'en' ? 'No records mapped. Check the chain and rejected file.' : '没有记录成功迁移，请核对映射文件并检查拒绝原因。' }}</b>
+            <span v-else>{{ locale === 'en' ? 'REF checked · BGZF + CSI. Review custom annotations.' : '已核对 REF，生成 BGZF 和 CSI。请复核自定义注释。' }}</span>
+            <div class="row wrap">
+              <button v-if="job.result.output_file_id" class="btn sm" @click="router.push('/files?open='+job.result.output_file_id)">{{ locale === 'en' ? 'View VCF' : '查看 VCF' }}</button>
+              <button v-if="job.result.rejected_file_id" class="btn sm" @click="router.push('/files?open='+job.result.rejected_file_id)">{{ locale === 'en' ? 'View rejected file' : '查看拒绝文件' }}</button>
+            </div>
+          </div>
           <QualitySummary :job="job" />
           <dl class="kv">
             <dt>ID</dt><dd class="mono small">{{ job.id }}</dd>
@@ -167,12 +179,12 @@ async function retry() {
               <dt>{{ locale === 'en' ? 'Processed' : '已处理' }}</dt><dd class="num">{{ bytes(job.bytes_written) }}</dd>
             </template>
             <template v-else>
-              <dt>{{ t('jobs.written') }}</dt><dd class="num">{{ bytes(job.bytes_written) }}</dd>
+              <dt>{{ t('jobs.written') }}</dt><dd class="num">{{ bytes(job.result?.bytes ?? job.bytes_written) }}</dd>
             </template>
             <dt>{{ t('jobs.created') }}</dt><dd>{{ dateTime(job.created_at, locale) }}</dd>
             <dt>{{ t('jobs.elapsed') }}</dt><dd class="num">{{ elapsed(job.started_at, job.finished_at) }}</dd>
-            <dt>{{ t('jobs.tools') }}</dt><dd class="small">{{ job.kind.startsWith('clinvar_') ? 'SQLite · ClinVar' : job.result?.tool_id || (job.kind==='vcf_stats'||job.kind==='vcf_filter' ? 'bcftools' : job.kind==='sha256' ? 'SHA-256' : 'samtools') }}
-              {{ job.result?.tool_id ? job.result.engine_version : job.kind.startsWith('vcf_') ? job.tool_versions?.bcftools?.version : job.tool_versions?.samtools?.version }}</dd>
+            <dt>{{ t('jobs.tools') }}</dt><dd class="small">{{ job.kind.startsWith('clinvar_') ? 'SQLite · ClinVar' : job.result?.tool_id || (job.kind==='vcf_liftover' ? 'Picard · BCFtools' : job.kind==='vcf_stats'||job.kind==='vcf_normalize'||job.kind==='vcf_filter' ? 'bcftools' : job.kind==='sha256' ? 'SHA-256' : 'samtools') }}
+              {{ job.result?.tool_id ? (job.result.engine_version ?? job.result.bcftools) : job.kind.startsWith('vcf_') ? job.tool_versions?.bcftools?.version : job.tool_versions?.samtools?.version }}</dd>
           </dl>
           <div v-if="job.error_message" class="notice err small"><b>{{ job.error_code }}</b>&nbsp;{{ job.error_message }}</div>
           <template v-if="job.command_summary">

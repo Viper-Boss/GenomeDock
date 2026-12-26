@@ -116,6 +116,7 @@ const en: Shape<typeof zh> = {
     freeSpace: 'Free on volume', estSize: 'Estimated output',
   },
   kinds: {
+    vcf_normalize: 'Normalize VCF', vcf_liftover: 'Lift over VCF',
     vcf_stats: 'VCF statistics', vcf_filter: 'Filter VCF',
     cram_to_bam: 'CRAM → BAM', bam_to_cram: 'BAM → CRAM', to_fastq: 'Extract FASTQ', bam_to_sam: 'BAM → SAM', sam_to_bam: 'SAM → BAM',
     vcf_bgzip: 'VCF → BGZF VCF', index: 'Create index', faidx: 'FASTA index', quickcheck: 'Quickcheck', flagstat: 'Flagstat',

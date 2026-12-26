@@ -25,6 +25,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install engines for integration tests
         run: sudo apt-get update && sudo apt-get install -y bcftools samtools tabix aria2 seqkit fastp
+      - name: Verify Picard for synthetic liftover tests
+        run: |
+          curl --fail --location --retry 3 --proto '=https' -o "$RUNNER_TEMP/picard.jar" https://github.com/broadinstitute/picard/releases/download/3.5.0/picard.jar
+          echo "b7d97861c3a54ba5a421f5a317f38382f955803862d30ef4aca2bcdc54943631  $RUNNER_TEMP/picard.jar" | sha256sum -c -
+          echo "GD_TEST_PICARD=$RUNNER_TEMP/picard.jar" >> "$GITHUB_ENV"
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test

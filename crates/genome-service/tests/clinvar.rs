@@ -120,7 +120,7 @@ async fn offline_batch() {
             .unwrap();
         assert!(check.status.success());
         assert_eq!(
-            String::from_utf8(check.stdout).unwrap(),
+            String::from_utf8(check.stdout).unwrap().replace("\r\n", "\n"),
             "42 0/1 NO_MATCH,CONFLICT\n43 ./. MATCH\n44 0/1 UNSUPPORTED\n"
         );
     }

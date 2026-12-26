@@ -23,13 +23,13 @@
 
 在首页选择最近文件，可查看所在卷空间、样本、实测深度和 M5 证据，进入转换预检。参考库仅由用户触发，无法取得上游校验值则拒绝自动入库。仅对已入库参考自动匹配，名称和长度只提供线索。旧绑定不自动清除。空间预估不含全部临时文件。
 
-此前未支持转换断点。现已增加可选分段恢复，见下文。仍未支持 VCF lift-over、跨参考重新比对和进程原地暂停。批次冲突回滚不提供断电事务保证。
+此前未支持转换断点。现已增加可选分段恢复，见下文。VCF lift-over 另见后续实验预览。仍未支持跨参考重新比对和进程原地暂停。批次冲突回滚不提供断电事务保证。
 
 ## P2 · 本地质量摘要与研究预览
 
 WSL cargo test 通过，bcftools stats -s - 统计合成 VCF，测试确认 3 条记录和已测 0 缺失率，另有 25% 和未知值解析用例。仅在每个样本均有完整 PSC 行且分母为正时汇总，不保留样本名。Web 类型、测试和构建通过。任务中心按任务显示 samtools、fastp、SeqKit 和 bcftools 指标。未实现统一的临床质量评级。
 
-工具箱 → 研究预览可手动旋转合成人偶、切换骨架、示意年龄和材质色。使用局部三维坐标与透视投影，无外部模型。授权预检只在页面内存，不接收亲缘样本，不存报告。ClinVar 支持离线索引、手动查询和按需批量注释。微基因、亲缘分析和表型推断均未接入。现有插件、任务和工作流沿用，未额外引入 FastQC、MultiQC、IGV.js 或 Picard。
+工具箱 → 研究预览可手动旋转合成人偶、切换骨架、示意年龄和材质色。使用局部三维坐标与透视投影，无外部模型。授权预检只在页面内存，不接收亲缘样本，不存报告。ClinVar 支持离线索引、手动查询和按需批量注释。微基因、亲缘分析和表型推断均未接入。现有插件、任务和工作流沿用，未额外引入 FastQC、MultiQC 或 IGV.js。
 
 ## P3 · 控制台和离线模式
 
@@ -47,7 +47,7 @@ WSL cargo test 通过，bcftools stats -s - 统计合成 VCF，测试确认 3 �
 ### 范围和来源
 
 - [refget](https://samtools.github.io/hts-specs/refget.html) 提供序列标识背景。自动关联限定已导入参考，不推定完整组装版本。
-- [Picard LiftoverVcf](https://gatk.broadinstitute.org/hc/en-us/articles/30332012241051-LiftoverVcf-Picard) 用于后续评估坐标映射、参考核验与拒绝记录。本轮没有迁移执行器。
+- [Picard LiftoverVcf](https://gatk.broadinstitute.org/hc/en-us/articles/30332012241051-LiftoverVcf-Picard) 已接入后续 VCF 迁移预览，见文末。
 - [遗传检测结果的局限](https://medlineplus.gov/genetics/understanding/dtcgenetictesting/dtcresults/) 用于研究预览的说明。未上传任何基因文件。
 
 ## 依赖复核
@@ -78,3 +78,16 @@ WSL cargo test 通过，bcftools stats -s - 统计合成 VCF，测试确认 3 �
 | [下载更新](media/incremental/clinvar-update.png) · [离线](media/incremental/clinvar-offline.png) | Windows 本地服务从 NCBI 下载上述 GRCh38 完整快照，核对 MD5、SHA-256、日期、坐标版本并建立 4,628,437 条索引。再次提交返回已是最新。GRCh37 在下载中取消，无数据库和临时文件残留。离线更新请求返回 403 | 仅主动更新。发布方 MD5 用于传输校验，SHA-256 在本地计算。发布目录布局或校验格式变化会停止更新。失败不续传 |
 | [批量注释](media/incremental/clinvar-batch.png) · [窄屏](media/incremental/clinvar-mobile-batch.png) | Chrome 1440 和 390 像素宽度下，使用合成 VCF 和真实 GRCh38 索引离线运行。两个 ALT 命中一个，ID 3385321，原 GT 为 0/2 并保留。页面未产生外部请求。合成 GRCh37 测试覆盖多 ALT、冲突、未命中、符号变异、版本冲突、重复注释、损坏输入、目录边界和拒绝覆盖。WSL 用 BCFtools 读回 GT 及状态。Windows 本地服务另测合成 20 万行、40 万 ALT。写入中取消后临时文件清理，重新执行全部完成，20 万个 GT 字段及输入 SHA-256 核对通过 | 每次一个文件，全文件扫描。仅精确匹配，不判断携带、致病风险或健康状况。拒绝缺少结束标记的 BGZF，普通 gzip 不要求 BGZF 标记。未做个人全量 30× 压力测试 |
 | 平台 | Windows x64 共 105 项，WSL Linux x64 共 112 项，Web 14 项。格式、Clippy、前端类型检查和构建通过 | 未做安装版、fnOS、ARM64、Docker 实机或系统级断网验证 |
+
+## 变异归一化与参考版本转换 · 2026-12-26
+
+#27 合并至 0237d37，主分支 CI、CodeQL、Packages 成功。[操作指南](USER_GUIDE.md#变异归一化与参考版本转换)包含准备步骤、空间和样本字段注意事项。
+
+| 功能 | 已验证 | 限制 |
+|---|---|---|
+| [归一化](media/incremental/vcf-norm.png) | 合成重复区插缺左移，多 ALT 和复合替换拆分，3 条变 5 条。核对分相 GT、默认保留多 ALT、CSI 及原件不变。源 REF 不符、M5 或长度冲突、参考改动、旧注释或符号变异均被拒绝 | 实验预览。未验证所有自定义标签和复杂多样本组合 |
+| [版本转换](media/incremental/vcf-lift.png) · [手机宽度](media/incremental/vcf-lift-mobile.png) | 两份合成参考及带正反链的合成映射。4 条输入中 2 条迁移（含反向互补），2 条按源坐标保留拒绝原因。另测全部拒绝、压缩 chain、方向错误、区间截断、未授权路径、JAR 校验失败及文件冲突 | 实验预览。没有验证真实全量 GRCh37 ↔ GRCh38、30× WGS 资源消耗、断电事务或系统级网络隔离。chain 结构核验不能代替来源核验 |
+| 平台 | Windows x64 Rust 107 项（main 构建的 BCFtools 1.24、Temurin 21），WSL x64 114 项（BCFtools 1.22、OpenJDK 17），Web 15 项。两端均运行 Picard 3.5.0。fmt、Clippy、类型检查和构建通过 | 未做完整 Windows 安装、fnOS、Docker、ARM64 实机验证 |
+| 界面 | Windows 本地服务通过工具安装 API 下载并验证 Picard，切换完全离线，Chrome 中导入合成参考后从 VCF 工作台提交两类任务、查看结果和拒绝文件入口。1440 和 390 像素宽度检查 | 未使用真实个人样本。测试期间浏览器未观察到外部请求，工具下载由本地服务主动请求 |
+
+工具清单使用 [Broad Picard 3.5.0](https://github.com/broadinstitute/picard/releases/tag/3.5.0) 发布的 JAR 和 SHA-256。下载和迁移执行前均核对。CI 强制使用同一固定版本运行合成迁移测试，不向仓库提交二进制、个人基因组或映射文件。

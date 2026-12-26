@@ -86,6 +86,29 @@ pub fn identify(seqs: &[SequenceLine]) -> Vec<Evidence> {
         .collect()
 }
 
+/// Infer an assembly only from a discriminating primary sequence digest.
+/// Identical sequences shared by both assemblies are inconclusive.
+pub fn primary_assembly(row: &crate::fasta::ContigDigest) -> Option<&'static str> {
+    let mut found = None;
+    for (i, assembly) in ["GRCh37", "GRCh38"].into_iter().enumerate() {
+        if primary_length(assembly, &row.name) != Some(row.length) {
+            continue;
+        }
+        let map = &LIBRARY[i].rows;
+        if map
+            .get(row.name.as_str())
+            .or_else(|| alias_name(&row.name).and_then(|a| map.get(a.as_str())))
+            .is_some_and(|(_, md5)| row.md5.eq_ignore_ascii_case(md5))
+        {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(assembly);
+        }
+    }
+    found
+}
+
 /// Known primary chromosome lengths for detecting contradictory VCF declarations.
 /// Length alone never establishes assembly identity.
 pub fn primary_length(assembly: &str, name: &str) -> Option<u64> {
@@ -131,4 +154,18 @@ fn complete_dictionary_required() {
         assert_eq!(identify(&seqs)[idx].conflicts, 1);
         assert!(!identify(&seqs[1..])[idx].exact);
     }
+}
+
+#[test]
+fn assembly_hint_requires_sequence_content() {
+    let mut r = crate::fasta::ContigDigest {
+        name: "1".into(),
+        length: 248956422,
+        md5: "6aef897c3d6ff0c78aff06ac189178dd".into(),
+    };
+    assert_eq!(primary_assembly(&r), Some("GRCh38"));
+    r.md5 = "1b22b98cdeb4a9304cb5d48026a85128".into();
+    assert_eq!(primary_assembly(&r), None);
+    r.length = 249250621;
+    assert_eq!(primary_assembly(&r), Some("GRCh37"));
 }
