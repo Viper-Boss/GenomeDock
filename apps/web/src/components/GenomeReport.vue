@@ -3,12 +3,13 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChartColumn, Download, Search } from 'lucide-vue-next'
-import type { Job } from '../api/types'
+import ChromosomeMap from './ChromosomeMap.vue'
+import type { Job, FileRecord } from '../api/types'
 import { bins as labels, report, html } from './qcExport'
 import { summarize, type Coverage } from './genomeSummary'
 
-const props = defineProps<{ jobs: Job[] }>()
-defineEmits<{ browse: [name: string] }>()
+const props = defineProps<{ jobs: Job[]; file: string; reference: string; vcfs: FileRecord[] }>()
+defineEmits<{ browse: [name: string, bounds?: [number, number]] }>()
 const { locale } = useI18n()
 const l = (zh: string, en: string) => (locale.value === 'en' ? en : zh)
 const summary = computed(() => summarize(props.jobs))
@@ -123,6 +124,13 @@ function saveFile(blob: Blob, format: string) {
         )
       }}
     </div>
+    <ChromosomeMap
+      :rows="summary.rows"
+      :file="file"
+      :reference="reference"
+      :vcfs="vcfs"
+      @open="(chr, bounds) => $emit('browse', chr, bounds)"
+    />
     <div class="split">
       <section>
         <h3>{{ l('已观测位点的深度分布', 'Depth at observed positions') }}</h3>

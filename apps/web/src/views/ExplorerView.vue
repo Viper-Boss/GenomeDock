@@ -57,7 +57,8 @@ const detail = ref<FileDetail>(),
 const selected = ref(''),
   jobs = ref<Job[]>([]),
   tab = ref<'qc' | 'browse'>('qc'),
-  initial = ref('')
+  initial = ref(''),
+  bounds = ref<[number, number]>()
 const alignments = computed(() => files.value.filter((f) => ['bam', 'cram'].includes(f.format) && f.exists))
 const vcfs = computed(() => files.value.filter((f) => f.format === 'vcf_gz' && f.bgzf && f.exists))
 const runs = computed(() => history.value.filter((w) => w.input_file_id === fileId.value))
@@ -213,7 +214,8 @@ async function run(action = '') {
     busy.value = false
   }
 }
-function browse(name = '') {
+function browse(name = '', range?: [number, number]) {
+  bounds.value = range
   initial.value = name
   tab.value = 'browse'
 }
@@ -297,6 +299,7 @@ function browse(name = '') {
         v-if="tab === 'browse'"
         :key="fileId + (initial ? output?.id : '')"
         :initial="initial"
+        :bounds="bounds"
         :file="initial && output ? output : detail.file"
         :reference="(initial && output ? realigned?.params.target_reference_id : source) || ''"
         :vcfs="vcfs"
@@ -416,9 +419,12 @@ function browse(name = '') {
           </div>
           <GenomeReport
             :jobs="jobs"
+            :vcfs="vcfs"
+            :file="realigned ? (output?.id ?? '') : detail.file.id"
+            :reference="(realigned ? realigned.params.target_reference_id : source) || ''"
             @browse="
-              (name) => {
-                if (!realigned || output) browse(name)
+              (name, range) => {
+                if (!realigned || output) browse(name, range)
               }
             " /><RealignReport v-if="realigned?.result?.quality" :result="realigned.result"
         /></template>
