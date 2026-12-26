@@ -67,6 +67,8 @@ async function loadPhased() {
         )
           throw Error()
         table.value = verified
+        builtin.value = true
+        input.value = verified
       }
       return
     }
@@ -93,7 +95,12 @@ watch(
     emit(
       'change',
       m?.ready && m.supported && input.value
-        ? { input: input.value, archive: m.sha256, builtin: builtin.value }
+        ? {
+            input: input.value,
+            archive: m.sha256,
+            builtin: builtin.value,
+            requiresRegularization: builtin.value && !!phase.value?.zero_pairs,
+          }
         : undefined,
     )
   },
@@ -157,22 +164,50 @@ function download() {
     <div v-if="phase && !phase.available" id="kin-phase-issues" class="notice warn">
       {{
         l(
-          '仅供查阅，全面板指数不可用。零计数 / 缺失 / 不匹配的位点对',
-          'Full index withheld. Pairs with zero / missing / inconsistent counts',
+          '严格模式不计算全面板指数。零计数 / 缺失 / 不匹配的位点对',
+          'Strict mode withholds the full index. Pairs with zero / missing / inconsistent counts',
         )
       }}
       · {{ phase.zero_pairs }} / {{ phase.missing_pairs }} / {{ phase.inconsistent_pairs }}。
       {{ l('不要补值或为取得结果而改选其他人群。', 'Do not impute or switch populations to obtain a result.') }}
     </div>
     <div v-if="table" id="kin-phase-table" class="stack">
-      <div :id="builtin ? 'kin-phase-ready' : undefined" role="status">
+      <div :id="builtin && !phase?.zero_pairs ? 'kin-phase-ready' : undefined" role="status">
         {{ l('内置数据已核对', 'Verified built-in counts') }} · 88 / 88 · {{ pair.full.markers[0].an }}
         {{ l('条单倍型', 'haplotypes') }} · {{ table.release }}
       </div>
-      <div v-if="phase?.zero_pairs">
-        {{
-          l('数据完整的位点对可在两位点连锁研究中单独使用。', 'Use eligible pairs separately in the two-locus study.')
-        }}
+      <div v-if="phase?.zero_pairs" class="stack">
+        <strong>{{ l('可选研究模型 · 零计数敏感性分析', 'Optional study · Sensitivity to zero counts') }}</strong>
+        <span>{{
+          l(
+            '未观测到某种组合，不代表它不可能出现。仅在地图就绪并另行授权后，对内置表中含零的位点对做收缩，保留两侧的边际频率。原始表不变，手动导入仍要求全为正数。',
+            'An unobserved combination can still exist. With a verified map and separate consent, only built-in pairs with zero counts are shrunk, preserving both marginals. Raw counts stay intact. Imports require positive counts.',
+          )
+        }}</span>
+        <span>{{
+          l(
+            '主结果用 k = 1。同一批数据再用 k = 0.5 和 2 计算，查看结果对收缩强度的依赖。若不接受，取消全面板模型即可保留 GD22 基础分析。',
+            'The main estimate uses k = 1. Repeating the calculation at k = 0.5 and 2 tests sensitivity to this choice. To decline and retain the GD22 baseline, turn off the joint model.',
+          )
+        }}</span>
+        <details>
+          <summary>{{ l('如何处理零计数', 'How zero counts are handled') }}</summary>
+          <code>(cᵢⱼ + k × pᵢ × pⱼ) / (AN + k)</code>
+          <div>
+            {{
+              l(
+                'c 为原始计数，AN 为该队列单倍型总数，p 为各位点在该队列的边际频率。仅含零的位点对按此公式调整四种组合。',
+                'c is an observed count, AN the cohort haplotype count and p each site’s marginal frequency in this cohort. The formula applies to all four combinations of each sparse pair.',
+              )
+            }}
+          </div>
+        </details>
+        <span>{{
+          l(
+            '数据完整的位点对可在两位点连锁研究中单独使用。',
+            'Use eligible pairs separately in the two-locus study.',
+          )
+        }}</span>
       </div>
       <details>
         <summary>{{ l('查看各对的计数（00 / 01 / 10 / 11）', 'Inspect counts (00 / 01 / 10 / 11)') }}</summary>
@@ -181,7 +216,9 @@ function download() {
           {{ l('只看含零的位点对', 'Only pairs with zero counts') }}</label
         >
         <div>
-          {{ l('每项为计数及其占比，0 为参考，1 为替代。', 'Counts and frequencies. 0 is reference, 1 alternate.') }}
+          {{
+            l('每项为计数及其占比，0 为参考，1 为替代。', 'Counts and frequencies. 0 is reference, 1 alternate.')
+          }}
         </div>
         <div class="phase-table" tabindex="0">
           <div v-for="row in displayed" :key="row.rsids.join('-')">

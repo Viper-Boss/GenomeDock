@@ -64,9 +64,10 @@ export async function pdf(r: Summary) {
     text(r.title, 40, 93, 22, ink, 515, true)
     text(r.assembly + '    /    ' + r.scope, 40, 117, 11, muted)
   }
+  const pages = r.joint?.sensitivity ? 4 : r.linkage || r.joint ? 3 : 2
   async function finish(page: number) {
     rect(40, 791, 515, 1, pale)
-    text('GenomeDock   /   IBS   ·   ' + page + (r.linkage || r.joint ? ' / 3' : ' / 2'), 40, 812, 9, muted)
+    text('GenomeDock   /   IBS   ·   ' + page + ' / ' + pages, 40, 812, 9, muted)
     const img = await doc.embedPng(canvas.toDataURL('image/png'))
     doc.addPage([595, 842]).drawImage(img, { x: 0, y: 0, width: 595, height: 842 })
   }
@@ -141,16 +142,40 @@ export async function pdf(r: Summary) {
     text(title, 40, 161, 16, accent, 515, true)
     text(warning, 40, 194, 11, '#904200')
     metrics.forEach(([name, value], i) => {
-      const x = 40 + (i % 3) * 173,
-        y = 218 + Math.floor(i / 3) * 68
-      rect(x, y, 167, 61, pale)
-      text(name, x + 10, y + 20, 10, muted, 147)
-      text(value, x + 10, y + 46, 16, ink, 147, true)
+      const cols = r.joint ? 4 : 3
+      const width = r.joint ? 130 : 173
+      const x = 40 + (i % cols) * width,
+        y = 218 + Math.floor(i / cols) * 68
+      rect(x, y, width - 6, 61, pale)
+      text(name, x + 10, y + 20, 10, muted, width - 26)
+      text(value, x + 10, y + 46, r.joint ? 15 : 16, ink, width - 26, true)
     })
     const hashes = r.joint?.hashes ?? (r.linkage?.sha256 ? [['LD', r.linkage.sha256]] : [])
     hashes.forEach(([label, hash], i) => text(label + ' SHA-256   ' + hash, 40, 375 + 18 * i, 10, muted))
     paragraphs([...notes, r.limits], hashes.length ? 392 + 18 * hashes.length : 230)
     await finish(3)
+  }
+  if (r.joint?.sensitivity) {
+    start()
+    const { sensitivity, contributions, contributionLabel, warning } = r.joint
+    text(sensitivity.title, 40, 155, 16, accent, 515, true)
+    text(warning, 40, 178, 11, '#904200')
+    sensitivity.metrics.forEach(([label, value], i) => {
+      const x = 40 + i * 173
+      rect(x, 193, 167, 51, pale)
+      text(label, x + 9, 211, 10, muted, 149)
+      text(value, x + 9, 233, 15, ink, 149, true)
+    })
+    text(contributionLabel, 40, 274, 12, accent, 515, true)
+    contributions.forEach(([chrom, value], i) => {
+      const x = i < 11 ? 40 : 305
+      const y = 287 + (i % 11) * 23
+      if ((i % 11) % 2 === 0) rect(x, y, 250, 23, pale)
+      text(chrom, x + 9, y + 16, 10, muted, 74)
+      text(value, x + 94, y + 16, 11, ink, 145, true)
+    })
+    paragraphs([...sensitivity.notes, r.limits], 570)
+    await finish(4)
   }
   return new Blob([new Uint8Array(await doc.save())], { type: 'application/pdf' })
 }

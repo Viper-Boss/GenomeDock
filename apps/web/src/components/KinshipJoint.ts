@@ -12,6 +12,7 @@ export interface JointInput {
 export interface JointStudy {
   input: JointInput
   builtin?: boolean
+  requiresRegularization?: boolean
   archive: string
 }
 export interface JointResult {
@@ -28,6 +29,12 @@ export interface JointResult {
   max_theta: number
   min_theta: number
   by_chromosome: number[]
+  regularization?: {
+    k: number
+    zero_pairs: number
+    log10_cpi_k05: number
+    log10_cpi_k2: number
+  }
 }
 function adjacent(pair: FixedPair) {
   const { markers } = pair.full
@@ -42,7 +49,9 @@ function adjacent(pair: FixedPair) {
     )
   )
     throw new Error('Invalid GD110 marker order')
-  const pairs = markers.slice(1).flatMap((m, i) => (markers[i].chromosome === m.chromosome ? [[markers[i], m]] : []))
+  const pairs = markers
+    .slice(1)
+    .flatMap((m, i) => (markers[i].chromosome === m.chromosome ? [[markers[i], m]] : []))
   if (pairs.length !== 88) throw new Error('Invalid GD110 panel')
   return pairs
 }
@@ -61,7 +70,7 @@ export function parseJoint(raw: string, pair: FixedPair) {
 export function phasedTable(raw: string, pair: FixedPair) {
   return readTable(raw, pair, true).input
 }
-function readTable(raw: string, pair: FixedPair, displayOnly: boolean) {
+function readTable(raw: string, pair: FixedPair, allowZero: boolean) {
   const input: JointInput = JSON.parse(raw)
   const source = (s: unknown) =>
     typeof s === 'string' &&
@@ -94,7 +103,7 @@ function readTable(raw: string, pair: FixedPair, displayOnly: boolean) {
       row.rsids[1] !== b.rsid ||
       !Array.isArray(row.counts) ||
       row.counts.length !== 4 ||
-      !row.counts.every((c) => Number.isSafeInteger(c) && (displayOnly ? c >= 0 : c > 0) && c <= n)
+      !row.counts.every((c) => Number.isSafeInteger(c) && (allowZero ? c >= 0 : c > 0) && c <= n)
     )
       throw new Error('Invalid adjacent pair')
     const [c00, c01, c10, c11] = row.counts
@@ -108,6 +117,13 @@ function readTable(raw: string, pair: FixedPair, displayOnly: boolean) {
   })
   return { input, n, min, maxR2 }
 }
+// Avoid overflow/underflow for likelihood ratios outside the range of JS numbers.
+function scientific(log: number) {
+  const power = Math.floor(log)
+  if (!Number.isSafeInteger(power)) throw Error('Out-of-range exponent')
+  const m = Number((10 ** (log - power)).toPrecision(6))
+  return (m === 10 ? 1 : m) + ' × 10^' + (m === 10 ? power + 1 : power)
+}
 export function jointSummary(
   result: JointResult | undefined,
   study: JointStudy | undefined,
@@ -119,10 +135,14 @@ export function jointSummary(
   const hash = (s: unknown) => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s)
   if (!study || !pair || passed !== (result !== undefined) || !hash(study.archive))
     throw new Error('Unexpected joint analysis')
-  const { n, min, maxR2 } = parseJoint(JSON.stringify(study.input), pair)
+  const sparse = study.requiresRegularization === true
+  const { n, min, maxR2, input } = readTable(JSON.stringify(study.input), pair, sparse)
+  const zero = input.pairs.filter((p) => p.counts.includes(0)).length
+  if (sparse && (study.builtin !== true || !zero)) throw Error('Invalid sparse joint study')
   const l = (zh: string, english: string) => (en ? english : zh)
   const fmt = (x: number) => Number(x.toPrecision(6)).toString()
   const metrics: string[][] = []
+  let sensitivity: { title: string; metrics: string[][]; notes: string[] } | undefined
   if (result !== undefined) {
     if (
       !result ||
@@ -148,18 +168,52 @@ export function jointSummary(
       Math.abs(result.by_chromosome.reduce((s, x) => s + x, 0) - result.log10_cpi) > 1e-8
     )
       throw new Error('Invalid joint summary')
+    const reg = result.regularization
+    if (sparse) {
+      if (
+        !reg ||
+        reg.k !== 1 ||
+        reg.zero_pairs !== zero ||
+        ![reg.log10_cpi_k05, reg.log10_cpi_k2].every(Number.isFinite)
+      ) {
+        throw Error('Invalid sensitivity summary')
+      }
+      sensitivity = {
+        title: l('零计数敏感性分析', 'Sensitivity to zero counts'),
+        metrics: [
+          [l('含零位点对', 'Pairs with zeros'), zero + ' / 88'],
+          ['k = 0.5 · log10(CPI)', fmt(reg.log10_cpi_k05)],
+          ['k = 2 · log10(CPI)', fmt(reg.log10_cpi_k2)],
+        ],
+        notes: [
+          l(
+            '仅对内置表中含零位点对的四种组合使用 (cᵢⱼ + k × pᵢ × pⱼ) / (AN + k)。c 是原始计数，p 是同队列边际频率，AN 是单倍型总数。保留原始边际频率。',
+            'For all four cells of built-in pairs with zero counts, use (cᵢⱼ + k × pᵢ × pⱼ) / (AN + k). c is the raw count, p the cohort marginal frequency and AN the haplotype count. Marginals are preserved.',
+          ),
+          l(
+            '主结果用 k = 1，另两次计算只改变收缩强度。差异越大，结果越依赖模型假设。这些值不能作为置信区间、亲子概率或法医结论。',
+            'The main estimate uses k = 1. Only shrinkage strength changes in the two checks. Larger differences indicate greater dependence on this assumption. These values give no confidence interval, parentage probability or forensic conclusion.',
+          ),
+        ],
+      }
+    } else if (reg !== undefined) throw Error('Unexpected sensitivity summary')
     metrics.push(
-      ['GD110 log10(CPI)', fmt(result.log10_cpi)],
+      ['GD110 log10(CPI)' + (sparse ? ' · k = 1' : ''), fmt(result.log10_cpi)],
+      ['GD110 CPI' + (sparse ? ' · k = 1' : ''), scientific(result.log10_cpi)],
       [l('相邻位点对', 'Adjacent pairs'), '88'],
       [l('单倍型数', 'Haplotypes'), String(result.n)],
-      [l('最小计数', 'Minimum count'), String(result.min_count)],
-      [l('最大 r²', 'Maximum r²'), fmt(result.max_r2)],
+      [l('原始最小计数', 'Raw minimum count'), String(result.min_count)],
+      [l('原始最大 r²', 'Raw maximum r²'), fmt(result.max_r2)],
       [l('重组率范围', 'Recombination range'), fmt(result.min_theta) + ' – ' + fmt(result.max_theta)],
     )
   }
   return {
     title: l('GD110 全面板联合模型 · 一阶近似', 'GD110 joint model · First-order approximation'),
     metrics,
+    sensitivity,
+    contributions: result?.by_chromosome.map((v, i) => ['chr' + (i + 1), fmt(v)]) ?? [],
+    contributionLabel:
+      l('各常染色体对 log10(CPI) 的贡献', 'Autosomal contributions to log10(CPI)') + (sparse ? ' · k = 1' : ''),
     warning: result
       ? l(
           '单独解读。不可再叠加 GD22、两位点结果或任何单点 PI。',
@@ -189,7 +243,7 @@ export function jointSummary(
         'Assumes Hardy–Weinberg equilibrium and independent chromosomes. Uses one map for both parents and the Haldane function without crossover interference.',
       ),
       l(
-        '小计数、样本来源与图谱差异可能显著影响结果。研究预览，未经法医验证。对数指数不是亲子概率，无法判定亲子关系。',
+        '小计数、样本来源与图谱差异可能显著影响结果。研究预览，未经法医验证。指数无法给出亲子概率或判定亲子关系。',
         'Sparse counts and mismatched cohorts or maps can affect results. Research preview without forensic validation. A log index gives no parentage probability or determination.',
       ),
     ],

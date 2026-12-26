@@ -31,11 +31,25 @@ const linked = ref(false),
 const linkage = ref<LinkageInput>()
 const whole = ref(false),
   jointConsent = ref(false),
+  regularizationConsent = ref(false),
   joint = ref<JointStudy>()
+const jointAllowed = computed(
+  () =>
+    !!joint.value &&
+    (!joint.value.requiresRegularization || (joint.value.builtin === true && regularizationConsent.value)),
+)
 function setJoint(data?: JointStudy) {
   joint.value = data
   jointConsent.value = false
 }
+watch(
+  regularizationConsent,
+  () => {
+    jointConsent.value = false
+    invalidate()
+  },
+  { flush: 'sync' },
+)
 watch(whole, () => setJoint(), { flush: 'sync' })
 function setLinkage(data?: LinkageInput) {
   linkage.value = data
@@ -92,7 +106,8 @@ const ready = computed(
       selected.value.every((id, i) => !id || consent.value[i]) &&
       (minor.value === 'none' || (minor.value === 'child' && guardian.value)) &&
       purpose.value &&
-      (!whole.value || (!linked.value && permitsLinkage(fixed.value) && joint.value && jointConsent.value)) &&
+      (!whole.value ||
+        (!linked.value && permitsLinkage(fixed.value) && jointAllowed.value && jointConsent.value)) &&
       (!linked.value || (permitsLinkage(fixed.value) && linkage.value && linkConsent.value)) &&
       (!modelEnabled.value || (panel.value && modelConsent.value && populationConsent.value))
     ),
@@ -114,6 +129,7 @@ function revoke() {
   guardian.value = false
   purpose.value = false
   jointConsent.value = false
+  regularizationConsent.value = false
   linkConsent.value = false
   modelConsent.value = false
   populationConsent.value = false
@@ -208,7 +224,17 @@ async function run() {
         ...(third_id ? { third_id, consent_third: consent.value[2] } : {}),
         minor: minor.value === 'none' ? 'none' : 'authorized',
         research_only: purpose.value,
-        ...(whole.value && joint.value ? { joint: joint.value.input, confirm_joint: jointConsent.value } : {}),
+        ...(whole.value && joint.value
+          ? {
+              joint: joint.value.requiresRegularization
+                ? { ...joint.value.input, regularize: true }
+                : joint.value.input,
+              confirm_joint: jointConsent.value,
+              ...(joint.value.requiresRegularization
+                ? { confirm_regularization: regularizationConsent.value }
+                : {}),
+            }
+          : {}),
         ...(linked.value && linkage.value ? { linkage: linkage.value, confirm_linkage: linkConsent.value } : {}),
         ...(modelEnabled.value && panel.value
           ? { panel_id: panel.value.id, confirm_model: modelConsent.value && populationConsent.value }
@@ -515,8 +541,17 @@ async function download() {
                       )
               }}
             </label>
+            <label class="check" v-if="whole && joint?.requiresRegularization">
+              <input type="checkbox" id="kin-regularization-consent" v-model="regularizationConsent" />
+              {{
+                l(
+                  '另行同意对内置含零位点对使用收缩近似（k = 1），并比较 k = 0.5 与 2。了解其不确定性，结果不能作为亲子概率或法医结论。',
+                  'I separately consent to shrinkage for built-in pairs with zero counts (k = 1), with sensitivity checks at 0.5 and 2. I understand the uncertainty. This provides no parentage probability or forensic conclusion.',
+                )
+              }}
+            </label>
             <label class="check" v-if="whole">
-              <input type="checkbox" id="kin-joint-consent" :disabled="!joint" v-model="jointConsent" />
+              <input type="checkbox" id="kin-joint-consent" :disabled="!jointAllowed" v-model="jointConsent" />
               {{
                 l(
                   '已获授权并核实位点、人群、样本来源和图谱。接受一阶马尔可夫近似、双亲同图谱与染色体间独立假设。联合指数不得与 GD22 或其他指数叠加。',
@@ -624,6 +659,25 @@ async function download() {
             ><b>{{ value }}</b>
           </div>
         </div>
+        <div v-if="report.joint.sensitivity" id="kin-sensitivity" class="stack">
+          <h4>{{ report.joint.sensitivity.title }}</h4>
+          <div class="counts">
+            <div v-for="[name, value] in report.joint.sensitivity.metrics" :key="name">
+              <span>{{ name }}</span
+              ><b>{{ value }}</b>
+            </div>
+          </div>
+          <div v-for="line in report.joint.sensitivity.notes" :key="line" class="small">{{ line }}</div>
+        </div>
+        <details v-if="report.joint.contributions.length" id="kin-contributions">
+          <summary>{{ report.joint.contributionLabel }}</summary>
+          <dl>
+            <div v-for="[chrom, value] in report.joint.contributions" :key="chrom">
+              <dt>{{ chrom }}</dt>
+              <dd>{{ value }}</dd>
+            </div>
+          </dl>
+        </details>
         <div v-for="line in report.joint.notes" :key="line" class="small">{{ line }}</div>
         <details v-if="report.joint.hashes.length">
           <summary>
@@ -783,6 +837,22 @@ fieldset:disabled label {
 .counts {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
   gap: 8px;
+}
+#kin-contributions dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr));
+  gap: 6px 14px;
+  font-variant-numeric: tabular-nums;
+}
+#kin-contributions dl div {
+  display: flex;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border);
+  padding: 6px 0;
+}
+#kin-contributions dd {
+  font-weight: 600;
+  margin: 0;
 }
 #kin-joint-report .counts {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 276px), 1fr));
