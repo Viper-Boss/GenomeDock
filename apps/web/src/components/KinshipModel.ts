@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import type { JointResult } from './KinshipJoint'
 import type { LinkageResult } from './KinshipLinkage'
 interface Marker {
   rsid: string
@@ -125,6 +126,7 @@ export function fixedPair(full: Panel, library: Panel[]): FixedPair | undefined 
 }
 type Status = 'ok' | 'individual_only' | 'missing' | 'mismatch' | 'identical' | 'incompatible' | 'insufficient'
 export interface Model extends Omit<Panel, 'markers' | 'builtin'> {
+  joint?: JointResult
   linkage?: LinkageResult
   subset?: Subset
   subset_status?: 'identical'
@@ -288,8 +290,8 @@ export function modelSummary(model: Model, assembly: string, trio: boolean, en: 
   const notes = [
     pair
       ? l(
-          'GD110 全部 110 个位点须通过质控。CPI 只采用预先固定的 GD22，每条常染色体一个标记。其余 88 个不累计。',
-          'All 110 GD110 sites must pass quality checks. CPI uses only the fixed GD22 subset, one site per autosome. The other 88 are excluded.',
+          'GD110 全部 110 个位点须通过质控。基础 CPI 只采用预先固定的 GD22，每条常染色体一个标记。其余 88 个不累计。',
+          'All 110 GD110 sites must pass quality checks. Baseline CPI uses only the fixed GD22 subset, one site per autosome. The other 88 are excluded.',
         )
       : multiple
         ? l(

@@ -6,6 +6,8 @@ import { Download, ShieldCheck, Play, Eraser, UsersRound } from 'lucide-vue-next
 import { api, ApiError } from '../api/client'
 import type { FileRecord, ReferenceRecord } from '../api/types'
 import { summary, type Comparison } from '../components/KinshipReport'
+import KinshipJoint from '../components/KinshipJoint.vue'
+import type { JointStudy } from '../components/KinshipJoint'
 import KinshipLinkage from '../components/KinshipLinkage.vue'
 import { permitsLinkage, type LinkageInput } from '../components/KinshipLinkage'
 import FrequencyLibrary from '../components/FrequencyLibrary.vue'
@@ -27,12 +29,22 @@ const fixed = ref<FixedPair>()
 const linked = ref(false),
   linkConsent = ref(false)
 const linkage = ref<LinkageInput>()
+const whole = ref(false),
+  jointConsent = ref(false),
+  joint = ref<JointStudy>()
+function setJoint(data?: JointStudy) {
+  joint.value = data
+  jointConsent.value = false
+}
+watch(whole, () => setJoint(), { flush: 'sync' })
 function setLinkage(data?: LinkageInput) {
   linkage.value = data
   linkConsent.value = false
 }
 watch(linked, () => setLinkage(), { flush: 'sync' })
 function selectPanel(p?: Panel, pair?: FixedPair) {
+  whole.value = false
+  setJoint()
   linked.value = false
   setLinkage()
   panel.value = p
@@ -51,11 +63,24 @@ const loading = ref(false),
   saving = ref(false)
 const failure = ref(''),
   pdfFailure = ref(false)
-const result = ref<{ data: Comparison; date: Date; fixed?: FixedPair; linkage?: LinkageInput }>()
+const result = ref<{
+  data: Comparison
+  date: Date
+  fixed?: FixedPair
+  linkage?: LinkageInput
+  joint?: JointStudy
+}>()
 const report = computed(
   () =>
     result.value &&
-    summary(result.value.data, locale.value === 'en', result.value.date, result.value.fixed, result.value.linkage),
+    summary(
+      result.value.data,
+      locale.value === 'en',
+      result.value.date,
+      result.value.fixed,
+      result.value.linkage,
+      result.value.joint,
+    ),
 )
 const ready = computed(
   () =>
@@ -67,6 +92,7 @@ const ready = computed(
       selected.value.every((id, i) => !id || consent.value[i]) &&
       (minor.value === 'none' || (minor.value === 'child' && guardian.value)) &&
       purpose.value &&
+      (!whole.value || (!linked.value && permitsLinkage(fixed.value) && joint.value && jointConsent.value)) &&
       (!linked.value || (permitsLinkage(fixed.value) && linkage.value && linkConsent.value)) &&
       (!modelEnabled.value || (panel.value && modelConsent.value && populationConsent.value))
     ),
@@ -87,6 +113,7 @@ function revoke() {
   minor.value = ''
   guardian.value = false
   purpose.value = false
+  jointConsent.value = false
   linkConsent.value = false
   modelConsent.value = false
   populationConsent.value = false
@@ -106,7 +133,10 @@ watch(
   },
   { flush: 'sync' },
 )
-watch([selected, reference, modelEnabled, panel, linked, linkage], revoke, { deep: true, flush: 'sync' })
+watch([selected, reference, modelEnabled, panel, linked, linkage, whole, joint], revoke, {
+  deep: true,
+  flush: 'sync',
+})
 watch(
   minor,
   () => {
@@ -114,10 +144,14 @@ watch(
   },
   { flush: 'sync' },
 )
-watch([consent, minor, guardian, purpose, modelConsent, populationConsent, linkConsent], invalidate, {
-  deep: true,
-  flush: 'sync',
-})
+watch(
+  [consent, minor, guardian, purpose, modelConsent, populationConsent, linkConsent, jointConsent],
+  invalidate,
+  {
+    deep: true,
+    flush: 'sync',
+  },
+)
 async function load() {
   if (loading.value) return
   clear()
@@ -174,6 +208,7 @@ async function run() {
         ...(third_id ? { third_id, consent_third: consent.value[2] } : {}),
         minor: minor.value === 'none' ? 'none' : 'authorized',
         research_only: purpose.value,
+        ...(whole.value && joint.value ? { joint: joint.value.input, confirm_joint: jointConsent.value } : {}),
         ...(linked.value && linkage.value ? { linkage: linkage.value, confirm_linkage: linkConsent.value } : {}),
         ...(modelEnabled.value && panel.value
           ? { panel_id: panel.value.id, confirm_model: modelConsent.value && populationConsent.value }
@@ -211,8 +246,8 @@ async function run() {
           )))
     )
       throw new Error()
-    summary(data, false, date, fixed.value, linkage.value)
-    result.value = { data, date, fixed: fixed.value, linkage: linkage.value }
+    summary(data, false, date, fixed.value, linkage.value, joint.value)
+    result.value = { data, date, fixed: fixed.value, linkage: linkage.value, joint: joint.value }
     await nextTick()
     if (ticket === generation) document.getElementById('kin-report')?.focus()
   } catch (e) {
@@ -365,7 +400,7 @@ async function download() {
             <template v-if="fixed">
               <template v-if="permitsLinkage(fixed)">
                 <label class="check">
-                  <input id="kin-ld" v-model="linked" type="checkbox" :disabled="busy || saving" />
+                  <input id="kin-ld" v-model="linked" type="checkbox" :disabled="busy || saving || whole" />
                   {{
                     l(
                       '两位点连锁研究（LD 与重组率，可选）',
@@ -380,12 +415,28 @@ async function download() {
                   :disabled="busy || saving"
                   @change="setLinkage"
                 />
+                <label class="check">
+                  <input type="checkbox" id="kin-joint" v-model="whole" :disabled="busy || saving || linked" />
+                  {{
+                    l(
+                      'GD110 全面板联合模型（一阶近似，与两位点研究二选一）',
+                      'GD110 joint model (first-order approximation, alternative to the two-site study)',
+                    )
+                  }}
+                </label>
+                <KinshipJoint
+                  v-if="whole"
+                  :pair="fixed"
+                  :key="fixed.full.id"
+                  :disabled="busy || saving"
+                  @change="setJoint"
+                />
               </template>
               <div class="muted small" v-else>
                 {{
                   l(
-                    '两位点连锁研究仅适用于 GD110 单个人群，合并人群不支持。',
-                    'Linkage requires a single GD110 cohort. Pooled populations are unsupported.',
+                    '连锁与联合模型仅适用于 GD110 单个人群，合并人群不支持。',
+                    'Linkage studies require a single GD110 cohort. Pooled populations are unsupported.',
                   )
                 }}
               </div>
@@ -450,8 +501,8 @@ async function download() {
               {{
                 fixed
                   ? l(
-                      '同意仅对预设的 22 个位点按独立假设计算 CPI，另 88 个不累计。假设随机婚配且替代家长无亲缘关系，未建模突变、分型错误或人群结构。',
-                      'I agree to CPI for the 22 fixed markers only, assuming independence, random mating and an unrelated alternative parent. The other 88 are excluded. Mutations, call errors and population structure are unmodeled.',
+                      '同意基础模型仅对预设的 22 个位点按独立假设计算 CPI，另 88 个不计入基础指数。假设随机婚配且替代家长无亲缘关系，未建模突变、分型错误或人群结构。',
+                      'I agree to baseline CPI for the 22 fixed markers only, assuming independence, random mating and an unrelated alternative parent. The other 88 are excluded. Mutations, call errors and population structure are unmodeled.',
                     )
                   : multiple
                     ? l(
@@ -462,6 +513,15 @@ async function download() {
                         '我同意使用简化模型。假设位点独立、随机婚配、替代家长无亲缘关系。未考虑突变、分型错误和人群分层。指数不能作为亲子概率。',
                         'I agree to the simplified model assuming independent markers, random mating and an unrelated alternative parent. Mutation, calling error and population structure are unmodeled. Indices are not parentage probabilities.',
                       )
+              }}
+            </label>
+            <label class="check" v-if="whole">
+              <input type="checkbox" id="kin-joint-consent" :disabled="!joint" v-model="jointConsent" />
+              {{
+                l(
+                  '已获授权并核实位点、人群、样本来源和图谱。接受一阶马尔可夫近似、双亲同图谱与染色体间独立假设。联合指数不得与 GD22 或其他指数叠加。',
+                  'I verified permission, sites, cohort, sample source and map. I accept a first-order Markov approximation, a shared parental map and independent chromosomes. Never combine this index with GD22 or other indices.',
+                )
               }}
             </label>
             <label class="check" v-if="linked">
@@ -553,6 +613,27 @@ async function download() {
               'AF is population ALT frequency. Calculations use unrounded values.',
             )
           }}</small>
+        </details>
+      </section>
+      <section class="model-card stack" v-if="report.joint" id="kin-joint-report">
+        <h3>{{ report.joint.title }}</h3>
+        <strong class="notice warn">{{ report.joint.warning }}</strong>
+        <div v-if="report.joint.metrics.length" class="counts">
+          <div v-for="[name, value] in report.joint.metrics" :key="name">
+            <span>{{ name }}</span
+            ><b>{{ value }}</b>
+          </div>
+        </div>
+        <div v-for="line in report.joint.notes" :key="line" class="small">{{ line }}</div>
+        <details v-if="report.joint.hashes.length">
+          <summary>
+            {{
+              l('相邻位点汇总、遗传图距与图谱压缩包指纹', 'Aggregate, genetic distance and map archive digests')
+            }}
+          </summary>
+          <div class="stack">
+            <code v-for="[label, hash] in report.joint.hashes" :key="label">{{ label }} SHA-256 {{ hash }}</code>
+          </div>
         </details>
       </section>
       <section class="model-card stack" v-if="report.linkage" id="kin-ld-report">
@@ -702,6 +783,12 @@ fieldset:disabled label {
 .counts {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
   gap: 8px;
+}
+#kin-joint-report .counts {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 276px), 1fr));
+}
+#kin-joint-report .counts b {
+  font-size: 18px;
 }
 .counts div {
   padding: 13px;

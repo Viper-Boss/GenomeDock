@@ -6,10 +6,20 @@ import { summary } from '../components/KinshipReport'
 import { i18n } from '../i18n'
 import { fixedPair, parsePanel, template, type Model } from '../components/KinshipModel'
 import { linkageTemplate, parseLinkage, type LinkageInput, type LinkageResult } from '../components/KinshipLinkage'
+import { jointTemplate, parseJoint, type JointResult } from '../components/KinshipJoint'
 import { pdf } from '../components/KinshipPdf'
 import { PDFDocument } from 'pdf-lib'
 
-const mocks = vi.hoisted(() => ({ post: vi.fn(), get: vi.fn() }))
+const mocks = vi.hoisted(() => ({ post: vi.fn(), get: vi.fn(), offline: false }))
+vi.mock('../stores/app', () => ({
+  useApp: () => ({
+    usage: {
+      get offline() {
+        return mocks.offline
+      },
+    },
+  }),
+}))
 vi.mock('../api/client', () => ({ api: mocks, ApiError: class extends Error {} }))
 const stats = { records: 7, eligible: 4, unsupported: 0, filtered: 1, low_quality: 1, missing: 1, unpaired: 1 }
 const pairs = { comparable: 3, ibs0: 1, ibs1: 1, ibs2: 1, trio_comparable: 0, mendel_errors: 0, known_ibs0: 0 }
@@ -172,6 +182,36 @@ const ldResult: LinkageResult = {
   pi: 1.5,
 }
 const ldReport = { ...gdReport, model: { ...gdModel, population: ldPanel.population, linkage: ldResult } }
+const jointInput = jointTemplate(ldPair)
+jointInput.release = 'private-release'
+jointInput.source = 'private-source'
+jointInput.pairs.forEach((p) => {
+  p.counts = [110, 40, 40, 10]
+})
+const jointStudy = { input: jointInput, archive: 'f'.repeat(64) }
+const jointResult: JointResult = {
+  sha256: 'a'.repeat(64),
+  map_sha256: 'b'.repeat(64),
+  log10_cpi: -5.5,
+  markers: 110,
+  chromosomes: 22,
+  pairs: 88,
+  n: 200,
+  min_count: 10,
+  max_r2: 1 / 225,
+  max_theta: 0.45,
+  min_theta: 0.01,
+  by_chromosome: Array(22).fill(-0.25),
+}
+const jointReport = { ...gdReport, model: { ...gdModel, population: ldPanel.population, joint: jointResult } }
+const mapInfo = {
+  offline: false,
+  supported: true,
+  ready: false,
+  sha256: jointStudy.archive,
+  release: 'demo',
+  source: 'private-map',
+}
 let app: ReturnType<typeof createApp>, host: HTMLDivElement
 const el = (id: string) => host.querySelector<HTMLInputElement>('#kin-' + id)!
 const change = (id: string, value: string) => {
@@ -187,6 +227,7 @@ const click = async (...ids: string[]) => {
 }
 beforeEach(async () => {
   vi.resetAllMocks()
+  mocks.offline = false
   const items = ['a', 'b', 'c'].map((id) => ({
     id,
     format: 'vcf_gz',
@@ -321,37 +362,40 @@ it('renders two PDF pages for a full 22-autosome trio without exposing private i
     )
   try {
     for (const english of [true, false])
-      for (const mode of ['single', 'multi', 'none', 'gd110', 'linkage']) {
+      for (const mode of ['single', 'multi', 'none', 'gd110', 'linkage', 'joint']) {
         const enabled = mode !== 'none'
         fake.fillText.mockClear()
         const data = summary(
-          mode === 'linkage'
-            ? ldReport
-            : mode === 'gd110'
-              ? gdReport
-              : mode === 'multi'
-                ? expandedData
-                : enabled
-                  ? panelData
-                  : {
-                      ...trio,
-                      chromosomes: 22,
-                      per_chromosome: [
-                        ...trio.per_chromosome,
-                        ...Array.from({ length: 21 }, (_, index) => ({
-                          chrom: String(index + 2),
-                          comparable: 0,
-                          ibs0: 0,
-                          trio_comparable: 0,
-                          mendel_errors: 0,
-                          known_ibs0: 0,
-                        })),
-                      ],
-                    },
+          mode === 'joint'
+            ? jointReport
+            : mode === 'linkage'
+              ? ldReport
+              : mode === 'gd110'
+                ? gdReport
+                : mode === 'multi'
+                  ? expandedData
+                  : enabled
+                    ? panelData
+                    : {
+                        ...trio,
+                        chromosomes: 22,
+                        per_chromosome: [
+                          ...trio.per_chromosome,
+                          ...Array.from({ length: 21 }, (_, index) => ({
+                            chrom: String(index + 2),
+                            comparable: 0,
+                            ibs0: 0,
+                            trio_comparable: 0,
+                            mendel_errors: 0,
+                            known_ibs0: 0,
+                          })),
+                        ],
+                      },
           english,
           new Date(),
-          mode === 'linkage' ? ldPair : mode === 'gd110' ? fixed : undefined,
+          mode === 'joint' || mode === 'linkage' ? ldPair : mode === 'gd110' ? fixed : undefined,
           mode === 'linkage' ? ldInput : undefined,
+          mode === 'joint' ? jointStudy : undefined,
         )
         const blob = await pdf(data)
         const doc = await PDFDocument.load(
@@ -364,13 +408,21 @@ it('renders two PDF pages for a full 22-autosome trio without exposing private i
             }),
           ),
         )
-        expect(doc.getPageCount()).toBe(mode === 'linkage' ? 3 : 2)
+        expect(doc.getPageCount()).toBe(mode === 'joint' || mode === 'linkage' ? 3 : 2)
         expect(fake.fillText.mock.calls.map((c) => c[0]).join('')).not.toContain('private-')
         expect(fake.fillText.mock.calls.some((c) => c[0].includes('ISFG'))).toBe(true)
         const page = fake.fillText.mock.calls.map((c) => c[0]).join(' ')
         expect(page.includes('Panel SHA-256')).toBe(enabled)
         if (enabled) {
-          if (mode === 'linkage') {
+          if (mode === 'joint') {
+            expect(page).toContain('GD110 log10(CPI)')
+            expect(page).toContain('GD22 CPI')
+            expect(page).toContain(english ? 'First-order approximation' : '一阶近似')
+            expect(page).toContain('cM SHA-256')
+            expect(page).toContain('ZIP SHA-256')
+            expect(page).not.toContain(ldPanel.population)
+            expect(page).not.toContain(ldInput.rsids[0])
+          } else if (mode === 'linkage') {
             expect(page).toContain('LD SHA-256')
             expect(page).toContain(english ? 'Joint PI' : '两位点联合 PI')
             expect(page).toContain('GD22 CPI')
@@ -711,4 +763,107 @@ it('checks linkage metrics, only with full-panel and subset QC, and never change
     summary({ ...ldReport, model: { ...fail, linkage: undefined } }, true, new Date(), ldPair, ldInput).linkage
       ?.metrics,
   ).toEqual([])
+})
+
+async function chooseJoint(status = mapInfo) {
+  mocks.post.mockResolvedValueOnce([ldPanel, ldCore])
+  await click('model')
+  await vi.waitFor(() => expect(el('panel').querySelector('option[value="' + ldPanel.id + '"]')).toBeTruthy())
+  change('panel', ldPanel.id)
+  await nextTick()
+  expect(el('joint').checked).toBe(false)
+  expect(mocks.post).toHaveBeenCalledTimes(1)
+  mocks.post.mockResolvedValueOnce(status)
+  await click('joint')
+  await vi.waitFor(() => expect(el('map-check').disabled).toBe(false))
+  expect(el('ld').disabled).toBe(true)
+  expect(mocks.post).toHaveBeenLastCalledWith(
+    '/api/v1/recombination',
+    { action: 'status', assembly: ldPanel.assembly },
+    expect.any(AbortSignal),
+  )
+}
+it('downloads the public map only by request and requires separate full-model consent', async () => {
+  await chooseJoint()
+  mocks.post.mockResolvedValueOnce({ ...mapInfo, ready: true })
+  await click('map-download')
+  await vi.waitFor(() => expect(el('map-ready')).toBeTruthy())
+  expect(mocks.post).toHaveBeenLastCalledWith(
+    '/api/v1/recombination',
+    { action: 'download', assembly: ldPanel.assembly },
+    expect.any(AbortSignal),
+  )
+  expect(el('joint-consent').disabled).toBe(true)
+  const input = el('joint-file')
+  Object.defineProperty(input, 'files', {
+    value: [{ name: 'private.json', size: 15000, text: async () => JSON.stringify(jointInput) }],
+  })
+  input.dispatchEvent(new Event('change'))
+  await vi.waitFor(() => expect(el('joint-consent').disabled).toBe(false))
+  await click('consent-a', 'consent-b', 'adult', 'purpose', 'population-consent', 'model-consent', 'run')
+  expect(mocks.post).toHaveBeenCalledTimes(3)
+  mocks.post.mockResolvedValueOnce(jointReport)
+  await click('joint-consent', 'run')
+  await vi.waitFor(() => expect(el('joint-report')).toBeTruthy())
+  expect(mocks.post).toHaveBeenLastCalledWith(
+    '/api/v1/kinship',
+    expect.objectContaining({ confirm_joint: true, joint: jointInput }),
+    expect.any(AbortSignal),
+  )
+  expect(el('joint-report').textContent).toContain('-5.5')
+  expect(el('index').textContent).toContain('GD22 CPI')
+  expect(el('report').textContent).not.toContain('private')
+  await vi.waitFor(() => expect(el('joint').disabled).toBe(false))
+  await click('joint')
+  expect(el('joint-report')).toBeNull()
+  expect(el('ld').disabled).toBe(false)
+})
+it.each([true, false])('blocks downloads when either offline signal is set (app offline %s)', async (offline) => {
+  mocks.offline = offline
+  await chooseJoint({ ...mapInfo, offline: !offline })
+  expect(el('map-download').disabled).toBe(true)
+  await click('map-download')
+  expect(mocks.post).toHaveBeenCalledTimes(2)
+})
+it('refuses empty templates, duplicate or reordered edges, invalid cohort, missing origin or wrong marginal counts', () => {
+  expect(() => jointTemplate(fixed)).toThrow()
+  const parse = (x: unknown) => parseJoint(JSON.stringify(x), ldPair)
+  expect(parse(jointInput).input).toEqual(jointInput)
+  expect(() => parse(jointTemplate(ldPair))).toThrow()
+  const pairs = jointInput.pairs
+  for (const patch of [
+    { source: '' },
+    { population: 'AFR' },
+    { release: ' ' },
+    { sample: 'private' },
+    { pairs: pairs.slice(0, 87) },
+    { pairs: [...pairs].reverse() },
+    { pairs: [pairs[1], ...pairs.slice(1)] },
+    { pairs: [{ ...pairs[0], counts: [110, 41, 39, 10] }, ...pairs.slice(1)] },
+    { pairs: [{ ...pairs[0], counts: [100, 50, 50, 0] }, ...pairs.slice(1)] },
+  ])
+    expect(() => parse({ ...jointInput, ...patch })).toThrow()
+})
+it('validates the chromosome log sum independently from GD22 and refuses failed quality or ambiguous models', () => {
+  const calc = (m: Model) => summary({ ...jointReport, model: m }, true, new Date(), ldPair, undefined, jointStudy)
+  const result = calc(jointReport.model)
+  expect(result.joint?.metrics[0]).toEqual(['GD110 log10(CPI)', '-5.5'])
+  expect(result.model?.metrics).toEqual(summary(gdReport, true, new Date(), fixed).model?.metrics)
+  for (const patch of [
+    { n: 201 },
+    { map_sha256: 'private' },
+    { pairs: 87 },
+    { min_count: 0 },
+    { max_theta: 0.6 },
+    { max_r2: 0 },
+    { log10_cpi: 1 },
+    { by_chromosome: [-5.5] },
+  ]) {
+    expect(() => calc({ ...jointReport.model, joint: { ...jointResult, ...patch } })).toThrow()
+  }
+  expect(() => calc({ ...jointReport.model, linkage: ldResult })).toThrow()
+  expect(() => summary(jointReport, true, new Date(), ldPair)).toThrow()
+  const missing = { ...jointReport.model, subset: undefined, subset_status: 'identical' as const }
+  expect(() => calc(missing)).toThrow()
+  expect(calc({ ...missing, joint: undefined }).joint?.metrics).toEqual([])
 })

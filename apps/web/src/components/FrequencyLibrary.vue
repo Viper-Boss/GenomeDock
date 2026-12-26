@@ -162,8 +162,8 @@ function sample() {
     <legend>{{ l('本地人群频率库', 'Local population frequencies') }}</legend>
     <small class="muted">{{
       l(
-        'GD110 需全部通过质控，只有预设的 GD22 子集参与 CPI，另外 88 个位点不累计。',
-        'GD110 requires all sites to pass quality checks. Only the fixed GD22 subset enters CPI. The other 88 sites are excluded.',
+        'GD110 需全部通过质控。基础模型只累计 GD22 子集，另 88 个位点不计入 GD22 CPI。',
+        'GD110 requires all sites to pass quality checks. The baseline CPI uses only GD22 and excludes the other 88 sites.',
       )
     }}</small>
     <div class="filters">

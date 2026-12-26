@@ -20,6 +20,7 @@ use tokio::{
     process::{Child, ChildStdout, Command},
 };
 
+mod joint;
 mod linkage;
 mod model;
 #[cfg(test)]
@@ -52,6 +53,9 @@ pub struct Request {
     linkage: Option<linkage::Input>,
     #[serde(default)]
     confirm_linkage: bool,
+    joint: Option<joint::Input>,
+    #[serde(default)]
+    confirm_joint: bool,
 }
 
 fn invalid() -> AppError {
@@ -73,7 +77,9 @@ impl Request {
             || !self.research_only
             || self.panel_id.is_some() != self.confirm_model
             || self.linkage.is_some() != self.confirm_linkage
-            || (self.confirm_linkage && !self.confirm_model)
+            || self.joint.is_some() != self.confirm_joint
+            || (self.confirm_joint && self.confirm_linkage)
+            || ((self.confirm_linkage || self.confirm_joint) && !self.confirm_model)
             || matches!(self.minor, Minor::Unauthorized)
             || (self.third_id.is_some() && !self.consent_third)
         {
@@ -412,6 +418,7 @@ async fn analyze(
     reference_id: &str,
     panel_id: Option<&str>,
     linkage: Option<&linkage::Input>,
+    joint: Option<&joint::Input>,
 ) -> AppResult<Value> {
     let reference = references::get(app, reference_id).await?;
     if reference.validation_status != ValidationStatus::Verified {
@@ -432,6 +439,11 @@ async fn analyze(
         None
     };
     let mut evidence = model::Evidence::for_panel(panel.as_ref(), linkage)?;
+    if let Some(input) = joint {
+        let selected = panel.as_ref().ok_or_else(invalid)?;
+        let cm = crate::genome::recombination::positions(app, selected).await?;
+        evidence.joint = Some(input.prepare(selected, &cm)?);
+    }
     let engine = crate::vcf::engine(app).await?;
     let mut samples = Vec::new();
     let mut paths = Vec::new();
@@ -506,6 +518,7 @@ pub async fn compare(app: &App, req: Request) -> AppResult<Value> {
         &req.reference_id,
         req.panel_id.as_deref(),
         req.linkage.as_ref(),
+        req.joint.as_ref(),
     );
     tokio::select! {
         _ = app.shutdown.cancelled() => Err(AppError::new(ErrorCode::JobInterrupted)),
