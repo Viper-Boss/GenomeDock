@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Local-only genome workflow and bounded locus previews.
 pub mod explore;
+pub mod kinship;
+pub mod personal;
 mod window;
 use crate::{
     files,
@@ -54,7 +56,11 @@ async fn exact(app: &App, f: &FileRecord, id: &str) -> AppResult<PathBuf> {
     {
         return Err(mismatch());
     }
-    let path = app.policy.check_existing(Path::new(&r.fasta_path))?;
+    fasta_index(app, &r.fasta_path)
+}
+
+fn fasta_index(app: &App, fasta: &str) -> AppResult<PathBuf> {
+    let path = app.policy.check_existing(Path::new(fasta))?;
     let fai = PathBuf::from(format!("{}.fai", path.display()));
     if fai.is_symlink()
         || !app.policy.check_existing(&fai)?.is_file()
