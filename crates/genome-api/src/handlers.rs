@@ -366,6 +366,13 @@ pub async fn chain_install(State(s): State<ApiState>, Path(id): Path<String>) ->
 pub async fn gencode(State(s): State<ApiState>, Path(rid): Path<String>) -> ApiResult<Value> {
     Ok(Json(genome_service::genes::gencode::offer(&s.app, &rid).await?))
 }
+pub async fn frequencies(
+    State(s): State<ApiState>,
+    Json(q): Json<genome_service::genome::frequencies::Request>,
+) -> Result<Response, ApiError> {
+    let data = genome_service::genome::frequencies::handle(&s.app, q).await?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
+}
 pub async fn profiles(
     State(s): State<ApiState>,
     Json(q): Json<genome_service::genome::personal::Request>,
