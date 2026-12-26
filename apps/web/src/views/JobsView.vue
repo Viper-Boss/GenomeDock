@@ -160,7 +160,15 @@ async function retry() {
             <dt>{{ t('jobs.stage') }}</dt><dd>{{ job.stage ?? '—' }}</dd>
             <dt>{{ t('jobs.input') }}</dt><dd>{{ job.input_file_id ?? '—' }}</dd>
             <dt>{{ t('jobs.output') }}</dt><dd>{{ job.result?.output_file_id ?? (job.output_redacted ? '•••' : '—') }}</dd>
-            <dt>{{ t('jobs.written') }}</dt><dd class="num">{{ bytes(job.bytes_written) }}</dd>
+            <template v-if="job.kind === 'clinvar_annotate' && job.result?.bytes">
+              <dt>{{ t('jobs.written') }}</dt><dd class="num">{{ bytes(job.result.bytes) }}</dd>
+            </template>
+            <template v-else-if="job.kind.startsWith('clinvar_')">
+              <dt>{{ locale === 'en' ? 'Processed' : '已处理' }}</dt><dd class="num">{{ bytes(job.bytes_written) }}</dd>
+            </template>
+            <template v-else>
+              <dt>{{ t('jobs.written') }}</dt><dd class="num">{{ bytes(job.bytes_written) }}</dd>
+            </template>
             <dt>{{ t('jobs.created') }}</dt><dd>{{ dateTime(job.created_at, locale) }}</dd>
             <dt>{{ t('jobs.elapsed') }}</dt><dd class="num">{{ elapsed(job.started_at, job.finished_at) }}</dd>
             <dt>{{ t('jobs.tools') }}</dt><dd class="small">{{ job.kind.startsWith('clinvar_') ? 'SQLite · ClinVar' : job.result?.tool_id || (job.kind==='vcf_stats'||job.kind==='vcf_filter' ? 'bcftools' : job.kind==='sha256' ? 'SHA-256' : 'samtools') }}

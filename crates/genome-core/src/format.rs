@@ -309,7 +309,7 @@ pub fn has_bgzf_eof(path: &Path) -> io::Result<bool> {
     Ok(tail == BGZF_EOF_BLOCK)
 }
 
-fn is_bgzf(head: &[u8]) -> bool {
+pub fn is_bgzf(head: &[u8]) -> bool {
     // gzip header with FEXTRA flag and a "BC" subfield of length 2
     head.len() >= 18 && head[3] & 0x04 != 0 && head[12] == b'B' && head[13] == b'C' && head[14] == 2 && head[15] == 0
 }

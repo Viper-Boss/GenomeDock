@@ -122,7 +122,15 @@ fn annotate(
         done,
     };
     let mut raw = BufReader::new(&mut meter);
-    let reader: Box<dyn Read> = if raw.fill_buf()?.starts_with(&[31, 139]) {
+    let head = raw.fill_buf()?;
+    // A truncated BGZF can end at a valid gzip member boundary.
+    if genome_core::format::is_bgzf(head) && !genome_core::format::has_bgzf_eof(source)? {
+        return Err(AppError::invalid(
+            "缺少 BGZF 结束标记，请确认源文件完整后重新导出",
+            "Missing BGZF end marker. Check the source and re-export a complete file.",
+        ));
+    }
+    let reader: Box<dyn Read> = if head.starts_with(&[31, 139]) {
         Box::new(flate2::read::MultiGzDecoder::new(raw))
     } else {
         Box::new(raw)
@@ -147,6 +155,9 @@ fn annotate(
             return Err(bad());
         }
         let row = line.trim_end_matches(['\r', '\n']);
+        if !first && row.starts_with("##fileformat=") {
+            return Err(bad());
+        }
         if first {
             if !row.starts_with("##fileformat=VCFv4.") {
                 return Err(bad());
@@ -178,7 +189,7 @@ fn annotate(
             writeln!(out, "{row}")?;
             continue;
         }
-        if row.starts_with('#') || row.split('\t').count() != columns {
+        if row.starts_with('#') || row.split('\t').count() != columns || row.split('\t').any(str::is_empty) {
             return Err(bad());
         }
         let mut it = row.splitn(9, '\t');
@@ -199,6 +210,7 @@ fn annotate(
             return Err(bad());
         }
         let sequence = |s: &str| s.len() <= 10000 && s.bytes().all(|b| b"ACGTacgt".contains(&b));
+        let valid_ref = sequence(reference);
         let ref_upper = reference.to_ascii_uppercase();
         counts.records += 1;
         for f in &mut fields {
@@ -214,7 +226,7 @@ fn annotate(
                 }
             }
             counts.alleles += 1;
-            let supported = sequence(reference) && sequence(a) && !a.eq_ignore_ascii_case(reference);
+            let supported = valid_ref && sequence(a) && !a.eq_ignore_ascii_case(reference);
             let hits = if supported {
                 evidence(db, chr, pos, &ref_upper, &a.to_ascii_uppercase())?
             } else {
@@ -323,4 +335,42 @@ pub(crate) async fn execute(ctx: &Ctx, input: PathBuf, output: PathBuf) -> FResu
         result["output_file_id"] = json!(f.id);
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn truncated_bgzf_at_member_boundary_is_not_a_complete_vcf() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("synthetic.vcf.gz");
+        let mut out = tempfile::tempfile().unwrap();
+        let text =
+            b"##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n1\t1\t.\tA\t<DEL>\t.\tPASS\t.\n";
+        let mut encoder = flate2::GzBuilder::new()
+            .extra(vec![66, 67, 2, 0, 0, 0])
+            .write(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(text).unwrap();
+        let mut bgzf = encoder.finish().unwrap();
+        let size = (bgzf.len() - 1) as u16;
+        bgzf[16..18].copy_from_slice(&size.to_le_bytes());
+        fs::write(&input, &bgzf).unwrap();
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE meta(data TEXT); INSERT INTO meta VALUES ('{}');")
+            .unwrap();
+        let mut run = || {
+            annotate(
+                &db,
+                "GRCh38",
+                &input,
+                &mut out,
+                &CancellationToken::new(),
+                Default::default(),
+            )
+        };
+        assert!(run().is_err());
+        bgzf.extend_from_slice(&genome_core::format::BGZF_EOF_BLOCK);
+        fs::write(&input, &bgzf).unwrap();
+        assert_eq!(run().unwrap()["counts"]["unsupported"], 1);
+    }
 }
