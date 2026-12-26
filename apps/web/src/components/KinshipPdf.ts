@@ -101,7 +101,9 @@ export async function pdf(r: Summary) {
   await finish(1)
   start()
   let y = 136
-  for (const row of [r.cols, ...r.chromRows]) {
+  // In panel mode one marker represents each chromosome. Including a row
+  // per chromosome would reveal per-marker results despite omitting PI.
+  for (const row of r.model ? [] : [r.cols, ...r.chromRows]) {
     const width = 515 / row.length
     if (row === r.cols) rect(40, y, 515, 18, pale)
     row.forEach((s, i) =>
@@ -110,7 +112,23 @@ export async function pdf(r: Summary) {
     y += 18
     rect(40, y, 515, 1, pale)
   }
-  paragraphs(r.notes.slice(3), y + 24)
+  if (r.model) {
+    const m = r.model
+    text(m.title, 40, 161, 16, accent, 515, true)
+    text(m.coverage, 40, 186, 12, muted)
+    text(m.badge, 40, 212, 11, '#904200')
+    m.metrics.forEach(([name, value], i) => {
+      const x = 40 + i * 257
+      rect(x, 232, 250, 60, pale)
+      text(name, x + 10, 253, 10, muted)
+      text(value, x + 10, 278, 18, ink, 230, true)
+    })
+    const top = m.metrics.length ? 321 : 247
+    text('Panel SHA-256   ' + m.sha256, 40, top, 10, muted)
+    paragraphs([...m.notes, ...r.notes.slice(3).filter((note) => note !== m.notes[5])], top + 36)
+  } else {
+    paragraphs(r.notes.slice(3), y + 24)
+  }
   await finish(2)
   return new Blob([new Uint8Array(await doc.save())], { type: 'application/pdf' })
 }

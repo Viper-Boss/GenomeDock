@@ -4,6 +4,7 @@ import { createApp, nextTick } from 'vue'
 import KinshipView from './KinshipView.vue'
 import { summary } from '../components/KinshipReport'
 import { i18n } from '../i18n'
+import { parsePanel, template, type Model } from '../components/KinshipModel'
 import { pdf } from '../components/KinshipPdf'
 import { PDFDocument } from 'pdf-lib'
 
@@ -28,6 +29,36 @@ const trio = {
   ...counts,
   third: { ...stats, unpaired: 2 },
   per_chromosome: [{ chrom: 'chr1', ...counts }],
+}
+const panel = { ...template, id: 'a'.repeat(64), sha256: 'a'.repeat(64), builtin: false }
+const model: Model = {
+  ...panel,
+  status: 'ok',
+  expected: 2,
+  complete: 2,
+  log10_cpi: Math.log10(4),
+  rows: panel.markers.map((m) => ({
+    rsid: m.rsid,
+    chrom: 'chr' + m.chromosome,
+    pos: m.pos,
+    alt_frequency: m.ac / m.an,
+    numerator: 0.5,
+    denominator: 0.25,
+    pi: 2,
+  })),
+}
+const panelData = {
+  ...pair,
+  model,
+  chromosomes: 2,
+  represented: 2,
+  left: { ...stats, eligible: 2, records: 2, unpaired: 0, filtered: 0, low_quality: 0, missing: 0 },
+  right: { ...stats, eligible: 2, records: 2, unpaired: 0, filtered: 0, low_quality: 0, missing: 0 },
+  comparable: 2,
+  ibs0: 0,
+  ibs1: 2,
+  ibs2: 0,
+  per_chromosome: ['chr1', 'chr2'].map((chrom) => ({ ...pairs, chrom, ibs0: 0, ibs1: 1, ibs2: 0, comparable: 1 })),
 }
 let app: ReturnType<typeof createApp>, host: HTMLDivElement
 const el = (id: string) => host.querySelector<HTMLInputElement>('#kin-' + id)!
@@ -177,45 +208,135 @@ it('renders two PDF pages for a full 22-autosome trio without exposing private i
       'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
     )
   try {
-    for (const english of [true, false]) {
-      fake.fillText.mockClear()
-      const data = summary(
-        {
-          ...trio,
-          chromosomes: 22,
-          per_chromosome: [
-            ...trio.per_chromosome,
-            ...Array.from({ length: 21 }, (_, index) => ({
-              chrom: String(index + 2),
-              comparable: 0,
-              ibs0: 0,
-              trio_comparable: 0,
-              mendel_errors: 0,
-              known_ibs0: 0,
-            })),
-          ],
-        },
-        english,
-        new Date(),
-      )
-      const blob = await pdf(data)
-      const doc = await PDFDocument.load(
-        new Uint8Array(
-          await new Promise<ArrayBuffer>((resolve, reject) => {
-            const reader = new FileReader()
-            reader.onload = () => resolve(reader.result as ArrayBuffer)
-            reader.onerror = () => reject(reader.error)
-            reader.readAsArrayBuffer(blob)
-          }),
-        ),
-      )
-      expect(doc.getPageCount()).toBe(2)
-      expect(fake.fillText.mock.calls.map((c) => c[0]).join('')).not.toContain('private-')
-      expect(fake.fillText.mock.calls.some((c) => c[0].includes('ISFG'))).toBe(true)
-      expect(fake.fillText.mock.calls.every((c) => c[2] === 812 || c[2] < 791)).toBe(true)
-    }
+    for (const english of [true, false])
+      for (const enabled of [true, false]) {
+        fake.fillText.mockClear()
+        const data = summary(
+          enabled
+            ? panelData
+            : {
+                ...trio,
+                chromosomes: 22,
+                per_chromosome: [
+                  ...trio.per_chromosome,
+                  ...Array.from({ length: 21 }, (_, index) => ({
+                    chrom: String(index + 2),
+                    comparable: 0,
+                    ibs0: 0,
+                    trio_comparable: 0,
+                    mendel_errors: 0,
+                    known_ibs0: 0,
+                  })),
+                ],
+              },
+          english,
+          new Date(),
+        )
+        const blob = await pdf(data)
+        const doc = await PDFDocument.load(
+          new Uint8Array(
+            await new Promise<ArrayBuffer>((resolve, reject) => {
+              const reader = new FileReader()
+              reader.onload = () => resolve(reader.result as ArrayBuffer)
+              reader.onerror = () => reject(reader.error)
+              reader.readAsArrayBuffer(blob)
+            }),
+          ),
+        )
+        expect(doc.getPageCount()).toBe(2)
+        expect(fake.fillText.mock.calls.map((c) => c[0]).join('')).not.toContain('private-')
+        expect(fake.fillText.mock.calls.some((c) => c[0].includes('ISFG'))).toBe(true)
+        const page = fake.fillText.mock.calls.map((c) => c[0]).join(' ')
+        expect(page.includes('Panel SHA-256')).toBe(enabled)
+        if (enabled) {
+          expect(page).toContain('log10(CPI)')
+          expect(page).not.toContain('A/B IBS0')
+          expect(page).not.toContain(panel.markers[0].rsid)
+          expect(page).not.toContain(panel.population)
+          expect(page).not.toContain(panel.release)
+          expect(page).not.toContain(panel.source)
+        }
+        expect(fake.fillText.mock.calls.every((c) => c[2] === 812 || c[2] < 791)).toBe(true)
+      }
   } finally {
     source.mockRestore()
     png.mockRestore()
   }
+})
+
+it('requires explicit panel choice, model assumptions and population consent and clears state on a panel change', async () => {
+  mocks.post.mockResolvedValueOnce([panel])
+  await click('model')
+  await vi.waitFor(() => expect(el('panel')?.querySelector('option[value="' + panel.id + '"]')).toBeTruthy())
+  expect(el('panel').value).toBe('')
+  change('panel', panel.id)
+  await nextTick()
+  await click('consent-a', 'consent-b', 'adult', 'purpose', 'run')
+  expect(el('run').disabled).toBe(true)
+  await click('model-consent', 'run')
+  expect(mocks.post).toHaveBeenCalledTimes(1)
+  mocks.post.mockResolvedValueOnce(panelData)
+  await click('population-consent', 'run')
+  await vi.waitFor(() => expect(el('index')).toBeTruthy())
+  expect(mocks.post).toHaveBeenLastCalledWith(
+    '/api/v1/kinship',
+    expect.objectContaining({ panel_id: panel.id, confirm_model: true }),
+    expect.any(AbortSignal),
+  )
+  expect(el('index').textContent).toContain('log10(CPI)')
+  change('panel', '')
+  await nextTick()
+  expect(el('report')).toBeNull()
+  expect(el('run').disabled).toBe(true)
+  expect(el('model-consent').checked).toBe(false)
+})
+it('rejects unsupported inputs and inconsistent likelihoods and withholds failed calculations', () => {
+  expect(parsePanel(JSON.stringify(template))).toEqual(template)
+  for (const p of [
+    { ...template, name: 'private' },
+    { ...template, markers: [...template.markers, template.markers[0]] },
+    { ...template, markers: [{ ...template.markers[0], sample: 'private' }] },
+    { ...template, markers: [{ ...template.markers[0], ac: 0 }] },
+  ]) {
+    expect(() => parsePanel(JSON.stringify(p))).toThrow()
+  }
+  expect(() => summary({ ...panelData, model: { ...model, log10_cpi: 100 } }, false, new Date())).toThrow()
+  expect(() => summary({ ...panelData, model: { ...model, status: 'missing' } }, true, new Date())).toThrow()
+  const failed = summary(
+    { ...panelData, model: { ...model, complete: 1, status: 'missing', rows: [], log10_cpi: null } },
+    true,
+    new Date(),
+  )
+  expect(failed.model?.metrics).toHaveLength(0)
+  expect(failed.model?.badge).toContain('withheld')
+  expect(failed.model?.rows).toHaveLength(0)
+})
+
+it('requires explicit license confirmation before storing a local panel and confirmation before deleting it', async () => {
+  mocks.post.mockResolvedValueOnce([])
+  await click('model')
+  await vi.waitFor(() => expect(el('add').closest('fieldset')?.disabled).toBe(false))
+  await click('add')
+  const file = el('import-file')
+  expect(file).toBeTruthy()
+  Object.defineProperty(file, 'files', {
+    value: [{ name: 'local-fixture.json', size: 433, text: async () => JSON.stringify(template) }],
+  })
+  file.dispatchEvent(new Event('change'))
+  await vi.waitFor(() => expect(el('import')?.disabled).toBe(true))
+  expect(mocks.post).toHaveBeenCalledTimes(1)
+  mocks.post.mockResolvedValueOnce(panel)
+  await click('licensed', 'import')
+  await vi.waitFor(() => expect(el('remove')).toBeTruthy())
+  expect(mocks.post).toHaveBeenLastCalledWith('/api/v1/frequencies', {
+    action: 'import',
+    panel: template,
+    licensed: true,
+  })
+  await click('remove')
+  expect(mocks.post).toHaveBeenCalledTimes(2)
+  await click('remove-confirm')
+  expect(mocks.post).toHaveBeenLastCalledWith('/api/v1/frequencies', { action: 'delete', id: panel.id })
+  expect(el('panel').value).toBe('')
+  expect(el('run').disabled).toBe(true)
 })
