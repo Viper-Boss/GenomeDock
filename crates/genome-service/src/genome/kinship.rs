@@ -419,7 +419,7 @@ async fn analyze(app: &App, ids: &[&str], reference_id: &str, panel_id: Option<&
     } else {
         None
     };
-    let mut evidence = model::Evidence::default();
+    let mut evidence = model::Evidence::for_panel(panel.as_ref())?;
     let engine = crate::vcf::engine(app).await?;
     let mut samples = Vec::new();
     let mut paths = Vec::new();

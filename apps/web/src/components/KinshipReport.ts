@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { modelSummary, type Model } from './KinshipModel'
+import { modelSummary, type Model, type FixedPair } from './KinshipModel'
 type Stats = Record<
   'records' | 'eligible' | 'filtered' | 'missing' | 'low_quality' | 'unsupported' | 'unpaired',
   number
@@ -31,7 +31,7 @@ export interface Comparison {
 }
 
 // Only aggregate numbers, fixed labels and a locally generated date reach the PDF.
-export function summary(r: Comparison, en: boolean, finished: Date) {
+export function summary(r: Comparison, en: boolean, finished: Date, pair?: FixedPair) {
   const l = (zh: string, english: string) => (en ? english : zh)
   const metrics: [keyof Stats, string][] = [
     ['records', l('读取记录', 'Records read')],
@@ -130,7 +130,22 @@ export function summary(r: Comparison, en: boolean, finished: Date) {
     l('遗传不一致', 'Mendel errors'),
     'A/C IBS0',
   ]
-  const model = r.model ? modelSummary(r.model, r.assembly, trio, en) : null
+  if (
+    pair &&
+    (!r.model ||
+      r.chromosomes !== 22 ||
+      (r.model.status === 'individual_only' &&
+        (r.identical ||
+          r.ibs0 !== 0 ||
+          r.mendel_errors !== 0 ||
+          r.per_chromosome.some(
+            (chr) =>
+              chr.comparable !==
+              pair.full.markers.filter((m) => String(m.chromosome) === chr.chrom.replace(/^chr/, '')).length,
+          ))))
+  )
+    throw new Error('Invalid GD110 quality summary')
+  const model = r.model ? modelSummary(r.model, r.assembly, trio, en, pair) : null
   const notes = [
     l(
       'A 为子代，B 为待比较的父或母。IBS 表示基因型共有的等位基因数。每栏统计相应的位点数。',

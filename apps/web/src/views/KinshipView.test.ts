@@ -4,7 +4,7 @@ import { createApp, nextTick } from 'vue'
 import KinshipView from './KinshipView.vue'
 import { summary } from '../components/KinshipReport'
 import { i18n } from '../i18n'
-import { parsePanel, template, type Model } from '../components/KinshipModel'
+import { fixedPair, parsePanel, template, type Model } from '../components/KinshipModel'
 import { pdf } from '../components/KinshipPdf'
 import { PDFDocument } from 'pdf-lib'
 
@@ -86,6 +86,64 @@ const expandedData = {
   chromosomes: 1,
   represented: 1,
   per_chromosome: [{ ...panelData.per_chromosome[0], ibs1: 2, comparable: 2 }],
+}
+const gd110 = {
+  ...expanded,
+  release: '1000G Phase 3 · GD110 v1',
+  markers: Array.from({ length: 110 }, (_, i) => ({
+    ...expanded.markers[0],
+    chromosome: 1 + Math.floor(i / 5),
+    pos: 100 + i,
+    rsid: 'rs' + (1000 + i),
+  })),
+}
+const gd22 = {
+  ...gd110,
+  id: 'd'.repeat(64),
+  sha256: 'd'.repeat(64),
+  release: '1000G Phase 3 · GD22 v1',
+  markers: gd110.markers.filter((_, i) => i % 5 === 2),
+}
+const fixed = fixedPair(gd110, [gd110, gd22])!
+const subset = {
+  release: gd22.release,
+  sha256: gd22.sha256,
+  excluded: 88,
+  rsids: gd22.markers.map((m) => m.rsid),
+  log10_cpi: 22 * Math.log10(2),
+}
+const gdModel: Model = {
+  ...expandedModel,
+  ...gd110,
+  subset,
+  expected: 110,
+  complete: 110,
+  rows: gd110.markers
+    .map((m, i) => ({
+      ...expandedModel.rows[0],
+      rsid: m.rsid,
+      chrom: 'chr' + m.chromosome,
+      pos: m.pos,
+      numerator: i % 5 === 2 ? 0.5 : 0.25,
+      pi: i % 5 === 2 ? 2 : 1,
+    }))
+    .reverse(),
+}
+const gdReport = {
+  ...expandedData,
+  model: gdModel,
+  chromosomes: 22,
+  represented: 22,
+  comparable: 110,
+  ibs1: 110,
+  left: { ...panelData.left, records: 110, eligible: 110 },
+  right: { ...panelData.right, records: 110, eligible: 110 },
+  per_chromosome: gd22.markers.map((m) => ({
+    ...expandedData.per_chromosome[0],
+    chrom: 'chr' + m.chromosome,
+    comparable: 5,
+    ibs1: 5,
+  })),
 }
 let app: ReturnType<typeof createApp>, host: HTMLDivElement
 const el = (id: string) => host.querySelector<HTMLInputElement>('#kin-' + id)!
@@ -236,31 +294,34 @@ it('renders two PDF pages for a full 22-autosome trio without exposing private i
     )
   try {
     for (const english of [true, false])
-      for (const mode of ['single', 'multi', 'none']) {
+      for (const mode of ['single', 'multi', 'none', 'gd110']) {
         const enabled = mode !== 'none'
         fake.fillText.mockClear()
         const data = summary(
-          mode === 'multi'
-            ? expandedData
-            : enabled
-              ? panelData
-              : {
-                  ...trio,
-                  chromosomes: 22,
-                  per_chromosome: [
-                    ...trio.per_chromosome,
-                    ...Array.from({ length: 21 }, (_, index) => ({
-                      chrom: String(index + 2),
-                      comparable: 0,
-                      ibs0: 0,
-                      trio_comparable: 0,
-                      mendel_errors: 0,
-                      known_ibs0: 0,
-                    })),
-                  ],
-                },
+          mode === 'gd110'
+            ? gdReport
+            : mode === 'multi'
+              ? expandedData
+              : enabled
+                ? panelData
+                : {
+                    ...trio,
+                    chromosomes: 22,
+                    per_chromosome: [
+                      ...trio.per_chromosome,
+                      ...Array.from({ length: 21 }, (_, index) => ({
+                        chrom: String(index + 2),
+                        comparable: 0,
+                        ibs0: 0,
+                        trio_comparable: 0,
+                        mendel_errors: 0,
+                        known_ibs0: 0,
+                      })),
+                    ],
+                  },
           english,
           new Date(),
+          mode === 'gd110' ? fixed : undefined,
         )
         const blob = await pdf(data)
         const doc = await PDFDocument.load(
@@ -279,7 +340,13 @@ it('renders two PDF pages for a full 22-autosome trio without exposing private i
         const page = fake.fillText.mock.calls.map((c) => c[0]).join(' ')
         expect(page.includes('Panel SHA-256')).toBe(enabled)
         if (enabled) {
-          if (mode === 'multi') {
+          if (mode === 'gd110') {
+            expect(page).toContain('GD22 CPI')
+            expect(page).toContain('GD22 SHA-256')
+            expect(page).toContain('88')
+            expect(page).not.toContain(gd22.markers[0].rsid)
+            expect(page).not.toContain(gd110.population)
+          } else if (mode === 'multi') {
             expect(page).not.toContain('log10(CPI)')
             expect(page).toContain(english ? 'Independence is unverified' : '独立性未经验证')
             expect(page).not.toContain(expanded.population)
@@ -465,4 +532,65 @@ it('accepts 128 preselected markers without any log calculation and rejects larg
   } finally {
     log.mockRestore()
   }
+})
+
+it('resolves the fixed subset before consent, with no post hoc selection from 110 PI values', async () => {
+  mocks.post.mockResolvedValueOnce([gd110, gd22])
+  await click('model')
+  await vi.waitFor(() => expect(el('panel').querySelector('option[value="' + gd110.id + '"]')).toBeTruthy())
+  change('panel', gd110.id)
+  await nextTick()
+  expect(el('subset-info').textContent).toContain('GD22')
+  await click('consent-a', 'consent-b', 'adult', 'purpose', 'population-consent', 'model-consent')
+  mocks.post.mockResolvedValueOnce(gdReport)
+  await click('run')
+  await vi.waitFor(() => expect(el('subset-hash')?.textContent).toContain(gd22.sha256))
+  expect(el('index').textContent).toContain('GD22 CPI')
+  const included = [...el('index').querySelectorAll('tbody tr')].filter((tr) =>
+    /^(Included|计入)$/.test(tr.lastElementChild?.textContent?.trim() ?? ''),
+  )
+  expect(included).toHaveLength(22)
+})
+it('verifies population, version, membership and count data of the GD22 library, and recomputes only the fixed terms', () => {
+  for (const altered of [
+    { ...gd22, builtin: false },
+    { ...gd22, assembly: 'GRCh37' as const },
+    { ...gd22, population: 'AFR' },
+    { ...gd22, release: 'later' },
+    { ...gd22, sha256: 'f'.repeat(64) },
+    { ...gd22, markers: gd22.markers.map((m) => ({ ...m, ac: m.ac + 1 })) },
+    { ...gd22, markers: gd22.markers.map((m) => ({ ...m, alt: 'T' })) },
+  ])
+    expect(() => fixedPair(gd110, [altered])).toThrow()
+  const log = vi.spyOn(Math, 'log10')
+  try {
+    const report = summary(gdReport, true, new Date(), fixed)
+    expect(log).toHaveBeenCalledTimes(22)
+    expect(report.model?.metrics[0]).toEqual(['GD22 CPI', '4194300'])
+    expect(report.model?.rows.filter((row) => row[row.length - 1] === 'Included')).toHaveLength(22)
+  } finally {
+    log.mockRestore()
+  }
+})
+it('withholds GD22 with identical profiles and rejects substituted or premature totals', () => {
+  const run = (m: Model) => summary({ ...gdReport, model: m }, true, new Date(), fixed)
+  expect(() => summary(gdReport, true, new Date())).toThrow()
+  for (const wrong of [
+    { ...subset, sha256: gd110.sha256 },
+    { ...subset, excluded: 87 },
+    { ...subset, release: 'v2' },
+    { ...subset, rsids: [...subset.rsids].reverse() },
+    { ...subset, rsids: gd110.markers.slice(0, 22).map((m) => m.rsid) },
+    { ...subset, log10_cpi: subset.log10_cpi + 1 },
+  ])
+    expect(() => run({ ...gdModel, subset: wrong })).toThrow()
+  expect(() => run({ ...gdModel, complete: 109, status: 'missing', rows: [] })).toThrow()
+  expect(() => run({ ...gdModel, rows: gdModel.rows.map((r) => ({ ...r, alt_frequency: 0.24 })) })).toThrow()
+  expect(() => run({ ...gdModel, subset: undefined })).toThrow()
+  const withheld = run({ ...gdModel, subset: undefined, subset_status: 'identical' })
+  expect(withheld.model?.metrics).toHaveLength(0)
+  expect(withheld.model?.badge).toContain('withheld')
+  expect(
+    run({ ...gdModel, subset: undefined, complete: 109, status: 'missing', rows: [] }).model?.metrics,
+  ).toHaveLength(0)
 })

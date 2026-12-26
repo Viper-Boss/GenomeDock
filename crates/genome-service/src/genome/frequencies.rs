@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Marker {
     pub rsid: String,
@@ -27,7 +27,7 @@ pub struct Input {
     pub source: String,
     pub markers: Vec<Marker>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Panel {
     pub id: String,
     pub sha256: String,
@@ -195,7 +195,7 @@ fn expand_snapshot() -> AppResult<Vec<Panel>> {
     Ok(panels)
 }
 
-fn builtins() -> AppResult<&'static [Panel]> {
+pub(super) fn builtins() -> AppResult<&'static [Panel]> {
     static PANELS: std::sync::OnceLock<Vec<Panel>> = std::sync::OnceLock::new();
     if let Some(panels) = PANELS.get() {
         return Ok(panels);
@@ -203,6 +203,37 @@ fn builtins() -> AppResult<&'static [Panel]> {
     let _ = PANELS.set(expand_snapshot()?);
     PANELS.get().map(Vec::as_slice).ok_or_else(invalid)
 }
+/// Resolve the subpanel from the immutable catalog before reading any sample.
+/// Never select markers from the observed calls or trust imported labels.
+/// Both releases must agree on every marker field, including counts.
+pub(super) fn gd22_subset(full: &Panel) -> AppResult<Option<&'static Panel>> {
+    if !full.builtin || full.release != "1000G Phase 3 · GD110 v1" || full.markers.len() != 110 {
+        return Ok(None);
+    }
+    let catalog = builtins()?;
+    if !catalog.contains(full) {
+        return Err(invalid());
+    }
+    let mut matches = catalog.iter().filter(|p| {
+        p.release == "1000G Phase 3 · GD22 v1"
+            && p.assembly == full.assembly
+            && p.population == full.population
+            && p.source == full.source
+    });
+    let subset = matches.next().ok_or_else(invalid)?;
+    if matches.next().is_some()
+        || subset.markers.len() != 22
+        || subset
+            .markers
+            .iter()
+            .zip(1..=22)
+            .any(|(m, chr)| m.chromosome != chr || !full.markers.contains(m))
+    {
+        return Err(invalid());
+    }
+    Ok(Some(subset))
+}
+
 fn decode(id: &str, data: &str) -> AppResult<Panel> {
     let input: Input = serde_json::from_str(data).map_err(|_| invalid())?;
     let (_, panel) = input.encode(false)?;
@@ -396,6 +427,48 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn gd110_links_only_to_its_exact_gd22_snapshot() {
+        let mut pairs = HashSet::new();
+        let mut ids = HashSet::new();
+        for full in builtins().unwrap() {
+            let sub = gd22_subset(full).unwrap();
+            if full.markers.len() != 110 {
+                assert!(sub.is_none());
+                continue;
+            }
+            let sub = sub.unwrap();
+            assert!(pairs.insert((&full.assembly, &full.population)));
+            assert!(ids.insert(&sub.id));
+            assert_eq!(sub.id, sub.sha256);
+            assert_eq!(sub.population, full.population);
+            assert_eq!(sub.assembly, full.assembly);
+            assert_eq!(sub.source, full.source);
+            assert_eq!(sub.release, "1000G Phase 3 · GD22 v1");
+            assert_eq!(sub.markers.len(), 22);
+            for (chr, m) in (1..=22).zip(&sub.markers) {
+                assert_eq!(m.chromosome, chr);
+                assert_eq!(
+                    full.markers.iter().filter(|n| n.rsid == m.rsid).collect::<Vec<_>>(),
+                    vec![m]
+                );
+            }
+            let mut modified = full.clone();
+            modified.builtin = false;
+            assert!(gd22_subset(&modified).unwrap().is_none());
+            modified.builtin = true;
+            modified.markers[0].ac += 1;
+            assert!(gd22_subset(&modified).is_err());
+            let mut spoof = full.clone();
+            spoof.population = "forged".into();
+            assert!(gd22_subset(&spoof).is_err());
+        }
+        assert_eq!(ids.len(), 62);
+        for assembly in ["GRCh37", "GRCh38"] {
+            assert_eq!(pairs.iter().filter(|(a, _)| a.as_str() == assembly).count(), 31);
+        }
+    }
+
     #[test]
     fn malformed_or_tampered_panels_rejected() {
         let input = example();

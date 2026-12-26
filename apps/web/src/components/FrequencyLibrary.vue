@@ -4,10 +4,19 @@ import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, ApiError } from '../api/client'
 import { isPooled, samplingLabel } from './FrequencyLabels'
-import { sharesChromosome, parsePanel, template, type Panel, type PanelInput } from './KinshipModel'
+import {
+  fixedPair,
+  isGd110,
+  type FixedPair,
+  sharesChromosome,
+  parsePanel,
+  template,
+  type Panel,
+  type PanelInput,
+} from './KinshipModel'
 
 defineProps<{ disabled: boolean }>()
-const emit = defineEmits<{ select: [panel: Panel | undefined] }>()
+const emit = defineEmits<{ select: [panel: Panel | undefined, pair?: FixedPair] }>()
 const { locale } = useI18n()
 const l = (zh: string, en: string) => (locale.value === 'en' ? en : zh)
 const panels = ref<Panel[]>([])
@@ -57,7 +66,18 @@ function choose(id: string) {
     candidate.value = undefined
     licensed.value = false
   }
-  emit('select', current.value)
+  error.value = ''
+  try {
+    const p = current.value
+    emit('select', p, p ? fixedPair(p, panels.value) : undefined)
+  } catch {
+    selected.value = ''
+    emit('select', undefined)
+    error.value = l(
+      '无法核对同版本、同人群的内置 GD22 子集。请刷新频率库。',
+      'Cannot verify the matching built-in GD22 subset. Refresh the panel list.',
+    )
+  }
 }
 async function change(action: 'import' | 'list' | 'delete') {
   const panel = candidate.value
@@ -140,6 +160,12 @@ function sample() {
 <template>
   <fieldset class="stack library" :disabled="busy || disabled" :aria-busy="busy">
     <legend>{{ l('本地人群频率库', 'Local population frequencies') }}</legend>
+    <small class="muted">{{
+      l(
+        'GD110 需全部通过质控，只有预设的 GD22 子集参与 CPI，另外 88 个位点不累计。',
+        'GD110 requires all sites to pass quality checks. Only the fixed GD22 subset enters CPI. The other 88 sites are excluded.',
+      )
+    }}</small>
     <div class="filters">
       <label class="field"
         >{{ l('参考版本', 'Assembly') }}
@@ -194,7 +220,15 @@ function sample() {
       </select>
     </label>
     <template v-if="current">
-      <div v-if="sharesChromosome(current)" class="notice">
+      <div id="kin-subset-info" v-if="isGd110(current)" class="notice">
+        {{
+          l(
+            '采用同一参考版本和人群的内置 GD22，每条常染色体一个标记。其余位点可能连锁，不能累乘 110 个 PI。',
+            'The built-in GD22 uses the same build and cohort, with one marker per autosome. Other sites may be linked. Never combine all 110 PIs.',
+          )
+        }}
+      </div>
+      <div v-else-if="sharesChromosome(current)" class="notice">
         {{
           l(
             '同一染色体含多个标记，独立性未经验证。只显示单个位点 PI，不合并 CPI。',
