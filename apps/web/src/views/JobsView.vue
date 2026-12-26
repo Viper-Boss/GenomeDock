@@ -7,6 +7,7 @@ import { FileText, ListChecks, RotateCcw, Square } from 'lucide-vue-next'
 import JobStateTag from '../components/JobState.vue'
 import JobProgress from '../components/JobProgress.vue'
 import CopyText from '../components/CopyText.vue'
+import QualitySummary from '../components/QualitySummary.vue'
 import ReportModal from '../components/ReportModal.vue'
 import { api } from '../api/client'
 import type { Job, JobEvent, JobReportRecord } from '../api/types'
@@ -136,6 +137,7 @@ async function retry() {
             <button v-if="['failed', 'cancelled', 'interrupted'].includes(job.state)" class="btn sm" @click="retry"><RotateCcw :size="14" />{{ t('common.retry') }}</button>
             <button v-for="rep in reports" :key="rep.id" class="btn sm primary" @click="openReport = rep"><FileText :size="14" />{{ t('tools.viewReport') }}: {{ rep.title }}</button>
           </div>
+          <QualitySummary :job="job" />
           <dl class="kv">
             <dt>ID</dt><dd class="mono small">{{ job.id }}</dd>
             <dt>{{ t('jobs.stage') }}</dt><dd>{{ job.stage ?? '—' }}</dd>

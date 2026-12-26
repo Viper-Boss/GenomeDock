@@ -20,6 +20,7 @@ import {
   Workflow,
 } from 'lucide-vue-next'
 import FormatTag from '../components/FormatTag.vue'
+import ResearchSpace from '../components/ResearchSpace.vue'
 import ToolRunnerModal from '../components/ToolRunnerModal.vue'
 import { api, requestId } from '../api/client'
 import type {
@@ -42,7 +43,7 @@ const app = useApp()
 const live = useLive()
 
 const isEn = computed(() => locale.value === 'en')
-const activeTab = ref<'plugins' | 'builtin' | 'workflows'>((route.query.tab as any) || (route.query.kind ? 'builtin' : 'plugins'))
+const activeTab = ref<'plugins' | 'builtin' | 'workflows' | 'research'>((route.query.tab as any) || (route.query.kind ? 'builtin' : 'plugins'))
 const files = ref<FileRecord[]>([])
 const filesTotal = ref(0)
 const fileSearch = ref('')
@@ -194,9 +195,10 @@ function tierLabel(tier: string) {
       <button :class="{ active: activeTab === 'plugins' }" @click="activeTab = 'plugins'">{{ t('tools.tabPlugins') }}</button>
       <button :class="{ active: activeTab === 'builtin' }" @click="activeTab = 'builtin'">{{ t('tools.tabBuiltin') }}</button>
       <button :class="{ active: activeTab === 'workflows' }" @click="activeTab = 'workflows'">{{ t('tools.tabWorkflows') }}</button>
+      <button :class="{active:activeTab==='research'}" @click="activeTab='research'">{{ isEn ? 'Research preview' : '研究预览' }}</button>
     </div>
-
-    <form class="row wrap" style="margin: 12px 0" @submit.prevent="loadFiles">
+    <ResearchSpace v-if="activeTab==='research'" />
+    <form v-else class="row wrap" style="margin: 12px 0" @submit.prevent="loadFiles">
       <input v-model="fileSearch" class="input" :placeholder="t('common.search')" :aria-label="t('common.search')" />
       <button class="btn sm" type="submit">{{ t('common.search') }}</button>
       <span v-if="filesTotal > files.length" class="muted small">{{ t('vcf.listLimit') }}</span>
