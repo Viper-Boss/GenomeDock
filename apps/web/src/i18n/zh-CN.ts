@@ -118,7 +118,7 @@ export default {
     cram_to_bam: 'CRAM → BAM', bam_to_cram: 'BAM → CRAM', to_fastq: '提取 FASTQ', bam_to_sam: 'BAM → SAM', sam_to_bam: 'SAM → BAM',
     vcf_bgzip: 'VCF → BGZF VCF', index: '生成索引', faidx: 'FASTA 索引', quickcheck: '快速检查', flagstat: 'Flagstat 统计',
     stats: '测序统计', coverage: '覆盖度', sha256: 'SHA-256 校验', reference_import: '导入参考基因组', extract: '解压',
-    clinvar_update: '更新 ClinVar', clinvar_annotate: 'VCF 批量注释', clinvar_import: 'ClinVar 本地建库', tool_run: '生信插件', tool_install: '安装工具',
+    clinvar_update: '更新 ClinVar', clinvar_annotate: 'VCF 批量注释', gene_import: '本地基因索引', clinvar_import: 'ClinVar 本地建库', tool_run: '生信插件', tool_install: '安装工具',
   },
   kindDesc: {
     realign: '在本机恢复主读段，重新比对到新参考。需要两份已校验的 FASTA，目标总长度上限为 40 亿碱基。',

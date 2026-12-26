@@ -4,6 +4,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChartColumn, Download, Search } from 'lucide-vue-next'
 import type { Job } from '../api/types'
+import { bins as labels, report, html } from './qcExport'
 import { summarize, type Coverage } from './genomeSummary'
 
 const props = defineProps<{ jobs: Job[] }>()
@@ -20,7 +21,25 @@ const rows = computed(
 const max = computed(
   () => summary.value?.rows.reduce((n: number, r: Coverage) => Math.max(n, r.mean_depth), 1) ?? 1,
 )
-const labels = ['1–4', '5–9', '10–19', '20–29', '30–49', '≥50']
+const exporting = ref(false),
+  failure = ref(false)
+async function download(format: 'pdf' | 'html') {
+  if (!summary.value || exporting.value) return
+  failure.value = false
+  exporting.value = true
+  try {
+    const data = report(summary.value, locale.value === 'en')
+    const blob =
+      format === 'pdf'
+        ? await (await import('./qcPdf')).pdf(data)
+        : new Blob([html(data)], { type: 'text/html;charset=utf-8' })
+    saveFile(blob, format)
+  } catch {
+    failure.value = true
+  } finally {
+    exporting.value = false
+  }
+}
 function save() {
   const s = summary.value
   if (!s) return
@@ -36,9 +55,12 @@ function save() {
     })),
     depth_bins: labels,
   }
+  saveFile(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), 'json')
+}
+function saveFile(blob: Blob, format: string) {
   const a = document.createElement('a')
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }))
-  a.download = 'GenomeDock-WGS-QC.json'
+  a.href = URL.createObjectURL(blob)
+  a.download = 'GenomeDock-WGS-QC.' + format
   a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 1000)
 }
@@ -50,6 +72,24 @@ function save() {
       <span class="tag ok">{{ l('结构检查通过', 'Quickcheck passed') }}</span
       ><span class="spacer" />
       <button class="btn sm" @click="save"><Download :size="14" />{{ l('导出摘要', 'Export JSON') }}</button>
+    </div>
+    <div class="row wrap small">
+      <button
+        class="btn sm"
+        v-for="ext in ['pdf', 'html'] as const"
+        :key="ext"
+        :disabled="exporting"
+        @click="download(ext)"
+      >
+        <Download :size="14" />{{ l('导出 ', 'Export ') + ext.toUpperCase() }}
+      </button>
+      <span class="muted">{{
+        l(
+          '仅在本地生成，序列以编号代替，最多列出前 200 条。',
+          'Generated locally with sequence numbers. First 200 rows included.',
+        )
+      }}</span>
+      <span role="alert" v-if="failure">{{ l('导出失败，请重试。', 'Export failed. Please retry.') }}</span>
     </div>
     <div class="kpis">
       <div>

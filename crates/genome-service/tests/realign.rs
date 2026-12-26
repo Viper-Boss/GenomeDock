@@ -282,6 +282,7 @@ async fn exercise(app: &Arc<App>, req: &CreateJobRequest, seq: &str, digest: &st
         start: 91,
         end: 305,
         reference_id: req.reference_id.clone().unwrap(),
+        gene_index: None,
         vcf_id: None,
     };
     assert!(genome::window(app, &id, window()).await.is_err());

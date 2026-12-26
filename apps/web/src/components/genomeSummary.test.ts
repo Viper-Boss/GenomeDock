@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { expect, it } from 'vitest'
+import { report, html } from './qcExport'
 import { summarize } from './genomeSummary'
 import type { Job } from '../api/types'
 
@@ -62,4 +63,20 @@ it('requires the registered realignment output for downstream QC', () => {
   expect(summarize(jobs)?.depth).toBe(8)
   jobs[4].result.output_file_id = 'another'
   expect(summarize(jobs)).toBeNull()
+})
+
+it('keeps identifiers and markup out of standalone reports and discloses limits', () => {
+  const s = summarize(sample())!
+  s.rows = Array(201).fill({ ...s.rows[0], name: '<script>secret</script>' })
+  s.samtools = 'private/path'
+  s.finished = 'secret'
+  s.histogram = null
+  const data = report(s, true)
+  expect(data.rows).toHaveLength(200)
+  expect(data.limit).toContain('200')
+  expect(data.bars).toEqual([])
+  const content = html(data)
+  expect(content).toContain("default-src 'none'")
+  expect(content).not.toMatch(/secret|private|script>|https?:|NaN/)
+  expect(html(report(s, false))).toContain('序列覆盖')
 })

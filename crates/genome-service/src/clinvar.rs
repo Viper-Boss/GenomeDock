@@ -87,8 +87,60 @@ fn chrom(s: &str) -> &str {
         v => v,
     }
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Region {
+    sha256: String,
+    assembly: String,
+    chrom: String,
+    start: u32,
+    end: u32,
+}
+fn browse(base: &Path, q: Region) -> AppResult<Value> {
+    let chr = chrom(&q.chrom);
+    if chr.is_empty()
+        || chr.len() > 128
+        || !chr.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        || q.start == 0
+        || q.end < q.start
+        || q.end - q.start >= 20000
+    {
+        return Err(AppError::invalid(
+            "请检查染色体和区间（最多 20,000 bp）",
+            "Check chromosome and range (up to 20,000 bp)",
+        ));
+    }
+    let (db, _) = batch::validate(base, &q.sha256, &q.assembly)?;
+    // Keep unsupported symbolic and very long alleles out of exact lookup.
+    let mut stmt = db
+        .prepare(
+            "SELECT DISTINCT pos,ref,alt FROM evidence WHERE chrom=? AND pos BETWEEN ? AND ?
+         AND length(ref) BETWEEN 1 AND 10000 AND length(alt) BETWEEN 1 AND 10000
+         AND ref NOT GLOB '*[^ACGTN]*' AND alt NOT GLOB '*[^ACGTN]*'
+         ORDER BY pos,ref,alt LIMIT 101",
+        )
+        .map_err(AppError::internal)?;
+    let mut rows = stmt
+        .query_map(params![chr, q.start, q.end], |r| {
+            Ok(json!({"pos":r.get::<_,u32>(0)?,"reference":r.get::<_,String>(1)?,"alternate":r.get::<_,String>(2)?}))
+        })
+        .map_err(AppError::internal)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(AppError::internal)?;
+    let more = rows.len() > 100;
+    rows.truncate(100);
+    Ok(json!({"rows":rows,"more":more}))
+}
+pub async fn region(app: &App, q: Region) -> AppResult<Value> {
+    let base = app.cfg.private_dir();
+    tokio::task::spawn_blocking(move || browse(&base, q))
+        .await
+        .map_err(AppError::internal)?
+}
 fn query(db: &Connection, q: Lookup) -> AppResult<Vec<Value>> {
-    if metadata(db)?["assembly"] != q.assembly {
+    let m = metadata(db)?;
+    if m["assembly"] != q.assembly || m["sha256"] != q.sha256 || m["source"] != "ClinVar" {
         return Err(AppError::new(ErrorCode::ReferenceMismatch));
     }
     if q.pos == 0
@@ -149,10 +201,10 @@ pub async fn lookup(app: &App, q: Lookup) -> AppResult<Vec<Value>> {
         .map_err(AppError::internal)?
 }
 
-struct Meter {
-    file: File,
-    hash: Sha256,
-    done: Arc<AtomicU64>,
+pub(crate) struct Meter {
+    pub(crate) file: File,
+    pub(crate) hash: Sha256,
+    pub(crate) done: Arc<AtomicU64>,
 }
 impl Read for Meter {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -353,12 +405,46 @@ mod tests {
         Ok((dir, digest))
     }
     #[test]
+    fn region_does_not_offer_unsupported_alleles() {
+        let data = format!("{VCF}1\t44\t125\tA\t<DEL>\t.\t.\tALLELEID=3\n");
+        let (tmp, sha256) = fixture(data.as_bytes(), &CancellationToken::new()).unwrap();
+        let out = browse(
+            tmp.path(),
+            Region {
+                sha256,
+                assembly: "GRCh37".into(),
+                chrom: "1".into(),
+                start: 44,
+                end: 44,
+            },
+        )
+        .unwrap();
+        assert_eq!(out["rows"], json!([]));
+    }
+    #[test]
     fn evidence_is_assembly_and_allele_specific() {
         let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         gzip.write_all(VCF.as_bytes()).unwrap();
         let bytes = gzip.finish().unwrap();
         let (tmp, sha) = fixture(&bytes, &CancellationToken::new()).unwrap();
         let db = open(tmp.path(), &sha).unwrap();
+        let range = |a: &str, start, end| {
+            browse(
+                tmp.path(),
+                Region {
+                    sha256: sha.clone(),
+                    assembly: a.into(),
+                    chrom: "chr1".into(),
+                    start,
+                    end,
+                },
+            )
+        };
+        assert!(range("GRCh38", 42, 43).is_err());
+        assert!(range("GRCh37", 42, 41).is_err());
+        assert!(range("GRCh37", 1, 20001).is_err());
+        assert_eq!(range("GRCh37", 42, 43).unwrap()["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(range("GRCh37", 43, 43).unwrap()["rows"][0]["pos"], 43);
         let find = |version: &str, pos, alt: &str| {
             query(
                 &db,

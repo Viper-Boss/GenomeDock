@@ -103,6 +103,7 @@ str_enum!(
         Sha256 = "sha256",
         ClinvarUpdate = "clinvar_update",
         ClinvarAnnotate = "clinvar_annotate",
+        GeneImport = "gene_import",
         ClinvarImport = "clinvar_import",
         ReferenceImport = "reference_import",
         Extract = "extract",
@@ -118,6 +119,7 @@ impl JobKind {
             self,
             JobKind::ClinvarUpdate
                 | JobKind::ClinvarAnnotate
+                | JobKind::GeneImport
                 | JobKind::ClinvarImport
                 | JobKind::CramToBam
                 | JobKind::BamToCram

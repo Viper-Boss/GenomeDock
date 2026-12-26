@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Index local GTF and GTF.gz exon records per reference. Search gene symbols and IDs and view transcript tracks in the local browser.
+- Export aggregate QC as bilingual PDF or self-contained HTML in the selected language. Keep full sequence summaries in JSON.
+- Browse local ClinVar releases by interval or exact allele with review status, missing evidence and conflicts. No medical interpretation.
+
 - Add an experimental genome workspace for one-click local BAM/CRAM analysis. Run structural checks, create missing indexes and assemble a depth, coverage and flag summary from the same workflow. Optionally realign to another verified reference before QC.
 - Browse bounded, indexed regions in an isolated local IGV.js viewer with optional MD5-checked BGZF VCF features. Export aggregate JSON without names or paths.
 

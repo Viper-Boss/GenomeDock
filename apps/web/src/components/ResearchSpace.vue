@@ -2,6 +2,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import ClinvarEvidence from './ClinvarEvidence.vue'
 import ClinvarLibrary from './ClinvarLibrary.vue'
 import FigureStudy from './FigureStudy.vue'
 const { locale } = useI18n()
@@ -12,6 +13,7 @@ const guardian = ref(false)
 </script>
 <template>
   <ClinvarLibrary />
+  <div class="card"><ClinvarEvidence /></div>
   <section class="research">
     <FigureStudy/>
     <div class="stack">

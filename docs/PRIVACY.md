@@ -11,6 +11,7 @@ GenomeDock 是在**你自己的电脑或 NAS 上**运行的开源软件，NAS �
 - 主数据库保存路径、文件头摘要和任务信息。开启断点后，应用数据目录 local-analysis 会保存含个人读段的分段、校验值和索引。它们未另行加密。成功后清理，取消、失败、中断时保留，可在任务中心清除。强制终止时输出目录也可能留下临时文件。请限制数据目录权限和备份范围。
 - ClinVar 索引只保存导入的公开记录子集及来源版本信息。建库路径会保留在本地任务记录中。查询通过本机或 NAS 的 POST 请求提交，不写入查询历史，不调用第三方服务。浏览器与 NAS 间请使用可信网络及加密连接。移除索引不会删除来源文件或清除任务历史。
 - BAM / CRAM 重新比对在输出目录临时保存私密的输入快照、参考、FASTQ、排序数据和新 BAM。合成的单一读组可保留样本名，结果和索引仍是个人数据。用受保护的本地目录，避免云同步或公开共享。强制退出后请检查 .realign-part- 临时目录。任务历史包含本地文件标识、参考摘要、比对前后计数和资源估算。手动导出的 JSON 仅含汇总指标，不含文件路径、样本名和哈希。请自行保管。
+- 基因搜索和证据查询通过鉴权 POST 发送给当前本机或 NAS，不向第三方提交关键词、坐标或等位基因。应用不保存检索历史。GTF 索引和任务记录在本地保存注释、版本、路径和文件摘要。移除索引保留导入记录和源文件。PDF 与静态 HTML 在浏览器本地生成，不加载外部资源。序列名以序号代替，报告仍含工具版本、时间和汇总指标，下载后由用户保管。
 - 基因组工作台在本地保存工作流、质控指标和染色体统计。导出的综合摘要用序号替代序列名称。浏览区间时，浏览器会通过已登录的本机或 NAS 服务读取重叠读段、质量、参考片段和可选变异。返回前删除原读名、配对信息和标签。应用私有目录短暂写入未加密的 .igv-window- 临时目录，正常结束后清除。响应禁止缓存，IGV.js 使用禁止联网的沙箱。读段本身仍属敏感信息，请保护终端、NAS 连接与截图。
 - 重新比对断点默认关闭。开启后会在应用私有目录保存含个人读段的分段 BAM 和 SHA-256 校验信息，应用不另行加密。取消、失败或中断后保留，成功后尝试自动清理，也可在任务中心「清除断点」。清除操作会影响共享同一断点的重试任务。以上处理无需上传。
 - 变异归一化和参考版本转换仅使用本地文件。任务保留输入、参考和映射文件的路径及摘要，输出目录内会暂存参考副本、个人 VCF 和排序文件。迁移新建的拒绝文件仍含源坐标、样本名及基因型，请与输出副本一起保护。强制退出时可能遗留 .vcf-part- 开头的目录。外部工具在本机运行，应用离线开关无法替代系统级网络隔离。
@@ -108,6 +109,7 @@ project; the maintainers never receive your data.
 - Explicit Ensembl chain downloads contact ftp.ensembl.org over HTTPS for the selected public mapping only. The service sees IP, time and direction. No personal file details, variants or reads are sent. Offline mode blocks new requests and allows verified cached copies.
 - Normalization and liftover use local inputs. Installing Picard may also download a missing Java runtime. No automatic chain downloads. Local jobs retain paths and digests. Staging files, outputs and source-coordinate rejects contain personal data. Protect these directories and check for temporary files after a crash.
 - Batch annotation runs locally. Temporary and output VCFs contain private variants, samples and genotypes without additional encryption. Job history includes file information, input SHA-256, release and aggregate counts. Protect the output directory and backups.
+- Gene and allele searches go only to your authenticated local service. GTF indexes and job history contain local annotation data, paths, versions and checksums. Removing an index preserves the source and job history. Offline PDF and HTML exports use sequence numbers and contain timestamps, tool version and aggregate metrics. Protect downloaded copies.
 - Local ClinVar queries use POST to your own service without a query history or external API. Import jobs retain local paths. Removing an index retains the original file and job history.
 
 Questions: [GitHub Issues](https://github.com/Viper-Boss/GenomeDock/issues).

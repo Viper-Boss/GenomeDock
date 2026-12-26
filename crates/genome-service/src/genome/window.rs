@@ -14,6 +14,7 @@ pub struct Window {
     pub chrom: String,
     pub start: u64,
     pub end: u64,
+    pub gene_index: Option<String>,
     pub vcf_id: Option<String>,
 }
 fn invalid() -> AppError {
@@ -111,6 +112,22 @@ async fn variants(
     let engine = crate::vcf::engine(app).await?;
     let header = capture(app, bcftools::view_header(&engine, &p)).await?;
     let text = std::str::from_utf8(&header).map_err(|_| mismatch())?;
+    let digest = genome_core::fasta::ContigDigest {
+        name: req.chrom.clone(),
+        length,
+        md5: md5.into(),
+    };
+    if let Some(a) = genome_core::dictionary::primary_assembly(&digest) {
+        for l in text.lines() {
+            if l.starts_with("##reference=") || l.starts_with("##assembly=") {
+                crate::clinvar::batch::check_build(l, a)?;
+            } else if let Some(contig) = l.strip_prefix("##contig=<") {
+                if let Some(build) = crate::transform::field(contig, "assembly") {
+                    crate::clinvar::batch::check_build(build, a)?;
+                }
+            }
+        }
+    }
     let mut hits = text
         .lines()
         .filter_map(|l| l.strip_prefix("##contig=<"))
@@ -193,6 +210,24 @@ pub async fn window(app: &App, id: &str, req: Window) -> AppResult<Value> {
     if seq.len() as u64 != req.end - req.start + 1 || !seq.bytes().all(|b| b.is_ascii_uppercase()) {
         return Err(mismatch());
     }
+    let dict = crate::references::contigs(app, &req.reference_id).await?;
+    let assembly = crate::genes::assembly(&dict).filter(|a| {
+        dict.iter()
+            .any(|r| r.name == req.chrom && genome_core::dictionary::matches_primary(a, r))
+    });
+    let genes = if let Some(id) = &req.gene_index {
+        crate::genes::track(
+            app,
+            id.clone(),
+            req.reference_id.clone(),
+            req.chrom.clone(),
+            req.start,
+            req.end,
+        )
+        .await?
+    } else {
+        Value::Null
+    };
     let track = if let Some(v) = &req.vcf_id {
         variants(app, v, &region, &req, md5, row.length, &seq).await?
     } else {
@@ -222,7 +257,7 @@ pub async fn window(app: &App, id: &str, req: Window) -> AppResult<Value> {
     let bam = capture(app, tools.sam().args(["view", "--no-PG", "-b"]).arg(&sam)).await?;
     let reference = format!(">{region} @len={}\n{seq}\n", row.length);
     Ok(
-        json!({"locus":region,"reads":count,"bam":STANDARD.encode(bam),"fasta":STANDARD.encode(reference),"variants":track}),
+        json!({"locus":region,"reads":count,"bam":STANDARD.encode(bam),"fasta":STANDARD.encode(reference),"variants":track,"assembly":assembly,"genes":genes}),
     )
 }
 
