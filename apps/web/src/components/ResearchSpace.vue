@@ -1,40 +1,46 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ClinvarEvidence from './ClinvarEvidence.vue'
 import ClinvarLibrary from './ClinvarLibrary.vue'
 import FigureStudy from './FigureStudy.vue'
 const { locale } = useI18n()
-const l = (zh:string,en:string) => locale.value === 'en' ? en : zh
-const consent = ref(false)
-const minors = ref(false)
-const guardian = ref(false)
+const l = (zh: string, en: string) => (locale.value === 'en' ? en : zh)
 </script>
 <template>
   <ClinvarLibrary />
   <div class="card"><ClinvarEvidence /></div>
   <section class="research">
-    <FigureStudy/>
+    <FigureStudy />
     <div class="stack">
       <article class="card stack">
-        <details class="small"><summary>{{ l('身高、体重、血型、发色与肤色','Height, weight, blood group, hair and skin colour') }}</summary>
-          {{ l('尚无经过验证的预测模块。年龄、环境和适用人群都会影响解释。不能凭少量位点确定临床血型。','No validated prediction module. Age, environment and population matter. A few sites cannot establish a clinical blood type.') }}
-        </details>
+        <strong>{{ l('常见遗传特征', 'Common inherited traits') }}</strong>
+        <span class="muted">{{
+          l('了解血型、发色和眼睛颜色的遗传背景。', 'Explore the genetics of blood groups, hair and eye colour.')
+        }}</span>
+        <router-link to="/traits">{{ l('查看遗传特征', 'Explore traits') }} →</router-link>
       </article>
       <article class="card stack">
-        <strong>{{ l('亲缘研究 · 授权预检','Relatedness · Consent checklist') }}</strong>
-        <label><input type="checkbox" v-model="consent"/> {{ l('每位参与者均知情并自愿授权，未秘密取样','All participants knowingly consented. No covert collection.') }}</label>
-        <label><input type="checkbox" v-model="minors" @change="guardian=false"/> {{ l('涉及未成年人','Minors involved') }}</label>
-        <label v-if="minors"><input type="checkbox" v-model="guardian"/> {{ l('已取得合法授权并保护儿童权益','Lawful authorization obtained and child welfare safeguarded') }}</label>
-        <div class="notice small" aria-live="polite">{{ !consent || (minors && !guardian) ? l('授权条件未满足。请勿收集或导入样本。','Consent incomplete. Do not collect or import samples.') : l('还需核验样本质量、参考版本、可比位点和不确定性。不能用于法律鉴定，有疑问请交正规机构复核。','Quality, assembly, comparable sites and uncertainty still need assessment. No legal identification. Seek accredited review.') }}</div>
-        <small class="muted">{{ l('仅演示流程，离开后清空。不读取样本，不计算亲缘关系。','Checklist only. Cleared on exit. No sample access or relatedness calculation.') }}</small>
+        <strong>{{ l('亲子关系研究', 'Parent–child research') }}</strong>
+        <span class="muted">{{
+          l(
+            '仅限知情授权的样本。比较双人位点或检查三人遗传一致性，无法判定亲子关系。',
+            'Consenting participants only. Compare a pair or check inheritance in a trio. Cannot determine parentage.',
+          )
+        }}</span>
+        <router-link to="/kinship">{{ l('进入亲缘研究', 'Open relatedness study') }} →</router-link>
       </article>
     </div>
   </section>
 </template>
 <style scoped>
-.research { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:18px;margin-top:18px }
-article { padding:20px }
-label,summary { cursor:pointer; font-size:14px }
+.research {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 18px;
+  margin-top: 18px;
+}
+article {
+  padding: 20px;
+}
 </style>

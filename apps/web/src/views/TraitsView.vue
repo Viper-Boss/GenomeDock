@@ -1,0 +1,299 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
+import { ArrowRight, BookOpen, Check, Dna, Droplet, Eye, Palette, Waves } from 'lucide-vue-next'
+import { topics, type Bilingual } from './TraitsLibrary'
+
+const { locale } = useI18n()
+const router = useRouter()
+const l = (zh: string, en: string) => (locale.value === 'en' ? en : zh)
+const translate = (pair: Bilingual) => l(...pair)
+const icons = { blood: Droplet, hair: Palette, eyes: Eye, texture: Waves }
+const topic = ref(topics[0])
+const index = ref(0)
+const answer = ref<boolean | null>(null)
+const sample = computed(() => topic.value.examples[index.value])
+
+function select(item: (typeof topics)[number]) {
+  if (item.id === topic.value.id) return
+  topic.value = item
+  index.value = 0
+  answer.value = null
+}
+</script>
+
+<template>
+  <div class="page traits">
+    <header class="page-head">
+      <div>
+        <h1 class="row wrap">
+          <BookOpen class="icon" aria-hidden="true" />{{ l('遗传特征探索', 'Inherited traits') }}
+          <span class="tag gray">{{ l('离线科普', 'Offline guide') }}</span>
+        </h1>
+        <p>
+          {{
+            l(
+              '选择一个特征，对照图例了解遗传和环境的影响。本页不读取个人样本，也不做个人预测。',
+              'Choose a trait to explore how genes and environment interact. This guide reads no samples and makes no personal predictions.',
+            )
+          }}
+        </p>
+      </div>
+    </header>
+    <div class="choices" role="group" :aria-label="l('选择特征', 'Choose a trait')">
+      <button
+        v-for="item in topics"
+        :key="item.id"
+        class="btn trait-choice"
+        :data-trait="item.id"
+        :aria-pressed="topic.id === item.id"
+        @click="select(item)"
+      >
+        <component :is="icons[item.id]" :size="19" aria-hidden="true" />{{ translate(item.label) }}
+      </button>
+    </div>
+    <div class="grid content">
+      <article class="card stack">
+        <h2 aria-live="polite">{{ translate(topic.title) }}</h2>
+        <p>{{ translate(topic.explanation) }}</p>
+        <div class="illustration">
+          <svg viewBox="0 0 210 150" width="210" aria-hidden="true">
+            <g v-if="topic.id === 'blood'">
+              <ellipse cx="105" cy="75" rx="70" ry="49" fill="#c73d55" />
+              <ellipse cx="105" cy="71" rx="68" ry="46" fill="#fa6572" />
+              <ellipse cx="105" cy="69" rx="41" ry="24" fill="#ce3b52" />
+              <ellipse cx="105" cy="76" rx="34" ry="17" fill="#e75368" />
+              <g
+                v-for="i in 10"
+                :key="i"
+                :transform="`translate(${105 + 70 * Math.cos((i * Math.PI) / 5)}, ${73 + 48 * Math.sin((i * Math.PI) / 5)})`"
+              >
+                <g v-if="sample.markers?.includes(i % 2 ? 'A' : 'B')">
+                  <rect
+                    x="-11"
+                    y="-11"
+                    width="22"
+                    height="22"
+                    :rx="i % 2 ? 11 : 4"
+                    :fill="i % 2 ? '#294aa2' : '#147963'"
+                    stroke="#fff"
+                    stroke-width="1.5"
+                  />
+                  <text text-anchor="middle" y="4.5" font-size="12" font-weight="700" fill="white">
+                    {{ i % 2 ? 'A' : 'B' }}
+                  </text>
+                </g>
+              </g>
+            </g>
+            <g v-else-if="topic.id === 'eyes'">
+              <circle cx="105" cy="75" r="63" :fill="sample.tint" stroke="#222c40" stroke-width="4" />
+              <path
+                v-for="n in 84"
+                :key="n"
+                :transform="`rotate(${(n * 360) / 84} 105 75)`"
+                :d="`M105 14 l2 ${18 + (n % 7) * 3}`"
+                :stroke="n % 3 ? '#fff' : '#222c40'"
+                opacity=".32"
+                stroke-width="2"
+              />
+              <circle cx="105" cy="75" r="27" fill="#16212f" />
+              <circle cx="83" cy="51" r="10" fill="#fff" opacity=".8" />
+            </g>
+            <g v-else :stroke="sample.tint ?? 'var(--deep)'" stroke-linecap="round" fill="none">
+              <path
+                v-for="i in 9"
+                :key="i"
+                :transform="`translate(${i * 13 + 40} 14)`"
+                :stroke-width="topic.id === 'hair' ? 9 : 4"
+                :d="
+                  topic.id === 'hair'
+                    ? 'M18 0 C18 65 -18 55 -18 122'
+                    : ['M0 0 V122', 'M0 0 C-32 35 32 87 0 122', 'M0 0 q-15 15 0 30 t0 30 t0 30 t0 30'][index]
+                "
+              />
+            </g>
+          </svg>
+          <div class="stack">
+            <span class="small muted">{{ l('切换示意图', 'Compare illustrations') }}</span>
+            <div class="row wrap">
+              <button
+                class="btn trait-example"
+                v-for="(item, i) in topic.examples"
+                :key="i"
+                :aria-pressed="i === index"
+                @click="index = i"
+              >
+                {{ translate(item.name) }}
+              </button>
+            </div>
+            <p aria-live="polite">{{ translate(sample.detail) }}</p>
+          </div>
+        </div>
+        <section class="limits">
+          <h3>{{ l('解读边界', 'Limits of interpretation') }}</h3>
+          <p>{{ translate(topic.limit) }}</p>
+        </section>
+      </article>
+
+      <aside class="stack">
+        <section class="card stack">
+          <h3 class="row">
+            <Dna class="icon" :size="19" aria-hidden="true" />{{
+              l('在本地档案中查看基因', 'Find genes in local profiles')
+            }}
+          </h3>
+          <div class="row wrap">
+            <button
+              v-for="gene in topic.genes"
+              :key="gene"
+              class="btn trait-gene"
+              @click="router.push({ path: '/profiles', state: { gene } })"
+            >
+              {{ gene }} <ArrowRight :size="14" aria-hidden="true" />
+            </button>
+          </div>
+          <p class="small muted">
+            {{
+              l(
+                '仅查看已获授权的档案。检索不到记录时，个人情况未知。人群研究结果不能直接用来判断个人特征。',
+                'Use authorised profiles only. Missing records leave the result unknown. Population findings cannot determine individual traits.',
+              )
+            }}
+          </p>
+        </section>
+        <section class="card stack">
+          <h3>{{ l('一分钟自测', 'Quick quiz') }}</h3>
+          <p>{{ translate(topic.quiz.question) }}</p>
+          <div class="row">
+            <button
+              class="btn trait-answer"
+              v-for="option in [true, false]"
+              :key="String(option)"
+              :aria-pressed="answer === option"
+              @click="answer = option"
+            >
+              <Check v-if="answer === option" :size="15" aria-hidden="true" />{{
+                option ? l('是', 'Yes') : l('否', 'No')
+              }}
+            </button>
+          </div>
+          <div role="status">
+            <p v-if="answer !== null" class="feedback">
+              <b>{{ answer === topic.quiz.correct ? l('答对了。', 'Correct. ') : l('再想想。', 'Try again. ') }}</b
+              >{{ translate(topic.quiz.why) }}
+            </p>
+          </div>
+        </section>
+      </aside>
+    </div>
+    <details class="card" :key="topic.id">
+      <summary>
+        {{ l('资料出处', 'Sources') }} · {{ translate(topic.label) }}
+        <span class="muted small">{{ l('本地资料版 1', 'Local edition 1') }}</span>
+      </summary>
+      <p class="small muted">
+        {{
+          l(
+            '仅展示可复制的网址，本页不会连接外部网站。',
+            'Addresses are shown for copying. This page does not connect to external sites.',
+          )
+        }}
+      </p>
+      <p v-for="source in topic.sources" :key="source.url">
+        {{ source.title }}<br /><code>{{ source.url }}</code>
+      </p>
+    </details>
+  </div>
+</template>
+
+<style scoped>
+.traits {
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.icon,
+.trait-gene {
+  color: var(--primary);
+}
+p {
+  margin: 0;
+}
+h2 {
+  font-size: 19px;
+}
+h3 {
+  font-size: 16px;
+}
+.choices {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.trait-choice {
+  height: auto;
+  min-height: 48px;
+  white-space: normal;
+  padding: 8px;
+}
+.trait-choice svg {
+  flex: none;
+}
+.btn[aria-pressed='true'] {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--deep);
+  font-weight: 650;
+}
+.content {
+  grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr);
+  align-items: start;
+}
+.illustration {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  background: var(--card-2);
+  border: 1px solid var(--border);
+  padding: 18px;
+  border-radius: var(--radius-sm);
+}
+.illustration svg {
+  max-width: 100%;
+  margin: auto;
+}
+.illustration .stack {
+  flex: 1 1 220px;
+}
+.limits h3 {
+  margin-bottom: 4px;
+}
+.feedback {
+  color: var(--deep);
+}
+details p {
+  margin-top: 10px;
+}
+summary {
+  cursor: pointer;
+}
+summary span {
+  margin-left: 12px;
+}
+code {
+  user-select: all;
+  color: var(--deep);
+}
+@media (max-width: 1120px) {
+  .content {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 650px) {
+  .choices {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+</style>
