@@ -52,3 +52,11 @@
 `POST /files/{id}/vcf/query` returns `{rows,has_more,limit,tool_version}`; each row contains `chromosome,position,id,reference,alternate,qual,filter,info_depth`. Missing QUAL/INFO DP are null; INFO/DP is site-level. Preview default is 100 rows, maximum 200, 4 MiB and 30 seconds, with two concurrent previews. No sample genotypes are returned.
 
 `POST /jobs` with `kind:"vcf_stats"` computes whole-file SN/TiTv statistics, storing `stats_json.vcf` on the input. `kind:"vcf_filter"` accepts `vcf_options`, `output_dir`, `output_name` (must end `.vcf.gz`) and `create_index` (default true). The full filtered VCF retains all samples, is verified before publication, and is registered as a new file. CSI indexing requires sorted input. Both operations use the cancellable job queue and never overwrite source or existing outputs.
+
+## Local frequency library and research reports
+
+Authenticated POST routes under `/api/v1`. Treat requests and responses as sensitive. Do not log bodies or cache results.
+
+- `/frequencies` accepts `{"action":"list"}`, `{"action":"import","licensed":true,"panel":Input}` or `{"action":"delete","id":digest}`. List returns Panel[], import returns Panel, delete is restricted to imported entries. See the [source and input schema](FREQUENCIES.md).
+- `/kinship` accepts file IDs `left_id` (A), `right_id` (B), optional `third_id` (C), `reference_id`, corresponding `consent_left`, `consent_right`, `consent_third`, `minor` (none or authorized) and `research_only:true`. Optional `panel_id` requires `confirm_model:true`. With this option all counts refer to the selected panel. Only `model.status == "ok"` provides per-site `rows` and `log10_cpi`. Other statuses return empty rows and null log value. Do not interpret these as zero.
+- `/profiles` accepts `{"action":"traits","id":"<profile ID>","topic":"blood","consent":true}`. Supported topics are blood, hair and eyes. Request fresh consent per analysis. Missing or rejected calls do not imply a reference genotype.

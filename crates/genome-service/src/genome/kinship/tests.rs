@@ -56,6 +56,13 @@ fn consent_and_sample_separation() {
         assert!(!check(&q));
         q[field] = json!(true);
     }
+    q["panel_id"] = json!("test");
+    assert!(!check(&q));
+    q["confirm_model"] = json!(true);
+    assert!(check(&q));
+    q["panel_id"] = Value::Null;
+    assert!(!check(&q));
+    q["confirm_model"] = json!(false);
     q["minor"] = json!("unauthorized");
     assert!(!check(&q));
     q["minor"] = json!("unchecked");
@@ -74,6 +81,7 @@ fn quality_and_genotype_gates() {
     let mut stats = Stats::default();
     for row in [
         "1\tA\tG\t.\t1/1\t30\t20",
+        "1\tA\tG\tPASS\t1/1\t30\t20\tLowQual",
         "1\tA\tG\tPASS\t0/.\t30\t20",
         "1\tA\tG\tPASS\t1/1\t.\t20",
         "1\tA\tG\tPASS\t0/1\t19\t20",
@@ -86,7 +94,7 @@ fn quality_and_genotype_gates() {
     }
     assert_eq!(
         (stats.filtered, stats.missing, stats.low_quality, stats.unsupported),
-        (1, 2, 2, 3)
+        (2, 2, 2, 3)
     );
     assert_eq!(
         genotype("1\tA\tG\tPASS\t1|0\t20\t10", &mut stats)
@@ -139,7 +147,11 @@ async fn offline_synthetic_trio() {
     .unwrap();
     app.set_offline(true).await.unwrap();
     let path = dir.join("reference.fa");
-    fs::write(&path, format!(">chr1\n{}\n", "A".repeat(100))).unwrap();
+    fs::write(
+        &path,
+        format!(">chr1\n{}\n>chr2\n{}\n", "A".repeat(100), "C".repeat(100)),
+    )
+    .unwrap();
     let (reference, job) = references::import(
         &app,
         references::ImportSource {
@@ -157,7 +169,9 @@ async fn offline_synthetic_trio() {
     })
     .await
     .unwrap();
-    let md5 = references::contigs(&app, &reference.id).await.unwrap()[0].md5.clone();
+    let contigs = references::contigs(&app, &reference.id).await.unwrap();
+    let md5 = &contigs.iter().find(|c| c.name == "chr1").unwrap().md5;
+    let md5b = &contigs.iter().find(|c| c.name == "chr2").unwrap().md5;
     let mut ids = Vec::new();
     let mut files_hash = Vec::new();
     for (i, gts) in [
@@ -170,7 +184,7 @@ async fn offline_synthetic_trio() {
     {
         let input = dir.join(format!("sample{i}.vcf"));
         let out = dir.join(format!("sample{i}.vcf.gz"));
-        let mut body=format!("##fileformat=VCFv4.2\n##contig=<ID=chr1,length=100,md5={md5}>\n##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">\n##FORMAT=<ID=GQ,Number=1,Type=Integer,Description=\"Genotype quality\">\n##FORMAT=<ID=DP,Number=1,Type=Integer,Description=\"Depth\">\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tsynthetic{i}\n");
+        let mut body=format!("##fileformat=VCFv4.2\n##contig=<ID=chr1,length=100,md5={md5}>\n##contig=<ID=chr2,length=100,md5={md5b}>\n##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">\n##FORMAT=<ID=GQ,Number=1,Type=Integer,Description=\"Genotype quality\">\n##FORMAT=<ID=DP,Number=1,Type=Integer,Description=\"Depth\">\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tsynthetic{i}\n");
         for (n, gt) in gts.iter().enumerate() {
             body.push_str(&format!(
                 "chr1\t{}\t.\tA\tT\t60\tPASS\t.\tGT:GQ:DP\t{gt}:40:25\n",
@@ -180,6 +194,9 @@ async fn offline_synthetic_trio() {
         for base in ["C", "T"] {
             body.push_str(&format!("chr1\t5\t.\tA\t{base}\t60\tPASS\t.\tGT:GQ:DP\t1/1:40:25\n"));
         }
+        body.push_str("chr1\t7\t.\tA\tT\t60\tPASS\t.\tGT:GQ:DP\t1/1:5:15\n");
+        let gt = ["0/1", "1/1", "0/0"][i];
+        body.push_str(&format!("chr2\t1\t.\tC\tG\t60\tPASS\t.\tGT:GQ:DP\t{gt}:40:25\n"));
         fs::write(&input, body).unwrap();
         assert!(Command::new(&engine)
             .args(["view", "-Oz", "-o"])
@@ -204,14 +221,73 @@ async fn offline_synthetic_trio() {
         "consent_left":true,"consent_right":true,"consent_third":true,"minor":"none","research_only":true});
     let report = compare(&app, serde_json::from_value(q.clone()).unwrap()).await.unwrap();
     assert_eq!(report["assembly"], "sandbox");
-    assert_eq!(report["comparable"], 4);
+    assert_eq!(report["comparable"], 5);
     assert_eq!(report["per_chromosome"][0]["ibs0"], 2);
-    assert_eq!(report["trio_comparable"], 3);
+    assert_eq!(report["trio_comparable"], 4);
     assert_eq!(report["mendel_errors"], 2);
     assert_eq!(report["known_ibs0"], 1);
     assert_eq!(report["third"]["missing"], 1);
     assert_eq!(report["left"]["unsupported"], 2);
     assert!(!report.to_string().contains("synthetic"));
+    assert!(report.get("model").is_none());
+    // Fixed two-site synthetic panel, AC/AN = 1/4. The full VCF contains
+    // incompatible records outside the panel. Neither numerator nor
+    // denominator is allowed to use or choose those unselected positions.
+    let mut panel = json!({"assembly":"sandbox","population":"SYN","source":"synthetic","release":"v1",
+        "markers":[{"rsid":"rs1001","chromosome":1,"pos":3,"reference":"A","alt":"T","ac":250,"an":1000},
+                   {"rsid":"rs1002","chromosome":2,"pos":1,"reference":"C","alt":"G","ac":250,"an":1000}]});
+    for (pos, alt, status) in [
+        (3, "T", "ok"),
+        (1, "T", "incompatible"),
+        (2, "T", "incompatible"),
+        (3, "G", "mismatch"),
+        (4, "T", "missing"),
+        (5, "T", "missing"),
+        (6, "T", "missing"),
+        (7, "T", "missing"),
+    ] {
+        panel["markers"][0]["pos"] = json!(pos);
+        panel["markers"][0]["alt"] = json!(alt);
+        let registered = frequencies::handle(
+            &app,
+            serde_json::from_value(json!({"action":"import","licensed":true,"panel":panel})).unwrap(),
+        )
+        .await
+        .unwrap();
+        if pos == 3 && alt == "T" {
+            let mut bad = frequencies::get(&app, registered["id"].as_str().unwrap())
+                .await
+                .unwrap();
+            let (assembly, chromosomes) = dictionary(&contigs).unwrap();
+            bad.markers[0].reference = "C".into();
+            assert!(
+                model::verify(&app, &bad, assembly, &dir.join("reference.fa"), &chromosomes)
+                    .await
+                    .is_err()
+            );
+        }
+        let mut model = q.clone();
+        model["panel_id"] = registered["id"].clone();
+        model["confirm_model"] = json!(true);
+        let report = compare(&app, serde_json::from_value(model.clone()).unwrap())
+            .await
+            .unwrap();
+        let result = &report["model"];
+        assert_eq!(result["status"], status);
+        if status == "ok" {
+            assert_eq!(report["trio_comparable"], 2);
+            assert_eq!(result["rows"][0]["pi"], 2.0 / 3.0);
+            assert_eq!(result["rows"][1]["pi"], 4.0);
+            assert!((result["log10_cpi"].as_f64().unwrap() - (8.0f64 / 3.0).log10()).abs() < 1e-12);
+            model["third_id"] = Value::Null;
+            let duo = compare(&app, serde_json::from_value(model).unwrap()).await.unwrap();
+            assert_eq!(duo["model"]["rows"][0]["pi"], 4.0 / 3.0);
+            assert_eq!(duo["model"]["rows"][1]["pi"], 2.0);
+        } else {
+            assert_eq!(result["rows"], json!([]));
+            assert!(result["log10_cpi"].is_null());
+        }
+    }
     q["third_id"] = Value::Null;
     let pair = compare(&app, serde_json::from_value(q.clone()).unwrap()).await.unwrap();
     let copied = dir.join("second_path.vcf.gz");

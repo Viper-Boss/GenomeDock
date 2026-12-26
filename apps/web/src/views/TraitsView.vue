@@ -4,6 +4,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { ArrowRight, BookOpen, Check, Dna, Droplet, Eye, Palette, Waves } from 'lucide-vue-next'
+import TraitAnalysis from '../components/TraitAnalysis.vue'
 import { topics, type Bilingual } from './TraitsLibrary'
 
 const { locale } = useI18n()
@@ -30,13 +31,13 @@ function select(item: (typeof topics)[number]) {
       <div>
         <h1 class="row wrap">
           <BookOpen class="icon" aria-hidden="true" />{{ l('遗传特征探索', 'Inherited traits') }}
-          <span class="tag gray">{{ l('离线科普', 'Offline guide') }}</span>
+          <span class="tag gray">{{ l('本地研究', 'Local research') }}</span>
         </h1>
         <p>
           {{
             l(
-              '选择一个特征，对照图例了解遗传和环境的影响。本页不读取个人样本，也不做个人预测。',
-              'Choose a trait to explore how genes and environment interact. This guide reads no samples and makes no personal predictions.',
+              '选择一个特征，对照图例了解遗传和环境的影响。默认不读取个人样本，可按需核对授权档案中的位点。',
+              'Choose a trait to explore how genes and environment interact. Personal marker analysis is optional and requires an authorized profile.',
             )
           }}
         </p>
@@ -54,6 +55,12 @@ function select(item: (typeof topics)[number]) {
         <component :is="icons[item.id]" :size="19" aria-hidden="true" />{{ translate(item.label) }}
       </button>
     </div>
+    <TraitAnalysis
+      v-if="topic.id !== 'texture'"
+      :key="topic.id"
+      :topic="topic.id"
+      :title="translate(topic.label)"
+    />
     <div class="grid content">
       <article class="card stack">
         <h2 aria-live="polite">{{ translate(topic.title) }}</h2>

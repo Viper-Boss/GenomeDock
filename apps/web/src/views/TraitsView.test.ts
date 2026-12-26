@@ -15,7 +15,7 @@ it('keeps the guide offline, resets each illustration and quiz and passes only a
   vi.stubGlobal('fetch', fetch)
   const wrapper = mount(TraitsView, { global: { plugins: [i18n] } })
   try {
-    expect(wrapper.text()).toContain('本页不读取个人样本')
+    expect(wrapper.text()).toContain('默认不读取个人样本')
     expect(wrapper.text()).toContain('专业检测')
     expect(new Set(wrapper.findAll('svg text').map((node) => node.text()))).toEqual(new Set(['A', 'B']))
     await wrapper.findAll('.trait-example')[3].trigger('click')

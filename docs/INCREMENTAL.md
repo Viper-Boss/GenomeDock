@@ -170,3 +170,15 @@ PDF 模块按需加载，内嵌 [Noto Sans SC](https://github.com/google/fonts/t
 | 平台 | Windows Rust 133 项、WSL Linux 140 项，fmt、Clippy、Web 类型检查、36 项 Vitest 和生产构建通过。Windows 本地服务与 Chrome，拦截站外请求，观察到 0 次 | 未验证 Tauri 安装版、fnOS x86/ARM64、Docker、物理移动设备、系统级断网 |
 
 独立交叉检查使用 BCFtools 1.22 的 `+mendelian2`。在 chr1 创建 27 行 A/C 双等位记录，B、C、Child 三个循环依次从外到内遍历 0/0、0/1、1/1。运行 `bcftools +mendelian2 grid.vcf -p Child,B,C -m e | bcftools query -f '%POS\n'`。从 1 开始的错误行号为 2、3、6、7、9、12、16、19、21、22、25、26，逐项与 Rust 回归测试相同。该检查只覆盖单个位点的枚举规则。
+
+## 亲权指数和个人位点 · 研究预览
+
+#34 合并提交 a89ab3c。本轮尚未发布。操作见[亲权指数指南](USER_GUIDE.md#亲权指数与频率库)和[个人位点指南](USER_GUIDE.md#个人遗传特征位点)。
+
+| 项目 | 已验证 | 尚未验证或不提供 |
+| --- | --- | --- |
+| [本地频率库](media/incremental/frequency-library.png) | 26 组人群、两套坐标、21 个 SNP，核对汇总计数。离线浏览、导入合成表、使用及删除 | 适用人群判定、法医面板效能、自动联网更新 |
+| [双人及三人 PI/CPI](media/incremental/kinship-index.png) · [PDF](media/incremental/kinship-index-pdf.png) | 枚举 9 组双人、27 组三人分型。合成三人浏览器实测 PI 为 2/3 和 2.5，CPI 为 5/3。下载并渲染两页 PDF。缺失、重复、冲突、授权及质量边界回归 | 未做真实家庭验证、身份核验、亲权判定或概率推算 |
+| [ABO](media/incremental/trait-abo.png) · [发色](media/incremental/trait-hair.png) · [眼睛颜色](media/incremental/trait-eyes.png) | 公开 GRCh38 第 9、15、16 号参考序列配合成 VCF，6 处符合输入，另 1 处 DP=5 保持未知。两套坐标的 21+7 个位点逐一核对参考碱基 | 未用真实个人样本，未做 GRCh37 全链路、临床血型或外貌推断验证 |
+
+Windows Rust 142 项，WSL Linux Rust 149 项（含真实 BCFtools、samtools），Web 40 项，格式、Clippy、类型和构建检查通过。Windows Chrome 连接本地服务，检查窄屏、浏览器外部请求拦截及输入 SHA-256 不变。未做系统级断网、Tauri 安装包、fnOS 或 Docker 验收。

@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+interface Marker {
+  rsid: string
+  chromosome: number
+  pos: number
+  reference: string
+  alt: string
+  ac: number
+  an: number
+}
+export interface PanelInput {
+  assembly: 'GRCh37' | 'GRCh38' | 'sandbox'
+  population: string
+  source: string
+  release: string
+  markers: Marker[]
+}
+export interface Panel extends PanelInput {
+  id: string
+  sha256: string
+  builtin: boolean
+}
+export const template: PanelInput = {
+  assembly: 'sandbox',
+  population: 'SYNTHETIC',
+  release: 'demo-v1',
+  source: 'Synthetic teaching example only. Fictional marker labels.',
+  markers: [
+    { rsid: 'rs990000000001', chromosome: 1, pos: 101, reference: 'A', alt: 'C', ac: 50, an: 200 },
+    { rsid: 'rs990000000002', chromosome: 2, pos: 201, reference: 'G', alt: 'T', ac: 80, an: 200 },
+  ],
+}
+const markerId = /^rs[1-9][0-9]{0,11}$/
+export function parsePanel(raw: string): PanelInput {
+  const p: PanelInput = JSON.parse(raw)
+  const text = (s: string) =>
+    typeof s === 'string' &&
+    s.trim().length > 0 &&
+    !/[\p{Cc}\p{Cf}]/u.test(s) &&
+    new TextEncoder().encode(s).length <= 160
+  if (
+    Object.keys(p).length !== 5 ||
+    !['GRCh37', 'GRCh38', 'sandbox'].includes(p.assembly) ||
+    ![p.source, p.release, p.population].every(text) ||
+    !Array.isArray(p.markers) ||
+    p.markers.length < 1 ||
+    p.markers.length > 22 ||
+    new Set(p.markers.map((m) => m.chromosome)).size !== p.markers.length ||
+    new Set(p.markers.map((m) => m.rsid)).size !== p.markers.length ||
+    p.markers.some(
+      (m) =>
+        Object.keys(m).length !== 7 ||
+        typeof m.rsid !== 'string' ||
+        !markerId.test(m.rsid) ||
+        ![m.ac, m.an, m.pos, m.chromosome].every((n) => Number.isSafeInteger(n) && n > 0) ||
+        m.chromosome > 22 ||
+        m.an > 4294967295 ||
+        m.pos > (p.assembly === 'sandbox' ? 1000000 : 4294967295) ||
+        m.ac >= m.an ||
+        m.an % 2 !== 0 ||
+        m.reference === m.alt ||
+        ![m.reference, m.alt].every((b) => typeof b === 'string' && /^[ACGT]$/.test(b)),
+    )
+  )
+    throw new Error('Invalid panel')
+  return p
+}
+type Status = 'ok' | 'missing' | 'mismatch' | 'identical' | 'incompatible' | 'insufficient'
+export interface Model extends Omit<Panel, 'markers' | 'builtin'> {
+  expected: number
+  complete: number
+  status: Status
+  log10_cpi: number | null
+  rows: {
+    rsid: string
+    chrom: string
+    pos: number
+    alt_frequency: number
+    numerator: number
+    denominator: number
+    pi: number
+  }[]
+}
+export function modelSummary(model: Model, assembly: string, trio: boolean, en: boolean) {
+  const l = (a: string, b: string) => (en ? b : a)
+  const reason: Record<Status, string> = {
+    ok: l('满足本模型的数据条件。', 'Data requirements for this model met.'),
+    missing: l('位点缺失、重复或未通过质控。', 'Missing, duplicate or low-quality calls.'),
+    mismatch: l('位点的参考或替代等位基因不匹配。', 'Reference or alternate allele mismatch.'),
+    incompatible: l(
+      '发现遗传不一致，需复核样本与分型。',
+      'Inheritance inconsistency. Check samples and genotype calls.',
+    ),
+    identical: l(
+      '两份样本在组合中的分型完全相同，需排查重复。',
+      'Two samples agree on every panel marker. Rule out duplicates.',
+    ),
+    insufficient: l('位点组合不足两个标记。', 'Fewer than two markers in the panel.'),
+  }
+  const { id, sha256, status, expected, complete, rows, log10_cpi: log } = model
+  const ok = status === 'ok'
+  if (
+    typeof status !== 'string' ||
+    typeof sha256 !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(sha256) ||
+    id !== sha256 ||
+    assembly !== model.assembly ||
+    !Number.isInteger(expected) ||
+    !Number.isInteger(complete) ||
+    expected < 1 ||
+    expected > 22 ||
+    complete < 0 ||
+    complete > expected ||
+    !Object.prototype.hasOwnProperty.call(reason, status) ||
+    !Array.isArray(rows) ||
+    (ok
+      ? complete !== expected || expected < 2 || rows.length !== expected || log === null || !Number.isFinite(log)
+      : log !== null || rows.length !== 0)
+  )
+    throw new Error('Invalid model')
+  const sites = new Set<string>(),
+    names = new Set<string>()
+  const fmt = (v: number) => Number(v.toPrecision(6)).toString()
+  let sum = 0
+  const table = rows.map((r) => {
+    const chrom = /^(?:chr)?([1-9]|1[0-9]|2[0-2])$/.exec(r.chrom)?.[1]
+    if (
+      !chrom ||
+      sites.has(chrom) ||
+      names.has(r.rsid) ||
+      typeof r.rsid !== 'string' ||
+      !markerId.test(r.rsid) ||
+      !Number.isSafeInteger(r.pos) ||
+      r.pos < 1 ||
+      ![r.alt_frequency, r.numerator, r.denominator, r.pi].every((v) => Number.isFinite(v) && v > 0) ||
+      r.alt_frequency >= 1 ||
+      r.numerator > 1 ||
+      r.denominator > 1 ||
+      Math.abs(r.numerator / r.denominator / r.pi - 1) > 1e-8
+    )
+      throw new Error('Invalid likelihood')
+    sites.add(chrom)
+    names.add(r.rsid)
+    sum += Math.log10(r.pi)
+    return [r.rsid, chrom + ':' + r.pos, fmt(r.alt_frequency), fmt(r.numerator), fmt(r.denominator), fmt(r.pi)]
+  })
+  if (log !== null && (Math.abs(log - sum) > 1e-8 || !Number.isFinite(10 ** log) || 10 ** log === 0))
+    throw new Error('Inconsistent CPI')
+  const notes = [
+    l(
+      '本报告所有统计仅涉及预选位点。每条常染色体最多一个标记。缺失或不一致时不剔除位点凑算指数。',
+      'All report statistics cover only preselected markers, at most one per autosome. No dropping missing or inconsistent sites to obtain an index.',
+    ),
+    l(
+      'H1 假设 B 为 A 的一方生物学家长。H2 用所选人群中随机、无亲缘关系的人替代 B。',
+      'H1 assumes B is a biological parent of A. H2 replaces B with a random unrelated person from the selected population.',
+    ),
+    trio
+      ? l(
+          '两种假设都以 C 为另一方家长，按 C 的分型计算。',
+          'Both hypotheses condition on C as the other parent and use C’s genotype.',
+        )
+      : l(
+          '另一方家长未知，按相同人群频率平均。',
+          'The other parent is unobserved and averaged over the same population.',
+        ),
+    l(
+      '单个位点亲权指数 PI 是两种假设下观察到子代分型的条件概率比。累计指数 CPI 是各位点 PI 的乘积。',
+      'PI is the ratio of conditional probabilities of the observed offspring genotype under H1 and H2. CPI multiplies the individual marker PIs.',
+    ),
+    l(
+      '假设位点独立、随机婚配、频率适用。未建模突变、分型错误、近亲或人群亚结构。频率来自有限样本，误差会影响结果。',
+      'Assumes independent markers, random mating and applicable frequencies. Mutations, call errors, relatedness and population structure are not modeled. Finite frequency samples add uncertainty.',
+    ),
+    l(
+      '研究演示，未经法医验证。指数不能当作亲子概率，不能据此确认或排除亲子关系。',
+      'Research demonstration without forensic validation. Indices do not give a parentage probability and cannot establish or exclude parentage.',
+    ),
+  ]
+  return {
+    title: l('预选位点 · 亲权指数研究', 'Preselected panel · Parentage indices'),
+    badge: ok ? reason.ok : l('未计算指数。', 'Indices withheld. ') + reason[status],
+    coverage: l('完整位点', 'Complete sites') + '  ' + complete + ' / ' + expected,
+    sha256,
+    metrics:
+      log !== null
+        ? [
+            ['CPI', fmt(10 ** log)],
+            ['log10(CPI)', fmt(log)],
+          ]
+        : [],
+    headers: ['rsID', l('位置', 'Locus'), 'AF', 'P(A | H1)', 'P(A | H2)', 'PI'],
+    rows: table,
+    notes,
+  }
+}

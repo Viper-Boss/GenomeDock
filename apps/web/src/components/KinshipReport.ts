@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { modelSummary, type Model } from './KinshipModel'
 type Stats = Record<
   'records' | 'eligible' | 'filtered' | 'missing' | 'low_quality' | 'unsupported' | 'unpaired',
   number
 >
 export interface Comparison {
+  model?: Model | null
   assembly: string
   chromosomes: number
   represented: number
@@ -46,6 +48,8 @@ export function summary(r: Comparison, en: boolean, finished: Date) {
   }
   if (
     !['GRCh37', 'GRCh38', 'sandbox'].includes(r.assembly) ||
+    (r.model &&
+      (r.model.expected !== r.chromosomes || r.model.complete > (r.third ? r.trio_comparable : r.comparable))) ||
     r.chromosomes > 22 ||
     r.chromosomes < 1 ||
     r.represented > r.chromosomes ||
@@ -78,7 +82,7 @@ export function summary(r: Comparison, en: boolean, finished: Date) {
         )
       : r.assembly === 'sandbox'
         ? l('仅供合成练习，不能用于评估亲子关系。', 'Synthetic exercise only. Cannot assess parentage.')
-        : r.represented < r.chromosomes || r.chromosomes < 22
+        : r.represented < r.chromosomes || (!r.model && r.chromosomes < 22)
           ? l('部分常染色体没有可比数据。', 'Some autosomes have no comparable sites.')
           : ''
   const trio = !!r.third
@@ -119,6 +123,7 @@ export function summary(r: Comparison, en: boolean, finished: Date) {
     l('遗传不一致', 'Mendel errors'),
     'A/C IBS0',
   ]
+  const model = r.model ? modelSummary(r.model, r.assembly, trio, en) : null
   const notes = [
     l(
       'A 为子代，B 为待比较的父或母。IBS 表示基因型共有的等位基因数。每栏统计相应的位点数。',
@@ -144,14 +149,17 @@ export function summary(r: Comparison, en: boolean, finished: Date) {
       '未核验样本身份和采样过程。突变、分型错误、近亲或双胞胎均可能影响解读，请交有资质的机构复核。',
       'Identity and collection are unverified. Mutations, call errors, close relatives or twins may affect interpretation. Seek accredited review.',
     ),
-    l(
-      '缺少验证过的位点组合与人群频率，未计算似然比、亲权指数（PI / CPI）或亲子概率。',
-      'No validated marker panel or population frequencies. No likelihood ratio, PI, CPI or parentage probability was calculated.',
-    ),
+    model
+      ? model.notes[5]
+      : l(
+          '缺少验证过的位点组合与人群频率，未计算似然比、亲权指数（PI / CPI）或亲子概率。',
+          'No validated marker panel or population frequencies. No likelihood ratio, PI, CPI or parentage probability was calculated.',
+        ),
     l('方法背景，仅供参考，不代表符合鉴定标准。', 'Method background only. No claim of compliance.') +
       ' ISFG (2007, PMID 19083766) · PLINK 2.0 --mendel / IBS · GB/T 37223-2018',
   ]
   return {
+    model,
     trioCounts: trio ? trioCounts.slice(0, r.trio_comparable ? 3 : 1) : [],
     trioWarning: !trio
       ? ''
@@ -185,6 +193,7 @@ export function summary(r: Comparison, en: boolean, finished: Date) {
     assembly,
     warning,
     scope:
+      (model ? l('仅预选位点 · ', 'Panel only · ') : '') +
       l('有可比位点的常染色体', 'Autosomes with comparable sites') +
       '  ' +
       fmt(r.represented) +

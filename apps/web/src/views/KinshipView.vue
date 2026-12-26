@@ -6,6 +6,8 @@ import { Download, ShieldCheck, Play, Eraser, UsersRound } from 'lucide-vue-next
 import { api, ApiError } from '../api/client'
 import type { FileRecord, ReferenceRecord } from '../api/types'
 import { summary, type Comparison } from '../components/KinshipReport'
+import FrequencyLibrary from '../components/FrequencyLibrary.vue'
+import type { Panel } from '../components/KinshipModel'
 
 const { locale } = useI18n()
 const l = (zh: string, en: string) => (locale.value === 'en' ? en : zh)
@@ -17,6 +19,10 @@ const consent = ref([false, false, false]),
   minor = ref(''),
   guardian = ref(false),
   purpose = ref(false)
+const modelEnabled = ref(false)
+const panel = ref<Panel>()
+const modelConsent = ref(false),
+  populationConsent = ref(false)
 const roles = computed(() => [
   l('A · 子代', 'A · Offspring'),
   l('B · 待比较的父或母', 'B · Putative parent'),
@@ -38,7 +44,8 @@ const ready = computed(
       new Set(selected.value).size === 3 &&
       selected.value.every((id, i) => !id || consent.value[i]) &&
       (minor.value === 'none' || (minor.value === 'child' && guardian.value)) &&
-      purpose.value
+      purpose.value &&
+      (!modelEnabled.value || (panel.value && modelConsent.value && populationConsent.value))
     ),
 )
 let controller: AbortController | undefined
@@ -57,14 +64,25 @@ function revoke() {
   minor.value = ''
   guardian.value = false
   purpose.value = false
+  modelConsent.value = false
+  populationConsent.value = false
   invalidate()
 }
 function clear() {
   selected.value = ['', '', '']
+  modelEnabled.value = false
+  panel.value = undefined
   reference.value = ''
   revoke()
 }
-watch([selected, reference], revoke, { deep: true, flush: 'sync' })
+watch(
+  modelEnabled,
+  () => {
+    panel.value = undefined
+  },
+  { flush: 'sync' },
+)
+watch([selected, reference, modelEnabled, panel], revoke, { deep: true, flush: 'sync' })
 watch(
   minor,
   () => {
@@ -72,7 +90,10 @@ watch(
   },
   { flush: 'sync' },
 )
-watch([consent, minor, guardian, purpose], invalidate, { deep: true, flush: 'sync' })
+watch([consent, minor, guardian, purpose, modelConsent, populationConsent], invalidate, {
+  deep: true,
+  flush: 'sync',
+})
 async function load() {
   if (loading.value) return
   clear()
@@ -129,12 +150,33 @@ async function run() {
         ...(third_id ? { third_id, consent_third: consent.value[2] } : {}),
         minor: minor.value === 'none' ? 'none' : 'authorized',
         research_only: purpose.value,
+        ...(modelEnabled.value && panel.value
+          ? { panel_id: panel.value.id, confirm_model: modelConsent.value && populationConsent.value }
+          : {}),
       },
       controller.signal,
     )
     if (ticket !== generation) return
     const date = new Date()
-    if (!!data.third !== !!third_id) throw new Error()
+    if (
+      !!data.third !== !!third_id ||
+      !!data.model !== modelEnabled.value ||
+      (data.model &&
+        (data.model.sha256 !== panel.value?.sha256 ||
+          data.model.assembly !== panel.value.assembly ||
+          data.model.expected !== panel.value.markers.length ||
+          data.model.rows.some(
+            (row) =>
+              !panel.value!.markers.some(
+                (m) =>
+                  m.rsid === row.rsid &&
+                  String(m.chromosome) === row.chrom.replace(/^chr/, '') &&
+                  m.pos === row.pos &&
+                  Math.abs(m.ac / m.an - row.alt_frequency) < 1e-12,
+              ),
+          )))
+    )
+      throw new Error()
     summary(data, false, date)
     result.value = { data, date }
     await nextTick()
@@ -272,6 +314,26 @@ async function download() {
               'Use indexed single-sample .vcf.gz files with distinct sample IDs. Requires GT, GQ, DP and autosome lengths and MD5s for GRCh37 / 38.',
             )
           }}</small>
+          <label class="check"
+            ><input type="checkbox" id="kin-model" v-model="modelEnabled" :disabled="busy || saving" />
+            {{
+              l(
+                '选用人群频率库，研究亲权指数（PI / CPI）',
+                'Use a population panel to explore parentage indices (PI / CPI)',
+              )
+            }}
+          </label>
+          <template v-if="modelEnabled">
+            <div class="notice warn">
+              {{
+                l(
+                  '开启后所有统计仅覆盖预选位点。需要在全部预选位点均有明确分型的 VCF，须保留纯合参考记录。请在查看结果前确定面板。',
+                  'Panel mode restricts all statistics to preselected sites. Use VCFs called at every panel site, including homozygous reference calls. Choose a panel before viewing results.',
+                )
+              }}
+            </div>
+            <FrequencyLibrary :disabled="busy || saving" @select="panel = $event" />
+          </template>
         </template>
       </section>
       <section class="stack card">
@@ -316,6 +378,26 @@ async function download() {
               )
             }}</label
           >
+          <template v-if="modelEnabled">
+            <label class="check"
+              ><input type="checkbox" id="kin-population-consent" :disabled="!panel" v-model="populationConsent" />
+              {{
+                l(
+                  '已事先选定位点、核实数据来源和参考版本，确认该人群频率适用于此次研究并获准使用。',
+                  'I preselected these sites, checked provenance and assembly, and confirmed this population panel is applicable and authorized for this study.',
+                )
+              }}
+            </label>
+            <label class="check"
+              ><input type="checkbox" id="kin-model-consent" :disabled="!panel" v-model="modelConsent" />
+              {{
+                l(
+                  '我同意使用简化模型。假设位点独立、随机婚配、替代家长无亲缘关系。未考虑突变、分型错误和人群分层。指数不能作为亲子概率。',
+                  'I agree to the simplified model assuming independent markers, random mating and an unrelated alternative parent. Mutation, calling error and population structure are unmodeled. Indices are not parentage probabilities.',
+                )
+              }}
+            </label>
+          </template>
         </fieldset>
         <button id="kin-run" class="btn primary" :disabled="!ready || busy || saving" @click="run">
           <Play :size="16" />{{
@@ -348,6 +430,52 @@ async function download() {
         )
       }}</small>
       <div class="notice warn">{{ report.limits }}</div>
+      <section v-if="report.model" class="model-card stack" id="kin-index">
+        <h3>{{ report.model.title }}</h3>
+        <strong>{{ report.model.notes[0] }}</strong>
+        <div>{{ report.model.coverage }} · {{ report.model.badge }}</div>
+        <div class="counts" v-if="report.model.metrics.length">
+          <div v-for="[key, n] in report.model.metrics" :key="key">
+            <span>{{ key }}</span
+            ><b>{{ n }}</b>
+          </div>
+        </div>
+        <div>{{ report.model.notes[5] }}</div>
+        <details>
+          <summary>
+            {{ l('查看假设、计算方法与频率库指纹', 'Review assumptions, method and panel digest') }}
+          </summary>
+          <div class="stack small">
+            <div v-for="note in report.model.notes.slice(1, 5)" :key="note">{{ note }}</div>
+            <code>SHA-256 {{ report.model.sha256 }}</code>
+          </div>
+        </details>
+        <details v-if="report.model.rows.length">
+          <summary>
+            {{ l('查看单个位点 PI（敏感，仅本页显示）', 'Inspect per-site PI (sensitive, on screen only)') }}
+          </summary>
+          <div class="scroll">
+            <table class="table num">
+              <thead>
+                <tr>
+                  <th v-for="col in report.model.headers" scope="col" :key="col">{{ col }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in report.model.rows" :key="row[0]">
+                  <td v-for="(value, i) in row" :key="i">{{ value }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <small>{{
+            l(
+              'AF 为人群 ALT 频率。使用未舍入的数值计算指数。',
+              'AF is population ALT frequency. Calculations use unrounded values.',
+            )
+          }}</small>
+        </details>
+      </section>
       <template v-for="(counts, i) in [report.counts, report.trioCounts]" :key="i">
         <template v-if="counts.length">
           <h3>{{ i ? 'A + B + C' : 'A + B' }}</h3>
@@ -464,6 +592,12 @@ fieldset:disabled {
 }
 fieldset:disabled label {
   cursor: default;
+}
+.model-card {
+  padding: 14px;
+  background: var(--card-2);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
 }
 #kin-report {
   scroll-margin-top: 90px;

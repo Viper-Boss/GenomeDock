@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add a local 26-population SNP frequency library, licensed aggregate imports and optional duo/trio PI and CPI with complete-panel checks and a summary PDF. Research only, without parentage calls.
+- Inspect seven ABO, hair and eye colour markers in consenting profiles. Report genotype quality, unknown calls and sources without clinical typing or appearance predictions.
+
 - Separate local sample profiles with consent controls, bounded genotype and ClinVar filters, gene bookmarks and private research notes.
 - Add an interactive chromosome ring and offline educational views of blood groups, hair colour, eye colour and hair texture.
 - Compare consenting pairs or trios locally and export aggregate quality, IBS and Mendelian consistency counts to PDF. Research only. No parentage determinations or phenotype predictions.

@@ -50,6 +50,11 @@ pub enum Request {
         id: String,
         target: Target,
     },
+    Traits {
+        id: String,
+        consent: bool,
+        topic: String,
+    },
     Browse {
         id: String,
         query: Query,
@@ -265,13 +270,13 @@ fn mutate(db: &Connection, q: Request) -> AppResult<Value> {
     Ok(Value::Null)
 }
 
-struct Source {
-    engine: PathBuf,
-    path: PathBuf,
-    fasta: PathBuf,
-    fingerprint: String,
-    sequences: Vec<genome_core::fasta::ContigDigest>,
-    assembly: Option<&'static str>,
+pub(super) struct Source {
+    pub(super) engine: PathBuf,
+    pub(super) path: PathBuf,
+    pub(super) fasta: PathBuf,
+    pub(super) fingerprint: String,
+    pub(super) sequences: Vec<genome_core::fasta::ContigDigest>,
+    pub(super) assembly: Option<&'static str>,
 }
 async fn source(app: &App, id: &str, rid: &str) -> AppResult<Source> {
     let r = references::get(app, rid).await?;
@@ -344,7 +349,8 @@ pub async fn handle(app: &App, q: Request) -> AppResult<Value> {
                 })
                 .await
         }
-        Open { ref id } | Browse { ref id, .. } => {
+        Traits { consent: false, .. } => Err(AppError::new(ErrorCode::Forbidden)),
+        Traits { ref id, .. } | Open { ref id } | Browse { ref id, .. } => {
             let _guard = SLOTS.try_acquire().map_err(|_| AppError::new(ErrorCode::Conflict))?;
             let profile = id.clone();
             let b = app.db.call(move |db| binding(db, &profile)).await?;
@@ -353,7 +359,9 @@ pub async fn handle(app: &App, q: Request) -> AppResult<Value> {
                 return Err(conflict());
             }
             let profile = id.clone();
-            let result = if let Browse { query, .. } = q {
+            let result = if let Traits { topic, .. } = q {
+                super::traits::inspect(app, src, &topic).await?
+            } else if let Browse { query, .. } = q {
                 browse(app, src, query).await?
             } else {
                 let sequences = src

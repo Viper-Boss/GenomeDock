@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Local-only genome workflow and bounded locus previews.
 pub mod explore;
+pub mod frequencies;
 pub mod kinship;
 pub mod personal;
+pub mod traits;
 mod window;
 use crate::{
     files,

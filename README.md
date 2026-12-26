@@ -240,7 +240,7 @@ Search local GTF annotations, inspect transcripts and exons in IGV.js, browse a 
 
 ### 染色体概览与个人变异汇总
 
-在[个人变异档案](docs/USER_GUIDE.md#个人变异档案与收藏)中分样本筛选变异、收藏基因和编写本地笔记。质控概览新增交互式环形图。「遗传特征」提供血型、发色、眼睛颜色和发质科普。[亲子比对](docs/USER_GUIDE.md#亲子比对与本地-pdf)支持经授权的双人位点共享统计、三人遗传一致性检查和本地 PDF 导出。均为研究预览，不能确认或排除亲子关系，不能预测个人特征或用于司法鉴定。
+在[个人变异档案](docs/USER_GUIDE.md#个人变异档案与收藏)中分样本筛选变异、收藏基因和编写本地笔记。质控概览新增交互式环形图。[个人位点分析](docs/USER_GUIDE.md#个人遗传特征位点)可从已授权档案查看 ABO 血型、发色与眼睛颜色相关的 7 个位点及研究出处。发质保留科普。[亲子比对](docs/USER_GUIDE.md#亲子比对与本地-pdf)支持双人或三人统计和本地 PDF。可选用[人群频率库](docs/USER_GUIDE.md#亲权指数与频率库)查看逐位点亲权指数和累计亲权指数。均为研究预览，不能确认或排除亲子关系，不能预测个人特征或用于司法鉴定。
 
 Research preview. Explore indexed variants by profile, keep local notes, inspect chromosome rings and learn about inherited traits. Consent-gated pair and trio summaries support PDF export. No parentage determination or personal trait prediction.
 

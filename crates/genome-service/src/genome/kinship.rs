@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Private, descriptive pair/trio checks. No relationship classifier, likelihood
-//! ratio, sample identifiers in results, temporary files, or saved report.
+//! Local pair/trio comparisons with an optional fixed-panel likelihood model.
+//! No relationship classification, sample identifiers in results or saved reports.
 use super::{
     explore::single_sample,
+    frequencies,
     window::{vcf_source, VcfHeader, SLOTS},
     *,
 };
@@ -15,6 +16,7 @@ use tokio::{
     process::{Child, ChildStdout, Command},
 };
 
+mod model;
 #[cfg(test)]
 mod tests;
 
@@ -39,6 +41,9 @@ pub struct Request {
     consent_third: bool,
     minor: Minor,
     research_only: bool,
+    panel_id: Option<String>,
+    #[serde(default)]
+    confirm_model: bool,
 }
 
 fn invalid() -> AppError {
@@ -58,6 +63,7 @@ impl Request {
         if !self.consent_left
             || !self.consent_right
             || !self.research_only
+            || self.panel_id.is_some() != self.confirm_model
             || matches!(self.minor, Minor::Unauthorized)
             || (self.third_id.is_some() && !self.consent_third)
         {
@@ -165,10 +171,11 @@ fn genotype(line: &str, stats: &mut Stats) -> AppResult<Option<Call>> {
     let mut next = || cols.next().ok_or_else(invalid);
     let pos = next()?.parse().map_err(|_| invalid())?;
     let (r, a, filter, gt, gq, dp) = (next()?, next()?, next()?, next()?, next()?, next()?);
+    let ft = cols.next();
     if cols.next().is_some() {
         return Err(invalid());
     }
-    if filter != "PASS" {
+    if filter != "PASS" || ft.is_some_and(|v| v != "." && v != "PASS") {
         stats.filtered += 1;
         return Ok(None);
     }
@@ -243,16 +250,17 @@ struct Stream {
 }
 
 impl Stream {
-    fn start(engine: &Path, path: &Path, chr: &ContigDigest) -> AppResult<Self> {
+    fn start(engine: &Path, path: &Path, chr: &ContigDigest, region: &str) -> AppResult<Self> {
         let mut cmd = Command::new(engine);
         cmd.args([
             "query",
+            "--allow-undef-tags",
             "--regions-overlap",
             "0",
             "-r",
-            &chr.name,
+            region,
             "-f",
-            "%POS\t%REF\t%ALT\t%FILTER[\t%GT\t%GQ\t%DP]\n",
+            "%POS\t%REF\t%ALT\t%FILTER[\t%GT\t%GQ\t%DP\t%FT]\n",
         ])
         .arg(path)
         .stdin(Stdio::null())
@@ -331,10 +339,18 @@ impl Stream {
 
 // Merge sorted streams in constant space. Drain every stream and verify
 // process exit, even if one sample has no eligible records on this chromosome.
-async fn scan(engine: &Path, paths: &[PathBuf], chr: &ContigDigest, stats: &mut [Stats; 3]) -> AppResult<Counts> {
+async fn scan(
+    engine: &Path,
+    paths: &[PathBuf],
+    chr: &ContigDigest,
+    stats: &mut [Stats; 3],
+    marker: Option<&frequencies::Marker>,
+    evidence: &mut model::Evidence,
+) -> AppResult<Counts> {
+    let region = marker.map_or_else(|| chr.name.clone(), |m| model::region(chr, m));
     let mut streams = paths
         .iter()
-        .map(|p| Stream::start(engine, p, chr))
+        .map(|p| Stream::start(engine, p, chr, &region))
         .collect::<AppResult<Vec<_>>>()?;
     let mut rows: [Option<Call>; 3] = [None; 3];
     for (i, s) in streams.iter_mut().enumerate() {
@@ -342,6 +358,12 @@ async fn scan(engine: &Path, paths: &[PathBuf], chr: &ContigDigest, stats: &mut 
     }
     let mut out = Counts::default();
     while let Some(pos) = rows.iter().flatten().map(|s| s.pos).min() {
+        if let Some(m) = marker {
+            if pos != m.pos {
+                return Err(invalid());
+            }
+            evidence.observe(m, &chr.name, &rows[..paths.len()]);
+        }
         if let (Some(child), Some(first)) = (rows[0], rows[1]) {
             if child.pos == pos && first.pos == pos {
                 out.record(child, first, rows[2]);
@@ -363,14 +385,26 @@ async fn scan(engine: &Path, paths: &[PathBuf], chr: &ContigDigest, stats: &mut 
     Ok(out)
 }
 
-async fn analyze(app: &App, ids: &[&str], reference_id: &str) -> AppResult<Value> {
+async fn analyze(app: &App, ids: &[&str], reference_id: &str, panel_id: Option<&str>) -> AppResult<Value> {
     let reference = references::get(app, reference_id).await?;
     if reference.validation_status != ValidationStatus::Verified {
         return Err(mismatch());
     }
-    fasta_index(app, &reference.fasta_path)?;
+    let fasta = fasta_index(app, &reference.fasta_path)?;
     let rows = references::contigs(app, reference_id).await?;
-    let (assembly, autosomes) = dictionary(&rows)?;
+    let (assembly, mut autosomes) = dictionary(&rows)?;
+    let panel = if let Some(id) = panel_id {
+        let panel = frequencies::get(app, id).await?;
+        if panel.id != id {
+            return Err(mismatch());
+        }
+        model::verify(app, &panel, assembly, &fasta, &autosomes).await?;
+        autosomes.retain(|chr| panel.markers.iter().any(|m| autosome(&chr.name) == Some(m.chromosome)));
+        Some(panel)
+    } else {
+        None
+    };
+    let mut evidence = model::Evidence::default();
     let engine = crate::vcf::engine(app).await?;
     let mut samples = Vec::new();
     let mut paths = Vec::new();
@@ -391,7 +425,10 @@ async fn analyze(app: &App, ids: &[&str], reference_id: &str) -> AppResult<Value
     let mut total = Counts::default();
     let mut represented = 0;
     for chr in &autosomes {
-        let count = scan(&engine, &paths, chr, &mut stats).await?;
+        let marker = panel
+            .as_ref()
+            .and_then(|p| p.markers.iter().find(|m| autosome(&chr.name) == Some(m.chromosome)));
+        let count = scan(&engine, &paths, chr, &mut stats, marker, &mut evidence).await?;
         let mut value = json!(count);
         value["chrom"] = json!(chr.name);
         per_chromosome.push(value);
@@ -415,6 +452,9 @@ async fn analyze(app: &App, ids: &[&str], reference_id: &str) -> AppResult<Value
     right.unpaired = right.eligible - total.comparable;
     third.unpaired = third.eligible - total.trio_comparable;
     let mut report = json!(total);
+    if let Some(panel) = panel {
+        report["model"] = evidence.report(&panel, ids.len() == 3);
+    }
     report["assembly"] = json!(assembly);
     report["left"] = json!(left);
     report["right"] = json!(right);
@@ -429,7 +469,7 @@ async fn analyze(app: &App, ids: &[&str], reference_id: &str) -> AppResult<Value
 pub async fn compare(app: &App, req: Request) -> AppResult<Value> {
     let ids = req.consent()?;
     let _slot = SLOTS.try_acquire().map_err(|_| AppError::new(ErrorCode::Conflict))?;
-    let scan = analyze(app, &ids, &req.reference_id);
+    let scan = analyze(app, &ids, &req.reference_id, req.panel_id.as_deref());
     tokio::select! {
         _ = app.shutdown.cancelled() => Err(AppError::new(ErrorCode::JobInterrupted)),
         res = tokio::time::timeout(Duration::from_secs(180), scan) =>
