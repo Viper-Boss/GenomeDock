@@ -79,6 +79,8 @@ pub struct TopicInfo {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct UsageStatus {
+    pub offline: bool,
+    pub decided: bool,
     pub address: String,
     pub public_key: String,
     /// Effective setting (on unless the user switched it off)
@@ -116,7 +118,7 @@ impl UsageRuntime {
         let (identity, created_now) = Identity::load_or_create(&cfg.nkn_identity_path(), &crate::now())
             .map_err(|e| AppError::internal(format!("NKN identity: {e}")))?;
         if created_now {
-            tracing::info!(address = %identity.address(), "generated new NKN address");
+            tracing::info!("generated local usage identity");
         }
         let env_nodes: Vec<String> = std::env::var("GENOMEDOCK_NKN_RPC")
             .ok()
@@ -181,7 +183,9 @@ pub async fn status(app: &App) -> AppResult<UsageStatus> {
     Ok(UsageStatus {
         address: u.identity.address(),
         public_key: u.identity.public_key_hex(),
-        enabled: Some(s.is_enabled()),
+        offline: app.offline(),
+        decided: s.enabled.is_some(),
+        enabled: Some(!app.offline() && s.is_enabled()),
         next_sign_at: if s.is_enabled() { next } else { None },
         last_signed_at: s.last_signed_at,
         last_error: s.last_error,
@@ -242,6 +246,7 @@ pub async fn apply_installer_optout(app: &App) -> AppResult<()> {
 
 /// Record the user's decision and act on it immediately.
 pub async fn set_enabled(app: &Arc<App>, enabled: bool) -> AppResult<UsageStatus> {
+    let _permit = if enabled { Some(app.online().await?) } else { None };
     let mut s: UsageStatsSettings = app.get_setting(KEY_USAGE_STATS).await?;
     s.enabled = Some(enabled);
     app.put_setting(KEY_USAGE_STATS, s).await?;
@@ -261,6 +266,7 @@ pub async fn set_enabled(app: &Arc<App>, enabled: bool) -> AppResult<UsageStatus
 /// Save the user's own NKN nodes (IP, `host:port` or URL). They are tried
 /// before discovered nodes and the built-in seeds.
 pub async fn set_nodes(app: &Arc<App>, nodes: &[String]) -> AppResult<UsageStatus> {
+    let _permit = app.online().await?;
     let mut list = Vec::new();
     for n in nodes.iter().filter(|n| !n.trim().is_empty()) {
         let Some(url) = genome_nkn::normalize_node(n) else {
@@ -282,7 +288,7 @@ pub async fn set_nodes(app: &Arc<App>, nodes: &[String]) -> AppResult<UsageStatu
     let mut s: UsageStatsSettings = app.get_setting(KEY_USAGE_STATS).await?;
     s.rpc_nodes = list;
     app.usage.apply_nodes(&s.rpc_nodes);
-    let enabled = s.is_enabled();
+    let enabled = s.enabled == Some(true);
     app.put_setting(KEY_USAGE_STATS, s).await?;
     if enabled {
         refresh_chain(app, true).await;
@@ -301,7 +307,7 @@ async fn emit_status(app: &App) {
 /// Re-read counts, block height and this installation's subscription.
 /// Cached for 10 minutes unless `force`; forced reads are limited to one
 /// every 5 seconds.
-pub async fn refresh_chain(app: &App, force: bool) {
+async fn refresh_chain(app: &App, force: bool) {
     {
         let c = lock(&app.usage.chain);
         let since = c.last_refresh.map(|t| t.elapsed());
@@ -331,8 +337,9 @@ pub async fn refresh_chain(app: &App, force: bool) {
 
 /// Manual refresh from the UI: re-read everything now.
 pub async fn refresh(app: &Arc<App>) -> AppResult<UsageStatus> {
+    let _permit = app.online().await?;
     let s: UsageStatsSettings = app.get_setting(KEY_USAGE_STATS).await?;
-    if s.is_enabled() {
+    if s.enabled == Some(true) {
         app.usage.apply_nodes(&s.rpc_nodes);
         refresh_chain(app, true).await;
         emit_status(app).await;
@@ -343,9 +350,14 @@ pub async fn refresh(app: &Arc<App>) -> AppResult<UsageStatus> {
 /// Ask the network for more nodes (neighbours of a reachable node), keep
 /// the reachable ones and remember them for the next start.
 pub async fn discover(app: &App, force: bool) -> AppResult<UsageStatus> {
+    let _permit = app.online().await?;
+    discover_inner(app, force).await
+}
+
+async fn discover_inner(app: &App, force: bool) -> AppResult<UsageStatus> {
     let u = &app.usage;
     let s: UsageStatsSettings = app.get_setting(KEY_USAGE_STATS).await?;
-    if !s.is_enabled() || !u.env_nodes.is_empty() {
+    if s.enabled != Some(true) || !u.env_nodes.is_empty() {
         return status(app).await;
     }
     let due = {
@@ -404,6 +416,16 @@ fn spawn_confirm(app: &Arc<App>, height_before: Option<u64>) {
                 _ = app.shutdown.cancelled() => break,
                 _ = tokio::time::sleep(CONFIRM_POLL) => {}
             }
+            let Ok(_permit) = app.online().await else {
+                break;
+            };
+            if !app
+                .get_setting::<UsageStatsSettings>(KEY_USAGE_STATS)
+                .await
+                .is_ok_and(|s| s.enabled == Some(true))
+            {
+                break;
+            }
             if let Ok(exp) = app.usage.rpc.subscription_expiry(TOPICS[0].topic, &me).await {
                 if exp >= need {
                     lock(&app.usage.chain).own_expires_at = Some(exp);
@@ -413,11 +435,11 @@ fn spawn_confirm(app: &Arc<App>, height_before: Option<u64>) {
             }
         }
         lock(&app.usage.chain).pending_since = None;
-        if confirmed {
+        if confirmed && !app.offline() {
             tracing::info!("NKN usage check-in confirmed on chain");
             lock(&app.usage.chain).last_refresh = None;
-            refresh_chain(&app, true).await;
-        } else if !app.shutdown.is_cancelled() {
+            let _ = refresh(&app).await;
+        } else if !app.shutdown.is_cancelled() && !app.offline() {
             tracing::warn!("NKN usage check-in not confirmed on chain");
             if let Ok(mut s) = app.get_setting::<UsageStatsSettings>(KEY_USAGE_STATS).await {
                 s.last_signed_at = None;
@@ -432,10 +454,13 @@ fn spawn_confirm(app: &Arc<App>, height_before: Option<u64>) {
 
 /// Sign a check-in if due (every 24 h), then refresh counts.
 async fn tick(app: &Arc<App>, force_counts: bool) {
+    let Ok(_permit) = app.online().await else {
+        return;
+    };
     let Ok(mut s) = app.get_setting::<UsageStatsSettings>(KEY_USAGE_STATS).await else {
         return;
     };
-    if !s.is_enabled() {
+    if s.enabled != Some(true) {
         return;
     }
     // The first check-in happens only after the first-run wizard, where the
@@ -449,7 +474,7 @@ async fn tick(app: &Arc<App>, force_counts: bool) {
         return;
     }
     app.usage.apply_nodes(&s.rpc_nodes);
-    let _ = discover(app, false).await;
+    let _ = discover_inner(app, false).await;
     let due = s
         .last_signed_at
         .as_deref()

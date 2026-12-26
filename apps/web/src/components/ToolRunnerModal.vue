@@ -11,7 +11,7 @@ import type { FileRecord, Job, ParamSpec, ToolCatalogItem } from '../api/types'
 import { useApp } from '../stores/app'
 import { bytes } from '../utils/format'
 
-const props = defineProps<{ item: ToolCatalogItem; files: FileRecord[] }>()
+const props = defineProps<{ initialFile?: string; item: ToolCatalogItem; files: FileRecord[] }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
 const { t, locale } = useI18n()
 const router = useRouter()
@@ -32,7 +32,7 @@ watch(
     for (const p of props.item.descriptor.params) {
       params[p.key] = p.default
     }
-    fileId.value = ''
+    fileId.value = props.files.find(f => f.id === props.initialFile && f.exists && props.item.descriptor.input_formats.includes(f.format))?.id || ''
     secondFileId.value = ''
   },
   { immediate: true },

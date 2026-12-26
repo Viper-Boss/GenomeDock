@@ -7,6 +7,8 @@ import { FileText, ListChecks, RotateCcw, Square } from 'lucide-vue-next'
 import JobStateTag from '../components/JobState.vue'
 import JobProgress from '../components/JobProgress.vue'
 import CopyText from '../components/CopyText.vue'
+import { diagnostics } from '../diagnostics'
+import QualitySummary from '../components/QualitySummary.vue'
 import ReportModal from '../components/ReportModal.vue'
 import { api } from '../api/client'
 import type { Job, JobEvent, JobReportRecord } from '../api/types'
@@ -73,13 +75,8 @@ watch(() => live.jobTick, () => {
 const rows = computed(() => list.value.map((j) => live.jobs[j.id] ?? j))
 const job = computed(() => rows.value.find((j) => j.id === selectedId.value) ?? null)
 const active = computed(() => job.value && !['completed', 'failed', 'cancelled', 'interrupted'].includes(job.value.state))
-const stderr = computed(() => events.value.filter((e) => e.message_code === 'tool_stderr').flatMap((e) => e.detail as string[]))
 const timeline = computed(() => events.value.filter((e) => e.message_code !== 'tool_stderr'))
-const diag = computed(() =>
-  job.value
-    ? JSON.stringify({ id: job.value.id, kind: job.value.kind, state: job.value.state, stage: job.value.stage, error: job.value.error_code, message: job.value.error_message, command: job.value.command_summary, tools: job.value.tool_versions?.samtools?.version, version: app.about?.version }, null, 1)
-    : '',
-)
+const diag = computed(() => job.value ? diagnostics(job.value, app.about?.version) : '')
 
 async function cancel() {
   if (!job.value || !confirm(t('jobs.cancelConfirm'))) return
@@ -136,33 +133,31 @@ async function retry() {
             <button v-if="['failed', 'cancelled', 'interrupted'].includes(job.state)" class="btn sm" @click="retry"><RotateCcw :size="14" />{{ t('common.retry') }}</button>
             <button v-for="rep in reports" :key="rep.id" class="btn sm primary" @click="openReport = rep"><FileText :size="14" />{{ t('tools.viewReport') }}: {{ rep.title }}</button>
           </div>
+          <QualitySummary :job="job" />
           <dl class="kv">
             <dt>ID</dt><dd class="mono small">{{ job.id }}</dd>
             <dt>{{ t('jobs.stage') }}</dt><dd>{{ job.stage ?? '—' }}</dd>
-            <dt>{{ t('jobs.input') }}</dt><dd>{{ job.input_redacted ?? '—' }}</dd>
-            <dt>{{ t('jobs.output') }}</dt><dd>{{ job.output_redacted ?? '—' }}</dd>
+            <dt>{{ t('jobs.input') }}</dt><dd>{{ job.input_file_id ?? '—' }}</dd>
+            <dt>{{ t('jobs.output') }}</dt><dd>{{ job.result?.output_file_id ?? (job.output_redacted ? '•••' : '—') }}</dd>
             <dt>{{ t('jobs.written') }}</dt><dd class="num">{{ bytes(job.bytes_written) }}</dd>
             <dt>{{ t('jobs.created') }}</dt><dd>{{ dateTime(job.created_at, locale) }}</dd>
             <dt>{{ t('jobs.elapsed') }}</dt><dd class="num">{{ elapsed(job.started_at, job.finished_at) }}</dd>
-            <dt>{{ t('jobs.tools') }}</dt><dd class="small">samtools {{ job.tool_versions?.samtools?.version ?? '—' }} <span class="faint">{{ job.tool_versions?.samtools?.detail ?? '' }}</span></dd>
+            <dt>{{ t('jobs.tools') }}</dt><dd class="small">{{ job.result?.tool_id || (job.kind==='vcf_stats'||job.kind==='vcf_filter' ? 'bcftools' : job.kind==='sha256' ? 'SHA-256' : 'samtools') }}
+              {{ job.result?.tool_id ? job.result.engine_version : job.kind.startsWith('vcf_') ? job.tool_versions?.bcftools?.version : job.tool_versions?.samtools?.version }}</dd>
           </dl>
           <div v-if="job.error_message" class="notice err small"><b>{{ job.error_code }}</b>&nbsp;{{ job.error_message }}</div>
           <template v-if="job.command_summary">
             <b>{{ t('jobs.command') }}</b>
             <pre class="code">{{ job.command_summary }}</pre>
           </template>
-          <template v-if="job.result">
-            <b>{{ t('jobs.result') }}</b>
+          <details v-if="job.result">
+            <summary>{{ t('jobs.result') }}</summary>
             <pre class="code">{{ JSON.stringify(job.result, null, 2) }}</pre>
-          </template>
+          </details>
           <b>{{ t('jobs.timeline') }}</b>
           <ol class="tl">
             <li v-for="e in timeline" :key="e.id"><span class="faint small num">{{ dateTime(e.time, locale) }}</span> <span>{{ e.new_state ? t('jobs.state.' + e.new_state) : e.message_code.replace('stage:', '▸ ') }}</span></li>
           </ol>
-          <template v-if="stderr.length">
-            <b>{{ t('jobs.log') }}</b>
-            <pre class="code log">{{ stderr.join('\n') }}</pre>
-          </template>
           <div class="field"><label>{{ t('jobs.copyDiag') }}</label><CopyText :text="diag" mono /></div>
         </div>
       </section>

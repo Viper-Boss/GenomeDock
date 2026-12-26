@@ -124,6 +124,7 @@ async fn vcf_workbench_end_to_end() {
     )
     .await;
     assert_eq!(stats.state, JobState::Completed, "{:?}", stats.error_message);
+    assert_eq!(stats.result.as_ref().unwrap()["missing_fraction"], 0.0);
     assert_eq!(stats.result.unwrap()["counts"]["number of records"], 3);
     assert!(files::get(&app, &f.id)
         .await

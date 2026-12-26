@@ -172,13 +172,15 @@ pub fn update_step(
 }
 
 pub fn reset_workflow_for_resume(conn: &Connection, id: &str) -> AppResult<()> {
-    conn.execute(
-        "UPDATE workflows SET state = 'pending', finished_at = NULL, error_message = NULL WHERE id = ?1",
+    let changed=conn.execute(
+        "UPDATE workflows SET state = 'pending', finished_at = NULL, error_message = NULL WHERE id = ?1 AND state IN ('failed','cancelled')",
         [id],
-    )
-    .map_err(db_err)?;
+    ).map_err(db_err)?;
+    if changed != 1 {
+        return Err(genome_core::AppError::new(genome_core::ErrorCode::Conflict));
+    }
     conn.execute(
-        "UPDATE workflow_steps SET state = 'pending', error_message = NULL WHERE workflow_id = ?1 AND state != 'completed'",
+        "UPDATE workflow_steps SET state = 'pending', error_message = NULL, job_id=NULL,output_file_id=NULL WHERE workflow_id = ?1 AND state != 'completed'",
         [id],
     )
     .map_err(db_err)?;

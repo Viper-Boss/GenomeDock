@@ -155,7 +155,7 @@ pub fn match_contigs(file: &[SequenceLine], reference: &[ContigDigest]) -> Match
     };
     MatchReport {
         status,
-        md5_verified: matched_name_length == 0 && matched_md5 > 0,
+        md5_verified: matched_md5 == rows.len() && matched_md5 > 0,
         total: rows.len(),
         matched_md5,
         matched_name_length,
@@ -299,5 +299,12 @@ mod tests {
         assert_eq!(alias_name("X").as_deref(), Some("chrX"));
         assert_eq!(alias_name("chrM").as_deref(), Some("MT"));
         assert_eq!(alias_name("GL000192.1"), None);
+    }
+
+    #[test]
+    fn partial_m5_is_not_verified() {
+        let r = match_contigs(&[sq("1", 12, Some("abc")), sq("2", 13, None)], &[rc("chr1", 12, "abc")]);
+        assert_eq!(r.status, MatchStatus::Partial);
+        assert!(!r.md5_verified);
     }
 }

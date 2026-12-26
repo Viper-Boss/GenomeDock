@@ -16,3 +16,40 @@
 示例：在授权目录登记合成 FASTQ，打开工具箱，选 SeqKit stats 后提交。fastp 输出需支持硬链接的文件系统，遇到同名文件更换目录。工作流中断后标为失败，可检查已完成步骤再恢复。启动与取消的并发边界、断电时多文件事务、跨平台安装/卸载尚待实机验证。
 
 验证命令：cargo fmt --all --check、cargo clippy --all-targets -- -D warnings、cargo test，apps/web 下 pnpm typecheck、pnpm test、pnpm build。设置 REQUIRE_SEQKIT=1 和 REQUIRE_FASTP=1 可强制执行真实工具检查。
+
+## P1 · 从文件到下一步
+
+已验证 Windows 合成 CRAM → 两份参考排错和匹配 → BAM + 索引 → 覆盖度和 FASTQ → 原文件 SHA-256 一致。cargo test 通过，新增部分匹配和第二个输出冲突回滚测试。Web 类型、11 项测试、构建通过。受限目录硬链接失败后改用 tempfile 的 persist_noclobber，覆盖 P0 输出发布逻辑。
+
+在首页选择最近文件，可查看所在卷空间、样本、实测深度和 M5 证据，进入转换预检。参考库仅由用户触发，无法取得上游校验值则拒绝自动入库。仅对已入库参考自动匹配，名称和长度只提供线索。旧绑定不自动清除。空间预估不含全部临时文件。
+
+未支持 VCF lift-over、跨参考重新比对、转换中途暂停和断点续算。取消后重跑，批次冲突回滚不提供断电事务保证。
+
+## P2 · 本地质量摘要与研究预览
+
+WSL cargo test 通过，bcftools stats -s - 统计合成 VCF，测试确认 3 条记录和已测 0 缺失率，另有 25% 和未知值解析用例。仅在每个样本均有完整 PSC 行且分母为正时汇总，不保留样本名。Web 类型、测试和构建通过。任务中心按任务显示 samtools、fastp、SeqKit 和 bcftools 指标。未实现统一的临床质量评级。
+
+工具箱 → 研究预览可手动旋转合成人偶、切换骨架、示意年龄和材质色。使用局部三维坐标与透视投影，无外部模型。授权预检只在页面内存，不接收亲缘样本，不存报告。ClinVar 录入和注释、微基因、亲缘分析和表型推断均未接入。现有插件、任务和工作流沿用，未额外引入 FastQC、MultiQC、IGV.js 或 Picard。
+
+## P3 · 控制台和离线模式
+
+| 验收项 | 状态和证据 |
+|---|---|
+| Windows x64 服务 | 已验证。cargo fmt、clippy、cargo test（99 项通过）。实际执行 samtools 和 SeqKit，bcftools 及 fastp 的真实运行见 Linux |
+| Linux x64 / WSL | 已验证。cargo test（106 项通过），含真实 bcftools、samtools、aria2、SeqKit 与 fastp。fastp → SeqKit 的下一步输入 ID 与上一步输出 ID 一致 |
+| 桌面与移动浏览器尺寸 | 已验证。Web 类型检查、12 项测试和生产构建通过（含旧版任务诊断脱敏回归）。本地无头 Chrome 1440 和 390 像素视口，无页面错误，未观察到页面外部请求。使用临时管理员、临时目录及合成 FASTQ |
+| 离线模式 | 实验预览。浏览器打开开关后重启服务，保持离线，统计刷新、工具安装返回 403，登记 Demo.fastq 并执行 SeqKit，导出 JSON 含版本且未见合成文件名和临时路径。关闭离线模式后 NKN 仍关闭。服务测试覆盖远程探测及下载拒绝、离线 CRAM 转换和原件哈希 |
+| 研究区 | 实验预览。手动模型旋转和骨架切换可操作。授权表仅演示，不保存，不作法律或医学判断 |
+| 尚未验证 | Windows Tauri 安装版、fnOS 两架构与 Docker 实机，系统级 DNS 抓包、外部二进制全程网络隔离、30× 全量 WGS 性能与掉电恢复、NKN 真实链上人数。本轮不触发真实签到 |
+
+截图均来自本地浏览器的合成数据测试，展示最终分支。P0 [工具商店](media/incremental/store.png) · P1 [首页文件指引](media/incremental/home.png) · P2 [质量摘要](media/incremental/quality.png) / [手动人偶](media/incremental/figure.png) · P3 [隐私开关](media/incremental/privacy.png) / [窄屏首页](media/incremental/mobile.png) / [英文深色](media/incremental/mobile-en.png)。
+
+### 范围和来源
+
+- [refget](https://samtools.github.io/hts-specs/refget.html) 提供序列标识背景。自动关联限定已导入参考，不推定完整组装版本。
+- [Picard LiftoverVcf](https://gatk.broadinstitute.org/hc/en-us/articles/30332012241051-LiftoverVcf-Picard) 用于后续评估坐标映射、参考核验与拒绝记录。本轮没有迁移执行器。
+- [遗传检测结果的局限](https://medlineplus.gov/genetics/understanding/dtcgenetictesting/dtcresults/) 用于研究预览的说明。未上传任何基因文件。
+
+## 依赖复核
+
+移植 Dependabot #20 和 #21 的锁文件更新，cookie 0.18.4、zip 9.10.1。原 #21 在 CI 编译失败，原因是新版 zip 的条目名称读取可能返回错误。现遇到不可读名称直接拒绝解压。工作区声明的 Rust 下限同步到 1.89，实际测试用更新的 stable，并未验证最低工具链。glib 0.18.5 由 Tauri 的 Linux GTK 3 依赖链引入，未强行替换为 ABI/API 不兼容的系列。待上游依赖升级后复核。

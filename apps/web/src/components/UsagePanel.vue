@@ -48,6 +48,14 @@ const saveNodes = () => run(() => api.put<UsageStatus>('/api/v1/usage-stats', { 
 const discover = () => run(() => api.post<UsageStatus>('/api/v1/usage-stats/discover'))
 const refresh = () => run(() => api.post<UsageStatus>('/api/v1/usage-stats/refresh'))
 
+async function offline(enabled: boolean) {
+  busy.value = true
+  try {
+    app.usage = await api.put<UsageStatus>('/api/v1/settings/offline', { enabled })
+    emit('decided', false)
+  } catch (e) { app.fail(e) } finally { busy.value = false }
+}
+
 async function set(enabled: boolean) {
   try {
     app.usage = await api.put<UsageStatus>('/api/v1/usage-stats', { enabled })
@@ -61,6 +69,15 @@ void props
 
 <template>
   <div v-if="u" class="stack">
+    <div class="card stack">
+      <label class="row">
+        <input type="checkbox" :checked="u.offline" :disabled="busy" @change="offline(!u.offline); ($event.target as HTMLInputElement).checked = !!u.offline"/>
+        <strong>{{ locale === 'en' ? 'Fully offline · Preview' : '完全离线模式 · 预览' }}</strong>
+      </label>
+      <small class="muted">{{ locale === 'en' ? 'Stops downloads and NKN, blocks installs and remote checks. Resume downloads manually after leaving. NKN stays disabled. Applies to the entire service, not a system firewall.' : '对整个服务生效。停止下载与 NKN，阻止安装和远程查询。退出后需手动恢复下载、另行开启统计。此开关不能代替系统防火墙。' }}</small>
+      <small role="status">{{ busy ? '…' : u.offline ? (locale==='en'?'Offline':'已离线') : (locale==='en'?'Network permitted':'允许联网') }}</small>
+    </div>
+    <template v-if="!u.offline">
     <p class="muted" style="margin: 0">{{ t('usage.desc') }}</p>
     <div class="notice small">{{ t('usage.sends') }}</div>
     <div class="field">
@@ -76,7 +93,7 @@ void props
       </div>
     </div>
     <dl v-if="!compact" class="kv small">
-      <dt>{{ t('common.status') }}</dt><dd>{{ u.enabled === true ? t('common.enabled') : u.enabled === false ? t('common.disabled') : t('usage.notDecided') }}</dd>
+      <dt>{{ t('common.status') }}</dt><dd>{{ u.decided && u.enabled === true ? t('common.enabled') : u.enabled === false ? t('common.disabled') : t('usage.notDecided') }}</dd>
       <dt>{{ t('usage.lastSigned') }}</dt><dd>{{ dateTime(u.last_signed_at, locale) }}</dd>
       <dt>{{ t('usage.nextSign') }}</dt><dd>{{ dateTime(u.next_sign_at, locale) }}</dd>
       <template v-if="u.enabled && chain"><dt>{{ t('usage.chain') }}</dt><dd :class="chain.cls">{{ chain.text }}</dd></template>
@@ -86,12 +103,12 @@ void props
     </dl>
     <p class="small faint" style="margin: 0">{{ t('usage.note') }}</p>
     <div class="row wrap">
-      <button class="btn" :class="{ primary: u.enabled !== true }" :disabled="u.enabled === true" @click="set(true)">{{ t('usage.enable') }}</button>
+      <button class="btn" :class="{ primary: u.enabled !== true }" :disabled="u.enabled === true && u.decided" @click="set(true)">{{ t('usage.enable') }}</button>
       <button class="btn" :disabled="u.enabled === false" @click="set(false)">{{ t('usage.disable') }}</button>
       <span class="spacer" />
-      <button v-if="u.enabled && !compact" class="btn sm" :disabled="busy" @click="refresh"><RefreshCw :size="14" :class="{ spin: busy }" />{{ t('usage.refresh') }}</button>
+      <button v-if="u.decided && u.enabled && !compact" class="btn sm" :disabled="busy" @click="refresh"><RefreshCw :size="14" :class="{ spin: busy }" />{{ t('usage.refresh') }}</button>
     </div>
-    <div v-if="u.enabled && !compact" class="stack nodes">
+    <div v-if="u.decided && u.enabled && !compact" class="stack nodes">
       <b>{{ t('usage.nodes') }}</b>
       <p v-if="u.nodes_from_env" class="small muted" style="margin: 0">{{ t('usage.nodesEnv') }}</p>
       <template v-else>
@@ -104,6 +121,7 @@ void props
         <button v-if="!u.nodes_from_env" class="btn sm" :disabled="busy" @click="discover">{{ t('usage.discover') }}</button>
       </div>
     </div>
+    </template>
   </div>
 </template>
 

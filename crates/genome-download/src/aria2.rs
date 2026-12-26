@@ -366,7 +366,7 @@ impl Aria2 {
         let _ = self.rpc.shutdown().await;
         if let Some(mut c) = self.child.lock().await.take() {
             if tokio::time::timeout(Duration::from_secs(5), c.wait()).await.is_err() {
-                let _ = c.start_kill();
+                let _ = c.kill().await;
             }
         }
     }

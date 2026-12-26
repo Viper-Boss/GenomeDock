@@ -171,8 +171,7 @@ pub async fn match_one(app: &App, file_id: &str, reference_id: &str) -> AppResul
 }
 
 /// Match a file against all verified references; bind automatically when
-/// exactly one reference matches exactly (by MD5, or name+length if the
-/// file carries no MD5 and it is not a CRAM).
+/// exactly one verified reference matches all sequence digests.
 pub async fn auto_match(app: &App, file_id: &str) -> AppResult<Vec<FileReferenceMatch>> {
     let (file, _) = file_header_seqs(app, file_id).await?;
     let refs = list(app).await?;
@@ -182,12 +181,7 @@ pub async fn auto_match(app: &App, file_id: &str) -> AppResult<Vec<FileReference
         .filter(|r| r.validation_status == ValidationStatus::Verified)
     {
         let rep = match_one(app, file_id, &r.id).await?;
-        let ok = if file.format == FileFormat::Cram {
-            rep.allows_cram_decode()
-        } else {
-            rep.status == MatchStatus::Exact
-        };
-        if ok {
+        if rep.allows_cram_decode() {
             exact.push(r.id.clone());
         }
     }
@@ -306,6 +300,7 @@ pub async fn catalog(app: &App, live: bool) -> AppResult<Vec<CatalogEntry>> {
     let downloads = app.db.call(|c| genome_storage::downloads::list(c, "all")).await?;
     let mut out = Vec::new();
     let sizes = if live {
+        let _permit = app.online().await?;
         futures_join(m.resources.iter().map(|r| r.url.clone()).collect()).await
     } else {
         vec![Err("not requested".to_string()); m.resources.len()]
@@ -332,15 +327,7 @@ pub async fn catalog(app: &App, live: bool) -> AppResult<Vec<CatalogEntry>> {
 }
 
 async fn futures_join(urls: Vec<String>) -> Vec<Result<u64, String>> {
-    let handles: Vec<_> = urls
-        .into_iter()
-        .map(|u| tokio::spawn(async move { head_size(&u).await }))
-        .collect();
-    let mut out = Vec::new();
-    for h in handles {
-        out.push(h.await.unwrap_or_else(|e| Err(e.to_string())));
-    }
-    out
+    futures_util::future::join_all(urls.iter().map(|u| head_size(u))).await
 }
 
 /// True if `path` lies inside the public resources directory (the only

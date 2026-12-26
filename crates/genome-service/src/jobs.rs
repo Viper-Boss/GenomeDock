@@ -371,6 +371,7 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
     });
 
     if req.kind == JobKind::ToolInstall {
+        let _permit = app.online().await?;
         let tid = req
             .tool_id
             .clone()
@@ -932,7 +933,14 @@ impl Ctx {
                 all.push(summary);
                 all.join("\n")
             };
-            let tools = json!(self.app.engines.read().await.clone());
+            let engines = self.app.engines.read().await;
+            let tools = json!({
+                "samtools":{"version":engines.samtools.version},
+                "bcftools":{"version":engines.bcftools.version},
+                "bgzip":{"version":engines.bgzip.version},
+                "tabix":{"version":engines.tabix.version}
+            });
+            drop(engines);
             let id = self.job.id.clone();
             let _ = self
                 .app
@@ -1037,23 +1045,33 @@ pub(crate) fn finalize(part: &Path, final_path: &Path) -> AppResult<()> {
     if final_path.exists() {
         return Err(AppError::new(ErrorCode::OutputExists).with_detail(redact_path(final_path)));
     }
-    match std::fs::hard_link(part, final_path) {
-        Ok(()) => {
-            std::fs::remove_file(part)?;
-            Ok(())
+    tempfile::TempPath::try_from_path(part)?
+        .persist_noclobber(final_path)
+        .map_err(|e| {
+            if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+                AppError::new(ErrorCode::OutputExists)
+            } else {
+                AppError::from(e.error)
+            }
+        })
+}
+
+pub(crate) fn publish_batch(files: &[(&Path, &Path)]) -> AppResult<()> {
+    for (i, (part, dest)) in files.iter().enumerate() {
+        if let Err(err) = finalize(part, dest) {
+            for (_, published) in &files[..i] {
+                let _ = std::fs::remove_file(published);
+            }
+            return Err(err);
         }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            Err(AppError::new(ErrorCode::OutputExists).with_detail(redact_path(final_path)))
-        }
-        // File systems without hard links (FAT/exFAT): checked rename.
-        Err(_) => std::fs::rename(part, final_path).map_err(AppError::from),
     }
+    Ok(())
 }
 
 fn spawn_run(app: Arc<App>, id: String) {
     tokio::spawn(async move {
         if let Err(e) = run(app, id.clone()).await {
-            tracing::error!(job = %id, error = %e, "job runner failed");
+            tracing::error!(job = %id, code = %e.code.as_str(), "job runner failed");
         }
     });
 }
@@ -1145,10 +1163,7 @@ async fn run(app: Arc<App>, id: String) -> AppResult<()> {
         }
         Err(Fail::Error(e)) => {
             let code = e.code.as_str().to_string();
-            let msg = match &e.detail {
-                Some(d) => format!("{} / {} ({d})", e.message_zh, e.message_en),
-                None => format!("{} / {}", e.message_zh, e.message_en),
-            };
+            let msg = format!("{} / {}", e.message_zh, e.message_en);
             app.db
                 .call(move |c| {
                     store::set_error(c, &jid, &code, &msg)?;
@@ -1274,14 +1289,19 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
         .param_str("file_id")
         .ok_or_else(|| AppError::invalid("缺少文件", "missing file"))?;
     let f = crate::files::get(app, &file_id).await?;
-    let input = PathBuf::from(&f.path);
+    let input = app.policy.check_existing(Path::new(&f.path))?;
     if matches!(kind, JobKind::VcfStats | JobKind::VcfFilter) {
         return execute_vcf(ctx, &f).await;
     }
     let tools = app.tools().await?;
     let threads = ctx.threads();
     let reference = ctx.param_str("reference_path").map(PathBuf::from);
-    let output = ctx.job.output_path.as_ref().map(PathBuf::from);
+    let output = ctx
+        .job
+        .output_path
+        .as_ref()
+        .map(|v| app.policy.check_new_file(Path::new(v)))
+        .transpose()?;
 
     match kind {
         JobKind::Quickcheck => {
@@ -1312,7 +1332,7 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
                 "passed": passed,
                 "note_zh": "基本结构检查，不代表整份文件完全无损",
                 "note_en": "Basic structural check only; does not prove the whole file is intact",
-                "messages": out.stderr_tail,
+                "exit_code": out.code,
             }))
         }
         JobKind::Index | JobKind::Faidx => {
@@ -1421,8 +1441,8 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
                 ctx.run_tools(vec![tools.quickcheck(&part)], "quickcheck", None, vec![])
                     .await?;
             }
-            finalize(&part, &out)?;
-            let mut result = json!({"output": redact_path(&out), "bytes": std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0), "quickcheck": ctx.flag("quickcheck_after")});
+            let mut staged_index = None;
+            let mut result = json!({"output": redact_path(&out), "bytes": std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0), "quickcheck": ctx.flag("quickcheck_after")});
             let sorted = f.sort_order.as_deref() == Some("coordinate");
             if ctx.flag("create_index") && matches!(kind, JobKind::CramToBam | JobKind::BamToCram | JobKind::SamToBam) {
                 if sorted {
@@ -1440,22 +1460,29 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
                         ".bai"
                     };
                     let idx = PathBuf::from(format!("{}{ext}", out.to_string_lossy()));
-                    if !idx.exists() {
-                        let ipart = ctx.part_for(&idx);
-                        ctx.run_tools(
-                            vec![tools.index(&out, &ipart, csi, threads)],
-                            "indexing",
-                            Some(out.clone()),
-                            vec![ipart.clone()],
-                        )
-                        .await?;
-                        finalize(&ipart, &idx)?;
-                        result["index"] = json!(redact_path(&idx));
+                    if idx.exists() {
+                        return Err(AppError::new(ErrorCode::OutputExists).into());
                     }
+                    let ipart = ctx.part_for(&idx);
+                    ctx.run_tools(
+                        vec![tools.index(&part, &ipart, csi, threads)],
+                        "indexing",
+                        Some(part.clone()),
+                        vec![ipart.clone()],
+                    )
+                    .await?;
+                    result["index"] = json!(redact_path(&idx));
+                    staged_index = Some((ipart, idx));
                 } else {
                     result["index_skipped"] = json!("input is not coordinate-sorted");
                 }
             }
+            ctx.check_cancel()?;
+            let mut batch = vec![(part.as_path(), out.as_path())];
+            if let Some((temp, index)) = &staged_index {
+                batch.push((temp.as_path(), index.as_path()));
+            }
+            publish_batch(&batch)?;
             // Register the new output so it appears in the file list.
             // (registration also matches it against verified references)
             if let Ok(rec) = crate::files::register(app, &out.to_string_lossy(), false).await {
@@ -1473,6 +1500,9 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
                 .unwrap_or_default();
             if outs.len() != 4 {
                 return Err(AppError::internal("fastq outputs").into());
+            }
+            for o in &outs {
+                app.policy.check_new_file(o)?;
             }
             let parts: Vec<PathBuf> = outs.iter().map(|o| ctx.part_keep_ext(o)).collect();
             let fq = FastqOutputs {
@@ -1515,9 +1545,13 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
             let out = out?;
             ctx.check_cancel()?;
             ctx.set_state(JobState::Verifying, "verifying").await?;
-            for (p, o) in parts.iter().zip(&outs) {
-                finalize(p, o)?;
-            }
+            publish_batch(
+                &parts
+                    .iter()
+                    .zip(&outs)
+                    .map(|(p, o)| (p.as_path(), o.as_path()))
+                    .collect::<Vec<_>>(),
+            )?;
             let processed = out.stderr_tail.iter().find_map(|l| {
                 l.split("processed ")
                     .nth(1)
@@ -1869,6 +1903,18 @@ pub async fn list(app: &App, group: &str, page: u32, page_size: u32) -> AppResul
 pub async fn events(app: &App, id: &str) -> AppResult<Vec<genome_core::model::JobEvent>> {
     let id = id.to_string();
     app.db.call(move |c| store::events(c, &id)).await
+}
+
+#[test]
+fn failed_batch_does_not_leave_partial_output() {
+    let d = tempfile::tempdir().unwrap();
+    let [p, q, a, b] = ["part1", "part2", "bam", "index"].map(|s| d.path().join(s));
+    for f in [&p, &q, &b] {
+        std::fs::write(f, b"original").unwrap();
+    }
+    assert!(publish_batch(&[(&p, &a), (&q, &b)]).is_err());
+    assert!(!a.exists());
+    assert_eq!(std::fs::read(b).unwrap(), b"original");
 }
 
 #[cfg(test)]

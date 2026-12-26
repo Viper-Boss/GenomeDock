@@ -527,7 +527,8 @@ pub struct ThunderReq {
     url: String,
 }
 
-pub async fn thunder_link(Json(t): Json<ThunderReq>) -> ApiResult<Value> {
+pub async fn thunder_link(State(s): State<ApiState>, Json(t): Json<ThunderReq>) -> ApiResult<Value> {
+    let _permit = s.app.online().await?;
     genome_download::url_guard::classify(&t.url)
         .map_err(|e| AppError::invalid("链接格式不受支持", "Unsupported link").with_detail(e))?;
     Ok(Json(json!({"link": downloads::thunder_link(t.url.trim())})))
@@ -659,6 +660,22 @@ pub async fn monitor(State(s): State<ApiState>) -> ApiResult<Value> {
 }
 
 // ------------------------------------------------------------- usage stats
+
+#[derive(Deserialize)]
+pub struct OfflineChoice {
+    enabled: bool,
+}
+pub async fn offline_set(
+    State(s): State<ApiState>,
+    Json(choice): Json<OfflineChoice>,
+) -> ApiResult<usage::UsageStatus> {
+    let app = s.app.clone();
+    Ok(Json(
+        tokio::spawn(async move { app.set_offline(choice.enabled).await })
+            .await
+            .map_err(AppError::internal)??,
+    ))
+}
 
 pub async fn usage_status(State(s): State<ApiState>) -> ApiResult<usage::UsageStatus> {
     Ok(Json(usage::status(&s.app).await?))

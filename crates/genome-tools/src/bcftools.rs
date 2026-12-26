@@ -128,7 +128,7 @@ pub fn view_header(engine: &Path, input: &Path) -> ToolCommand {
 }
 
 pub fn stats(engine: &Path, input: &Path) -> ToolCommand {
-    ToolCommand::new(engine).arg("stats").arg(input)
+    ToolCommand::new(engine).args(["stats", "-s", "-"]).arg(input)
 }
 
 pub fn index(engine: &Path, input: &Path, output: &Path) -> ToolCommand {
@@ -151,6 +151,7 @@ pub struct VcfSummary {
     pub transitions: Option<u64>,
     pub transversions: Option<u64>,
     pub ti_tv: Option<f64>,
+    pub missing_fraction: Option<f64>,
 }
 
 pub fn parse_stats(text: &str) -> Option<VcfSummary> {
@@ -159,9 +160,21 @@ pub fn parse_stats(text: &str) -> Option<VcfSummary> {
         transitions: None,
         transversions: None,
         ti_tv: None,
+        missing_fraction: None,
     };
+    let mut missing = 0u64;
+    let mut rows = 0u64;
+    let mut column = None;
     for line in text.lines() {
         let cols: Vec<_> = line.split('\t').collect();
+        if line.starts_with("# PSC") {
+            column = cols.iter().position(|s| s.ends_with("nMissing"));
+        } else if line.starts_with("PSC\t0\t") {
+            if let Some(n) = column.and_then(|i| cols.get(i)).and_then(|n| n.parse::<u64>().ok()) {
+                missing = missing.checked_add(n)?;
+                rows += 1;
+            }
+        }
         if cols.first() == Some(&"SN") && cols.get(1) == Some(&"0") && cols.len() >= 4 {
             if let Ok(n) = cols[3].parse() {
                 result.counts.insert(cols[2].trim_end_matches(':').to_string(), n);
@@ -172,7 +185,14 @@ pub fn parse_stats(text: &str) -> Option<VcfSummary> {
             result.ti_tv = cols[4].parse::<f64>().ok().filter(|v| v.is_finite());
         }
     }
-    result.counts.contains_key("number of records").then_some(result)
+    let records = *result.counts.get("number of records")?;
+    if rows > 0 && result.counts.get("number of samples") == Some(&rows) && records > 0 {
+        let calls = records.checked_mul(rows)?;
+        if missing <= calls {
+            result.missing_fraction = Some(missing as f64 / calls as f64);
+        }
+    }
+    Some(result)
 }
 
 #[derive(Debug, Serialize)]
@@ -278,6 +298,9 @@ mod tests {
                 .unwrap();
         assert_eq!(stats.counts["number of records"], 3);
         assert_eq!(stats.ti_tv, Some(2.0));
+        assert!(stats.missing_fraction.is_none());
+        let synthetic = parse_stats("SN\t0\tnumber of records:\t4\nSN\t0\tnumber of samples:\t1\n# PSC\t[2]id\t[3]sample\t[4]nMissing\nPSC\t0\ttest\t1\n").unwrap();
+        assert_eq!(synthetic.missing_fraction, Some(0.25));
         assert!(parse_stats("invalid output").is_none());
     }
 }

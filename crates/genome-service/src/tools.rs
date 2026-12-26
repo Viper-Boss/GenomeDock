@@ -377,6 +377,7 @@ pub(crate) async fn execute_install(ctx: &Ctx) -> FResult<Value> {
         .param_str("tool_id")
         .ok_or_else(|| AppError::invalid("缺少工具 ID", "missing tool_id"))?;
     let pkg = manifest::find_package(&pkg_id).ok_or_else(AppError::not_found)?;
+    let _permit = ctx.app.online().await?;
     let _lock = ctx.app.tool_lock.write().await;
     ctx.check_cancel()?;
     pkg.artifact_for_current_platform()
@@ -409,6 +410,11 @@ pub(crate) async fn execute_run(ctx: &Ctx) -> FResult<Value> {
         .ok_or_else(|| AppError::invalid("缺少工具 ID", "missing tool_id"))?;
     let adapter = app.adapters.get(&tool_id).ok_or_else(AppError::not_found)?;
     let desc = adapter.descriptor();
+    let _external = if desc.package_id == "snpeff" {
+        Some(app.online().await?)
+    } else {
+        None
+    };
 
     let file_id = ctx
         .param_str("file_id")
@@ -504,7 +510,7 @@ pub(crate) async fn execute_run(ctx: &Ctx) -> FResult<Value> {
     ctx.set_state(genome_core::model::JobState::Verifying, "finalizing")
         .await?;
 
-    let parsed = adapter.parse_output(&out.stdout, &out.stderr_tail, &plan);
+    let parsed = adapter.parse_output(&out.stdout, &[], &plan);
     if tool_id == "seqkit_stats" && parsed["rows"].as_array().is_none_or(Vec::is_empty) {
         return Err(AppError::new(ErrorCode::EngineFailed).into());
     }
@@ -521,15 +527,13 @@ pub(crate) async fn execute_run(ctx: &Ctx) -> FResult<Value> {
             .check_new_file(&out_dir.join(s.final_path.file_name().ok_or_else(AppError::not_found)?))?;
     }
     ctx.check_cancel()?;
-    // Atomic no-clobber publication on the same volume. Roll back the batch on conflict.
-    for (i, s) in plan.staged_outputs.iter().enumerate() {
-        if let Err(e) = std::fs::hard_link(&s.part_path, &s.final_path) {
-            for prior in &plan.staged_outputs[..i] {
-                let _ = std::fs::remove_file(&prior.final_path);
-            }
-            return Err(AppError::from(e).into());
-        }
-    }
+    jobs::publish_batch(
+        &plan
+            .staged_outputs
+            .iter()
+            .map(|s| (s.part_path.as_path(), s.final_path.as_path()))
+            .collect::<Vec<_>>(),
+    )?;
     for s in &plan.staged_outputs {
         finalized_outputs.push(json!({
             "label": s.label,

@@ -166,11 +166,11 @@ impl ToolAdapter for MosdepthDepth {
             if cols.len() >= 6 {
                 rows.push(json!({
                     "chrom": cols[0],
-                    "length": cols[1].parse::<u64>().unwrap_or(0),
-                    "bases": cols[2].parse::<u64>().unwrap_or(0),
-                    "mean": cols[3].parse::<f64>().unwrap_or(0.0),
-                    "min": cols[4].parse::<f64>().unwrap_or(0.0),
-                    "max": cols[5].parse::<f64>().unwrap_or(0.0),
+                    "length": cols[1].parse::<u64>().ok(),
+                    "bases": cols[2].parse::<u64>().ok(),
+                    "mean": cols[3].parse::<f64>().ok().filter(|v|v.is_finite()),
+                    "min": cols[4].parse::<f64>().ok().filter(|v|v.is_finite()),
+                    "max": cols[5].parse::<f64>().ok().filter(|v|v.is_finite()),
                 }));
             }
         }

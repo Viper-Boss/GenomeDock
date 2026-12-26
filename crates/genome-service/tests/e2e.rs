@@ -96,6 +96,21 @@ async fn cram_workflow_end_to_end() {
     };
     let app = App::start(cfg).await.unwrap();
 
+    // Exercise the entire synthetic conversion in application offline mode.
+    assert!(app.set_offline(true).await.unwrap().offline);
+    assert!(genome_service::usage::set_enabled(&app, true).await.is_err());
+    assert!(references::catalog(&app, true).await.is_err());
+    assert!(references::catalog(&app, false).await.is_ok());
+    assert!(genome_service::tools::install(&app, "seqkit").await.is_err());
+    assert!(genome_service::downloads::add(
+        &app,
+        genome_service::downloads::AddRequest {
+            uri: Some("https://example.invalid/test".into()),
+            ..Default::default()
+        }
+    )
+    .await
+    .is_err());
     // path policy: outside the authorised roots is forbidden
     let e = files::register(&app, &outside.join("secret.cram").to_string_lossy(), true)
         .await
@@ -145,7 +160,8 @@ async fn cram_workflow_end_to_end() {
     )
     .await
     .unwrap();
-    assert_eq!(wait_job(&app, &bad_job.id).await.state, JobState::Completed);
+    let bad_done = wait_job(&app, &bad_job.id).await;
+    assert_eq!(bad_done.state, JobState::Completed, "{:?}", bad_done.error_message);
     let gj = wait_job(&app, &good_job.id).await;
     assert_eq!(gj.state, JobState::Completed, "{:?}", gj.error_message);
     assert_eq!(
@@ -376,6 +392,7 @@ async fn local_seqkit_stats() {
     let app = App::start(cfg).await.unwrap();
 
     assert!(app.policy.check_existing(&app.cfg.managed_engines_dir()).is_err());
+    app.set_offline(true).await.unwrap();
     let path = data.join("synthetic.fastq");
     let content = b"@synthetic\nACGTACGT\n+\nIIIIIIII\n";
     std::fs::write(&path, content).unwrap();
@@ -422,6 +439,43 @@ async fn local_seqkit_stats() {
         let (_, bytes) = genome_service::reports::read_content(&app, rid).await.unwrap();
         assert!(String::from_utf8_lossy(&bytes).contains("fastp"));
         assert_eq!(res["parsed"]["summary"]["before_filtering"]["total_reads"], 1);
+        use genome_core::model::WorkflowState;
+        use genome_service::workflows;
+        let dir = data.join("chain");
+        std::fs::create_dir(&dir).unwrap();
+        let wf = workflows::start(
+            &app,
+            workflows::StartWorkflowRequest {
+                template_id: "fastq_qc_stats".into(),
+                file_id: record.id.clone(),
+                output_dir: Some(dir.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let completed = tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let state = workflows::get(&app, &wf.id).await.unwrap();
+                if !matches!(state.state, WorkflowState::Pending | WorkflowState::Running) {
+                    break state;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            completed.state,
+            WorkflowState::Completed,
+            "{:?}",
+            completed.error_message
+        );
+        assert_eq!(completed.steps.len(), 2);
+        let last = jobs::get(&app, completed.steps[1].job_id.as_ref().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(last.input_file_id, completed.steps[0].output_file_id);
         let again = run().await.unwrap();
         assert_eq!(wait_job(&app, &again.id).await.state, JobState::Failed);
         assert_eq!(std::fs::read(path).unwrap(), raw);

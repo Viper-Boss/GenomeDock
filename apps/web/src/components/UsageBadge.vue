@@ -13,7 +13,7 @@ const app = useApp()
 const open = ref(false)
 const root = ref<HTMLElement>()
 const u = computed(() => app.usage)
-const enabled = computed(() => u.value?.enabled === true)
+const enabled = computed(() => u.value?.enabled === true && u.value.decided && !u.value.offline)
 function onDoc(e: MouseEvent) {
   if (root.value && !root.value.contains(e.target as Node)) open.value = false
 }
