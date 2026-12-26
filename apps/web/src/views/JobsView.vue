@@ -142,6 +142,11 @@ async function retry() {
             <button v-for="rep in reports" :key="rep.id" class="btn sm primary" @click="openReport = rep"><FileText :size="14" />{{ t('tools.viewReport') }}: {{ rep.title }}</button>
           </div>
           <div v-if="job.result?.checkpoint" class="small muted">{{ locale === 'en' ? 'Verified segments reused' : '已复用校验通过的分段' }} {{ job.result.checkpoint.reused }} / {{ job.result.checkpoint.total }}</div>
+          <div v-if="job.kind==='clinvar_update' && job.result" class="notice stack small">
+            <b>{{ job.result.assembly }} · {{ job.result.date }} · {{ job.result.records.toLocaleString() }}</b>
+            <span>{{ job.result.unchanged ? (locale === 'en' ? 'Already up to date' : '本地已是最新版本') : (locale === 'en' ? 'Verified and indexed' : '校验和建库已完成') }}</span>
+            <button class="btn sm" @click="router.push('/tools?tab=research')">{{ locale === 'en' ? 'Open ClinVar' : '查看数据库' }}</button>
+          </div>
           <div v-if="job.kind==='clinvar_annotate' && job.result?.counts" class="notice stack small">
             <b>ClinVar · {{ job.result.database.assembly }} · {{ job.result.database.date }}</b>
             <span>{{ locale === 'en' ? 'Records' : '记录数' }} {{ job.result.counts.records }} · ALT {{ job.result.counts.alleles }}</span>

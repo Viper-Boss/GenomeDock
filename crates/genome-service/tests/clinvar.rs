@@ -40,6 +40,12 @@ async fn offline_batch() {
     .await
     .unwrap();
     app.set_offline(true).await.unwrap();
+    let update = CreateJobRequest {
+        kind: JobKind::ClinvarUpdate,
+        clinvar_assembly: Some("GRCh38".into()),
+        ..Default::default()
+    };
+    assert_eq!(jobs::create(&app, update).await.unwrap_err().code, ErrorCode::Forbidden);
     let public = dir.join("db.vcf");
     let sha = hex::encode(Sha256::digest(DB));
     fs::write(&public, DB).unwrap();

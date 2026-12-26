@@ -116,7 +116,7 @@ export default {
     cram_to_bam: 'CRAM → BAM', bam_to_cram: 'BAM → CRAM', to_fastq: '提取 FASTQ', bam_to_sam: 'BAM → SAM', sam_to_bam: 'SAM → BAM',
     vcf_bgzip: 'VCF → BGZF VCF', index: '生成索引', faidx: 'FASTA 索引', quickcheck: '快速检查', flagstat: 'Flagstat 统计',
     stats: '测序统计', coverage: '覆盖度', sha256: 'SHA-256 校验', reference_import: '导入参考基因组', extract: '解压',
-    clinvar_annotate: 'VCF 批量注释', clinvar_import: 'ClinVar 本地建库', tool_run: '生信插件', tool_install: '安装工具',
+    clinvar_update: '更新 ClinVar', clinvar_annotate: 'VCF 批量注释', clinvar_import: 'ClinVar 本地建库', tool_run: '生信插件', tool_install: '安装工具',
   },
   kindDesc: {
     vcf_stats: '使用 BCFtools 汇总 VCF 统计。', vcf_filter: '将筛选结果另存为 VCF。',

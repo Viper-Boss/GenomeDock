@@ -359,7 +359,7 @@ fn estimate_output(kind: JobKind, input: &FileRecord) -> u64 {
     (s * factor) as u64
 }
 
-async fn check_space(app: &App, dir: &Path, needed: u64) -> AppResult<()> {
+pub(crate) async fn check_space(app: &App, dir: &Path, needed: u64) -> AppResult<()> {
     let storage: StorageSettings = app.get_setting(KEY_STORAGE).await?;
     if let Some((_, avail)) = crate::volume_space(dir) {
         if avail < needed.saturating_add(storage.low_water_bytes) {
@@ -387,6 +387,20 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
         "quickcheck_after": quickcheck_after,
     });
 
+    if req.kind == JobKind::ClinvarUpdate {
+        let _permit = app.online().await?;
+        let assembly = req.clinvar_assembly.as_deref().unwrap_or_default();
+        crate::clinvar::update::endpoint(assembly)?;
+        params["clinvar_assembly"] = json!(assembly);
+        return Ok(Planned {
+            title: format!("ClinVar · {assembly} · 下载更新 / Update"),
+            input_file_id: None,
+            input_path: None,
+            output_path: None,
+            params,
+            progress_kind: ProgressKind::Exact,
+        });
+    }
     if req.kind == JobKind::ClinvarImport {
         let path = app
             .policy
@@ -674,7 +688,8 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
             }
         }
         JobKind::Sha256 => progress_kind = ProgressKind::Exact,
-        JobKind::ClinvarImport
+        JobKind::ClinvarUpdate
+        | JobKind::ClinvarImport
         | JobKind::Extract
         | JobKind::ReferenceImport
         | JobKind::ToolRun
@@ -742,6 +757,7 @@ pub fn kind_title(k: JobKind) -> &'static str {
         JobKind::Stats => "测序统计 Stats",
         JobKind::Coverage => "覆盖度 Coverage",
         JobKind::Sha256 => "SHA-256",
+        JobKind::ClinvarUpdate => "ClinVar 数据库更新 / Update",
         JobKind::ClinvarAnnotate => "ClinVar 批量注释 / Annotate VCF",
         JobKind::ClinvarImport => "ClinVar",
         JobKind::ReferenceImport => "参考导入",
@@ -1365,6 +1381,9 @@ async fn execute_vcf(ctx: &Ctx, f: &FileRecord) -> FResult<Value> {
 async fn execute(ctx: &Ctx) -> FResult<Value> {
     let app = &ctx.app;
     let kind = ctx.job.kind;
+    if kind == JobKind::ClinvarUpdate {
+        return crate::clinvar::update::execute(ctx).await;
+    }
     if kind == JobKind::ClinvarImport {
         let path = app.policy.check_existing(Path::new(
             &ctx.param_str("source_path").ok_or_else(AppError::not_found)?,
@@ -1834,6 +1853,7 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
         | JobKind::VcfStats
         | JobKind::VcfFilter
         | JobKind::ToolRun
+        | JobKind::ClinvarUpdate
         | JobKind::ClinvarAnnotate
         | JobKind::ClinvarImport
         | JobKind::ToolInstall => Err(AppError::internal("unreachable").into()),

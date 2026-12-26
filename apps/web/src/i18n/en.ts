@@ -120,7 +120,7 @@ const en: Shape<typeof zh> = {
     cram_to_bam: 'CRAM → BAM', bam_to_cram: 'BAM → CRAM', to_fastq: 'Extract FASTQ', bam_to_sam: 'BAM → SAM', sam_to_bam: 'SAM → BAM',
     vcf_bgzip: 'VCF → BGZF VCF', index: 'Create index', faidx: 'FASTA index', quickcheck: 'Quickcheck', flagstat: 'Flagstat',
     stats: 'Sequencing stats', coverage: 'Coverage', sha256: 'SHA-256', reference_import: 'Import reference', extract: 'Extract',
-    clinvar_annotate: 'Annotate VCF', clinvar_import: 'Build ClinVar index', tool_run: 'Tool plugin', tool_install: 'Install tool',
+    clinvar_update: 'Update ClinVar', clinvar_annotate: 'Annotate VCF', clinvar_import: 'Build ClinVar index', tool_run: 'Tool plugin', tool_install: 'Install tool',
   },
   kindDesc: {
     vcf_stats: 'Summarize a VCF using BCFtools.', vcf_filter: 'Save a filtered VCF copy.',

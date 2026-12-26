@@ -98,6 +98,7 @@ str_enum!(
         Stats = "stats",
         Coverage = "coverage",
         Sha256 = "sha256",
+        ClinvarUpdate = "clinvar_update",
         ClinvarAnnotate = "clinvar_annotate",
         ClinvarImport = "clinvar_import",
         ReferenceImport = "reference_import",
@@ -112,7 +113,8 @@ impl JobKind {
     pub fn is_cpu_heavy(self) -> bool {
         matches!(
             self,
-            JobKind::ClinvarAnnotate
+            JobKind::ClinvarUpdate
+                | JobKind::ClinvarAnnotate
                 | JobKind::ClinvarImport
                 | JobKind::CramToBam
                 | JobKind::BamToCram
