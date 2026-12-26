@@ -887,20 +887,10 @@ impl<T: TransparentPtrType> PtrSlice<T> {
     /// If there are fewer than `len` items then this has no effect.
     #[inline]
     pub fn truncate(&mut self, len: usize) {
-        if self.len <= len {
-            return;
-        }
-
-        unsafe {
-            while self.len > len {
-                self.len -= 1;
-                let p = self.ptr.as_ptr().add(self.len);
-                ptr::drop_in_place::<T>(p as *mut T);
-                ptr::write(
-                    p,
-                    Ptr::from(ptr::null_mut::<<T as GlibPtrDefault>::GlibType>()),
-                );
-            }
+        // Restore the NULL terminator before running the removed item's destructor.
+        // This also preserves the invariant if that destructor unwinds.
+        while self.len > len {
+            drop(self.pop());
         }
     }
 }

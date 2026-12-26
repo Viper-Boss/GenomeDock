@@ -18,3 +18,29 @@ fn string_array_iteration_preserves_borrowed_values() {
     assert_eq!(iter().nth_back(3), Some(""));
     assert_eq!(iter().last(), Some("last"));
 }
+
+#[test]
+fn ffi_results_preserve_nullability_and_types() {
+    assert!(glib::uuid_string_is_valid("550e8400-e29b-41d4-a716-446655440000"));
+    assert!(!glib::uuid_string_is_valid("invalid"));
+    let (_, host) = glib::filename_from_uri("file:///tmp/demo").unwrap();
+    assert!(host.is_none());
+    let (_, host) = glib::filename_from_uri("file://example.org/tmp/demo").unwrap();
+    assert_eq!(host.as_deref(), Some("example.org"));
+    assert!(glib::filename_from_uri("not-a-uri").is_err());
+    assert!(glib::shell_unquote("'unterminated").is_err());
+}
+
+#[test]
+fn truncating_an_owned_pointer_array_keeps_it_reusable() {
+    let make = |s| glib::Error::new(glib::FileError::Failed, s);
+    let mut items = glib::PtrSlice::from(vec![make("one"), make("two"), make("three")]);
+    items.truncate(1);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].message(), "one");
+    items.push(make("four"));
+    assert_eq!(items.pop().unwrap().message(), "four");
+    items.truncate(0);
+    items.truncate(usize::MAX);
+    assert!(items.is_empty());
+}

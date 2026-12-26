@@ -205,7 +205,7 @@ pub fn file_set_contents(
         if error.is_null() {
             Ok(())
         } else {
-            Err(from_glib_full(error))
+            Err(Error::from_glib_full(error))
         }
     }
 }
@@ -234,7 +234,7 @@ pub fn file_set_contents_full(
         if error.is_null() {
             Ok(())
         } else {
-            Err(from_glib_full(error))
+            Err(Error::from_glib_full(error))
         }
     }
 }
@@ -277,9 +277,12 @@ pub fn filename_from_uri(
         let mut error = ptr::null_mut();
         let ret = ffi::g_filename_from_uri(uri.to_glib_none().0, &mut hostname, &mut error);
         if error.is_null() {
-            Ok((from_glib_full(ret), from_glib_full(hostname)))
+            // The optional hostname is an owned string, never an object pointer.
+            let host = ptr::NonNull::new(hostname)
+                .map(|p| crate::GString::from_glib_full(p.as_ptr()));
+            Ok((from_glib_full(ret), host))
         } else {
-            Err(from_glib_full(error))
+            Err(Error::from_glib_full(error))
         }
     }
 }
@@ -299,7 +302,7 @@ pub fn filename_to_uri(
         if error.is_null() {
             Ok(from_glib_full(ret))
         } else {
-            Err(from_glib_full(error))
+            Err(Error::from_glib_full(error))
         }
     }
 }
@@ -344,7 +347,8 @@ pub fn console_charset() -> Option<crate::GString> {
         let mut charset = ptr::null();
         let ret = from_glib(ffi::g_get_console_charset(&mut charset));
         if ret {
-            Some(from_glib_none(charset))
+            ptr::NonNull::new(charset.cast_mut())
+                .map(|p| crate::GString::from_glib_none(p.as_ptr().cast_const()))
         } else {
             None
         }
@@ -666,7 +670,7 @@ pub fn shell_parse_argv(
                 argcp.assume_init() as _,
             ))
         } else {
-            Err(from_glib_full(error))
+            Err(Error::from_glib_full(error))
         }
     }
 }
@@ -690,7 +694,7 @@ pub fn shell_unquote(
         if error.is_null() {
             Ok(from_glib_full(ret))
         } else {
-            Err(from_glib_full(error))
+            Err(Error::from_glib_full(error))
         }
     }
 }
@@ -741,7 +745,7 @@ pub fn spawn_async(
         if error.is_null() {
             Ok(from_glib(child_pid.assume_init()))
         } else {
-            Err(from_glib_full(error))
+            Err(Error::from_glib_full(error))
         }
     }
 }
@@ -764,7 +768,7 @@ pub fn spawn_check_exit_status(wait_status: i32) -> Result<(), crate::Error> {
         if error.is_null() {
             Ok(())
         } else {
-            Err(from_glib_full(error))
+            Err(Error::from_glib_full(error))
         }
     }
 }
@@ -780,7 +784,7 @@ pub fn spawn_check_wait_status(wait_status: i32) -> Result<(), crate::Error> {
         if error.is_null() {
             Ok(())
         } else {
-            Err(from_glib_full(error))
+            Err(Error::from_glib_full(error))
         }
     }
 }
@@ -799,7 +803,7 @@ pub fn spawn_command_line_async(
         if error.is_null() {
             Ok(())
         } else {
-            Err(from_glib_full(error))
+            Err(Error::from_glib_full(error))
         }
     }
 }
@@ -854,7 +858,7 @@ pub fn usleep(microseconds: libc::c_ulong) {
 
 #[doc(alias = "g_uuid_string_is_valid")]
 pub fn uuid_string_is_valid(str: &str) -> bool {
-    unsafe { from_glib(ffi::g_uuid_string_is_valid(str.to_glib_none().0)) }
+    unsafe { ffi::g_uuid_string_is_valid(str.to_glib_none().0) != ffi::GFALSE }
 }
 
 #[doc(alias = "g_uuid_string_random")]
