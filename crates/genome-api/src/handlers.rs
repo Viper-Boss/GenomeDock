@@ -348,6 +348,12 @@ pub async fn catalog(
     Ok(Json(references::catalog(&s.app, q.live.unwrap_or(false)).await?))
 }
 
+pub async fn chain_list(State(s): State<ApiState>) -> ApiResult<Vec<Value>> {
+    Ok(Json(genome_service::chains::list(&s.app)))
+}
+pub async fn chain_install(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<Value> {
+    Ok(Json(genome_service::chains::install(&s.app, &id).await?))
+}
 pub async fn clinvar_list(State(s): State<ApiState>) -> ApiResult<Vec<Value>> {
     Ok(Json(genome_service::clinvar::list(&s.app).await?))
 }

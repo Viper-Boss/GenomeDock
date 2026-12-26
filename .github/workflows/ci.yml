@@ -25,6 +25,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install engines for integration tests
         run: sudo apt-get update && sudo apt-get install -y bcftools samtools tabix aria2 seqkit fastp
+      - name: Verify Minimap2 for synthetic realignment tests
+        run: |
+          curl --fail --location --retry 3 --proto '=https' -o "$RUNNER_TEMP/mm.tar.bz2" https://github.com/lh3/minimap2/releases/download/v2.31/minimap2-2.31_x64-linux.tar.bz2
+          echo "300bc287f05eb890c6211fa7db043ce98320a401621fadd1cfdbeabd1a6e4ab5  $RUNNER_TEMP/mm.tar.bz2" | sha256sum -c -
+          tar -xjf "$RUNNER_TEMP/mm.tar.bz2" -C "$RUNNER_TEMP" minimap2-2.31_x64-linux/minimap2
+          echo "$RUNNER_TEMP/minimap2-2.31_x64-linux" >> "$GITHUB_PATH"
       - name: Verify Picard for synthetic liftover tests
         run: |
           curl --fail --location --retry 3 --proto '=https' -o "$RUNNER_TEMP/picard.jar" https://github.com/broadinstitute/picard/releases/download/3.5.0/picard.jar

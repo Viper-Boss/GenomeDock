@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Build pinned, checksum-verified bcftools + samtools + bgzip + tabix into $1.
+# Build pinned, checksum-verified minimap2 + bcftools + samtools + bgzip + tabix into $1.
 #   Linux (Alpine/musl) → fully static binaries (used for fnOS and Docker)
 #   Windows (MSYS2 MINGW64) → statically linked .exe files
 # Usage: build-samtools.sh <out-dir> [work-dir]
@@ -60,4 +60,13 @@ cp "samtools-${SAMTOOLS_VERSION}/LICENSE" "$OUT/licenses/samtools-LICENSE.txt"
 cp "htslib-${HTSLIB_VERSION}/LICENSE" "$OUT/licenses/htslib-LICENSE.txt"
 "$OUT/samtools${EXE}" --version | head -2
 "$OUT/bcftools${EXE}" --version | head -2
+fetch "https://github.com/lh3/minimap2/releases/download/v${MINIMAP2_VERSION}/minimap2-${MINIMAP2_VERSION}.tar.bz2" "$MINIMAP2_SHA256"
+MM_DIR="$(mktemp -d)"
+tar xjf "minimap2-${MINIMAP2_VERSION}.tar.bz2" -C "$MM_DIR" --strip-components=1
+MM_ARCH=()
+case "$(uname -m)" in aarch64|arm64) MM_ARCH+=(aarch64=1) ;; esac
+make -C "$MM_DIR" -j"$JOBS" CC=gcc "${MM_ARCH[@]}" LIBS="-static -lm -lz -lpthread"
+install -m 755 "$MM_DIR/minimap2${EXE}" "$OUT/minimap2${EXE}"
+cp "$MM_DIR/LICENSE.txt" "$OUT/licenses/minimap2-LICENSE.txt"
+"$OUT/minimap2${EXE}" --version
 echo "genome engines installed to $OUT"

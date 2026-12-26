@@ -23,7 +23,7 @@
 
 在首页选择最近文件，可查看所在卷空间、样本、实测深度和 M5 证据，进入转换预检。参考库仅由用户触发，无法取得上游校验值则拒绝自动入库。仅对已入库参考自动匹配，名称和长度只提供线索。旧绑定不自动清除。空间预估不含全部临时文件。
 
-此前未支持转换断点。现已增加可选分段恢复，见下文。VCF lift-over 另见后续实验预览。仍未支持跨参考重新比对和进程原地暂停。批次冲突回滚不提供断电事务保证。
+此前未支持转换断点。现已增加可选分段恢复，见下文。VCF lift-over 另见后续实验预览。跨参考重新比对见后续实验预览。仍未支持进程原地暂停。批次冲突回滚不提供断电事务保证。
 
 ## P2 · 本地质量摘要与研究预览
 
@@ -91,3 +91,18 @@ WSL cargo test 通过，bcftools stats -s - 统计合成 VCF，测试确认 3 �
 | 界面 | Windows 本地服务通过工具安装 API 下载并验证 Picard，切换完全离线，Chrome 中导入合成参考后从 VCF 工作台提交两类任务、查看结果和拒绝文件入口。1440 和 390 像素宽度检查 | 未使用真实个人样本。测试期间浏览器未观察到外部请求，工具下载由本地服务主动请求 |
 
 工具清单使用 [Broad Picard 3.5.0](https://github.com/broadinstitute/picard/releases/tag/3.5.0) 发布的 JAR 和 SHA-256。下载和迁移执行前均核对。CI 强制使用同一固定版本运行合成迁移测试，不向仓库提交二进制、个人基因组或映射文件。
+
+## 短读段重新比对和 Ensembl 映射 · 实验预览
+
+| 范围 | 实测 | 边界 |
+|---|---|---|
+| [重新比对](media/incremental/realign.png) | Windows x64 自编译 Minimap2 2.31-r1302 与 samtools 1.24、WSL x64 官方 Minimap2 和 samtools。双端 BAM 及单端 CRAM 合成样本，坐标 101 移至 171，CSI 查询返回目标读段。检查主读段数、样本、M5 及原件字节不变 | 另测同一参考、源不符、孤立端、缺质量、硬剪切、取消和输出冲突。未做真实 30×、长读段、混样或大任务中途断电验证 |
+| [VCF 映射](media/incremental/ensembl.png) · [手机宽度](media/incremental/ensembl-mobile.png) | 在本地 Windows 服务经 Chromium 操作真实下载两个方向的 Ensembl 文件。离线阻止新下载、已校验缓存复用、损坏检测。两份原始文件用仓库字典测试别名、长度、方向、M5 与区间。保留主染色体映射 638 / 3258 条 chain | 这是映射链条数，不能作为变异迁移成功率。Picard 坐标转换用合成样本验证，未执行真实全量人类 FASTA 双向迁移 |
+| 工程 | Windows Rust 110 项、WSL 117 项、Web 17 项、fmt、Clippy、类型检查及生产构建通过。CI 使用校验后的 Minimap2 和合成数据。构建脚本接入 Windows x64、fnOS 和 Docker 的 Minimap2 | 未安装本轮 Windows 安装包，未实测 fnOS、Docker 或 ARM64。截图使用演示参考，展示选择流程，不证明其适用于人类 GRCh 映射 |
+
+[Ensembl 公开目录](https://ftp.ensembl.org/pub/assembly_mapping/homo_sapiens/)下两个固定文件仅按需下载。上游内容变化时阻止使用，维护者须复核后更新清单。以下是本轮下载后计算的 SHA-256。
+
+| 文件 | 字节 | SHA-256 |
+|---|---:|---|
+| GRCh37_to_GRCh38.chain.gz | 285250 | 351de3cd4a01d9fcffd38881981767b697090d2eba876740891b96d5c546b100 |
+| GRCh38_to_GRCh37.chain.gz | 730394 | 6bee5bfdd6defc0fb2bd388ef51819c32bbfae1d3e7a3345aa5ebbdc3dd492b1 |

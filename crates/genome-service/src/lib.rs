@@ -4,6 +4,7 @@
 //! GenomeDock service layer. Both the desktop (Tauri) and the NAS/server
 //! (Axum) front doors call into [`App`]; business rules live here once.
 
+pub mod chains;
 pub mod clinvar;
 pub mod config;
 pub mod dashboard;
@@ -44,6 +45,7 @@ pub use genome_storage;
 pub struct EngineSet {
     pub samtools: EngineInfo,
     pub bcftools: EngineInfo,
+    pub minimap2: EngineInfo,
     pub bgzip: EngineInfo,
     pub tabix: EngineInfo,
     pub aria2c: EngineInfo,
@@ -278,8 +280,9 @@ impl App {
 async fn probe_engines(cfg: &AppConfig) -> EngineSet {
     let d = &cfg.engine_dirs;
     let md = None;
-    let (samtools, bcftools, bgzip, tabix, aria2c) = tokio::join!(
+    let (samtools, minimap2, bcftools, bgzip, tabix, aria2c) = tokio::join!(
         engine::probe_in(engine::SAMTOOLS, "--version", md, d),
+        engine::probe_in("minimap2", "--version", md, d),
         engine::probe_in(engine::BCFTOOLS, "--version", md, d),
         engine::probe_in(engine::BGZIP, "--version", md, d),
         engine::probe_in(engine::TABIX, "--version", md, d),
@@ -287,6 +290,7 @@ async fn probe_engines(cfg: &AppConfig) -> EngineSet {
     );
     EngineSet {
         samtools,
+        minimap2,
         bcftools,
         bgzip,
         tabix,

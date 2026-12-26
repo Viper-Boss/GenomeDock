@@ -3,7 +3,7 @@
 # Assemble a fnOS application package (.fpk).
 #
 #   build-fpk.sh --arch x86|arm --server <genomedock-server binary> \
-#                --engines <dir with samtools bgzip tabix aria2c> \
+#                --engines <dir with minimap2 samtools bgzip tabix aria2c> \
 #                --version 0.1.0 --out <output dir>
 #
 # If the official `fnpack` tool is on PATH it is used to build the package
@@ -28,7 +28,7 @@ SERVER="$(realpath "$SERVER")"; ENGINES="$(realpath "$ENGINES")"
 case "$ARCH" in x86) ELF="x86-64" ;; arm) ELF="aarch64" ;; *) echo "arch must be x86 or arm" >&2; exit 2 ;; esac
 
 # Refuse to package binaries for the wrong CPU or dynamically linked ones.
-for b in "$SERVER" "$ENGINES/bcftools" "$ENGINES/samtools" "$ENGINES/bgzip" "$ENGINES/tabix" "$ENGINES/aria2c"; do
+for b in "$SERVER" "$ENGINES/minimap2" "$ENGINES/bcftools" "$ENGINES/samtools" "$ENGINES/bgzip" "$ENGINES/tabix" "$ENGINES/aria2c"; do
   [ -f "$b" ] || { echo "missing $b" >&2; exit 1; }
   info="$(file -b "$b")"
   case "$info" in *"$ELF"*) ;; *) echo "$b is not a $ELF binary: $info" >&2; exit 1 ;; esac
@@ -43,7 +43,7 @@ chmod 755 "$STAGE"/cmd/*
 cp "$HERE/ui/images/icon_64.png" "$STAGE/ICON.PNG"
 cp "$HERE/ui/images/icon_256.png" "$STAGE/ICON_256.PNG"
 install -m 755 "$SERVER" "$STAGE/app/bin/genomedock-server"
-for e in bcftools samtools bgzip tabix aria2c; do install -m 755 "$ENGINES/$e" "$STAGE/app/engines/$e"; done
+for e in minimap2 bcftools samtools bgzip tabix aria2c; do install -m 755 "$ENGINES/$e" "$STAGE/app/engines/$e"; done
 cp -r "$ENGINES/licenses/." "$STAGE/app/engines/licenses/" 2>/dev/null || true
 cp "$HERE/ui/config" "$STAGE/app/ui/config"
 cp "$HERE/ui/images/"*.png "$STAGE/app/ui/images/"

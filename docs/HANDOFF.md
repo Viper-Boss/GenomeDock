@@ -14,7 +14,7 @@
   - [v0.1.0](https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.0)：首个公开版本。
   - [v0.1.1](https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.1)：加入区块链赞助地址。
   - v0.1.2 和 v0.1.3 已发布，Windows 安装包仍未做代码签名。
-- **状态**：#24、#26 和 #27 已合并。VCF 归一化和参考版本转换为未发布实验预览。执行真实迁移集成测试时将 GD_TEST_PICARD 指向与清单 SHA-256 一致的 Picard 3.5.0 JAR，提供 Java 17+、samtools 和 BCFtools 1.19+。CI 强制执行。后续增量详见 [验证矩阵](INCREMENTAL.md)，发布前需复核安装版和 NAS。
+- **状态**：#24、#26、#27 和 #28 已合并。重新比对测试还需 Minimap2 2.31-r1302，可设置 GENOMEDOCK_MINIMAP2。设置 GD_TEST_ENSEMBL 指向包含两个原始 Ensembl .chain.gz 的目录会额外校验真实映射，否则使用合成映射。VCF 归一化和参考版本转换为未发布实验预览。执行真实迁移集成测试时将 GD_TEST_PICARD 指向与清单 SHA-256 一致的 Picard 3.5.0 JAR，提供 Java 17+、samtools 和 BCFtools 1.19+。CI 强制执行。后续增量详见 [验证矩阵](INCREMENTAL.md)，发布前需复核安装版和 NAS。
 
 ---
 

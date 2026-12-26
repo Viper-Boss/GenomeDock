@@ -109,6 +109,20 @@ pub fn primary_assembly(row: &crate::fasta::ContigDigest) -> Option<&'static str
     found
 }
 
+/// Exact name (or canonical alias), length and M5 for a specific assembly.
+/// Unlike primary_assembly(), identical shared sequences can pass *after*
+/// the direction is independently established by discriminating sequences.
+pub fn matches_primary(assembly: &str, row: &crate::fasta::ContigDigest) -> bool {
+    if primary_length(assembly, &row.name) != Some(row.length) {
+        return false;
+    }
+    let d = &LIBRARY[usize::from(assembly == "GRCh38")];
+    d.rows
+        .get(row.name.as_str())
+        .or_else(|| alias_name(&row.name).and_then(|v| d.rows.get(v.as_str())))
+        .is_some_and(|(_, md5)| row.md5.eq_ignore_ascii_case(md5))
+}
+
 /// Known primary chromosome lengths for detecting contradictory VCF declarations.
 /// Length alone never establishes assembly identity.
 pub fn primary_length(assembly: &str, name: &str) -> Option<u64> {

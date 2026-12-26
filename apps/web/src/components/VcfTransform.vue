@@ -19,6 +19,27 @@ const lift = ref(false)
 const source = ref('')
 const target = ref('')
 const chain = ref('')
+interface Mapping { id:string; from:string; to:string; bytes:number; sha256:string; ready:boolean }
+const mappings = ref<Mapping[]>([])
+const chainId = ref('')
+const downloading = ref('')
+async function useMapping(m:Mapping) {
+  if (busy.value || downloading.value || !dest.value) return
+  const requestedFor = dest.value.id
+  if (!m.ready) {
+    if (app.usage?.offline !== false) return
+    downloading.value = m.id
+    try {
+      const result = await api.post<Mapping>('/api/v1/references/chains/' + m.id, {})
+      if (!result.ready || result.id !== m.id) return
+      m.ready = true
+    } catch(e) { app.fail(e); return } finally { downloading.value = '' }
+  }
+  if (dest.value?.id === requestedFor && lift.value) {
+    chain.value = ''
+    chainId.value = m.id
+  }
+}
 const dir = ref('')
 const picker = ref<'files'|'dir'|null>(null)
 const split = ref(false)
@@ -36,15 +57,16 @@ const estimate = computed(() => {
     selected.value.total_bytes + (lift.value ? dest.value!.total_bytes + 128 * 1024 ** 2 : 0) + 16 * 1024 ** 2
 })
 const ready = computed(() => props.file?.exists && selected.value && tools.value && !busy.value &&
-  (!lift.value || (dest.value && picard.value && /\.chain(\.gz)?$/i.test(chain.value))))
+  (!lift.value || (dest.value && picard.value && !downloading.value && (chainId.value || /\.chain(\.gz)?$/i.test(chain.value)))))
 watch(() => props.file?.id, () => {
   source.value = target.value = chain.value = dir.value = ''
   split.value = atom.value = false
 })
 watch(source, () => { target.value = chain.value = '' })
-watch(target, () => { chain.value = '' })
+watch(target, () => { chainId.value = chain.value = '' })
 onMounted(async () => {
   try {
+    mappings.value = await api.get<Mapping[]>('/api/v1/references/chains').catch(() => [])
     const [list, catalog] = await Promise.all([
       api.get<ReferenceRecord[]>('/api/v1/references'), api.get<ToolCatalogView>('/api/v1/tools/catalog'),
     ])
@@ -56,7 +78,7 @@ onMounted(async () => {
 })
 function pick(paths:string[]) {
   if (picker.value === 'dir') dir.value = paths[0] ?? ''
-  else chain.value = paths[0] ?? ''
+  else { chainId.value = ''; chain.value = paths[0] ?? '' }
   picker.value = null
 }
 async function submit() {
@@ -66,7 +88,7 @@ async function submit() {
     const j = await api.post<Job>('/api/v1/jobs', {
       file_id: props.file.id, reference_id: source.value, output_dir: dir.value || null,
       client_request_id: requestId(),
-      ...(lift.value ? { kind:'vcf_liftover', target_reference_id: target.value, chain_path: chain.value }
+      ...(lift.value ? { kind:'vcf_liftover', target_reference_id: target.value, ...(chainId.value ? { chain_id:chainId.value } : { chain_path:chain.value }) }
         : { kind:'vcf_normalize', split_alt: split.value, atomize: atom.value }),
     })
     await router.push('/jobs?id=' + j.id)
@@ -87,7 +109,7 @@ async function submit() {
       <button class="btn" :aria-pressed="lift" @click="lift=true"><ArrowRightLeft :size="16"/>{{ l('转换参考版本','Lift over VCF') }}</button>
     </div>
     <div class="small muted">
-      {{ lift ? l('将整份 VCF 的坐标映射到另一份参考。仅适用于 VCF，不会重新比对 BAM 或 CRAM。','Map the entire VCF to a different reference. BAM and CRAM realignment is unavailable.')
+      {{ lift ? l('将整份 VCF 的坐标映射到另一份参考。BAM 和 CRAM 请到格式转换中重新比对。','Map the entire VCF to a different reference. Use Convert for BAM and CRAM realignment.')
         : l('对整份 VCF 的插入、缺失做左对齐并去掉多余的相同碱基。默认保留多等位记录。','Left-align and trim variants across the entire VCF. Multiallelic sites stay together by default.') }}
       {{ l('请使用注释前的原始 VCF。暂不支持符号变异、断点和 gVCF。','Start from an unannotated VCF. Symbolic alleles, breakends and gVCFs are unsupported.') }}
     </div>
@@ -114,11 +136,25 @@ async function submit() {
       {{ l('请先在参考基因组中导入并完成 FASTA 校验。','Import and verify the required FASTA files in References first.') }}
     </div>
     <template v-if="lift">
-      <div class="row wrap small">
-        <button class="btn sm chain" :disabled="!dest || busy" @click="picker='files'"><FolderOpen :size="15"/>{{ l('选择映射文件','Choose chain') }}</button>
-        <span>{{ chain.split(/[\\/]/).pop() || l('源 → 目标方向的 .chain 或 .chain.gz','Source → target .chain or .chain.gz') }}</span>
+      <div v-if="mappings.length" class="mapping-list stack small">
+        <b>{{ l('Ensembl 主染色体映射','Ensembl primary chromosome chains') }}</b>
+        <div v-for="m in mappings" :key="m.id" class="row wrap">
+          <span>{{ m.from }} → {{ m.to }}</span>
+          <span class="muted">{{ bytes(m.bytes) }}</span>
+          <span class="spacer" />
+          <button class="btn sm" :aria-pressed="chainId === m.id" :disabled="!dest || busy || !!downloading || (!m.ready && app.usage?.offline !== false)" @click="useMapping(m)">
+            {{ downloading===m.id ? l('下载并校验中…','Verifying…') : chainId===m.id ? l('已选择','Selected') : m.ready ? l('使用已校验副本','Use verified copy') : l('下载并使用','Download and use') }}
+          </button>
+        </div>
+        <span class="muted">{{ l('选择两份参考后，按源 → 目标选择方向。仅下载公开文件，SHA-256 校验后可离线使用。仅限 M5 匹配的 1–22、X、Y、MT，排除补丁及替代序列。','Select both references and the source → target direction. Only the public chain is downloaded. SHA-256 checked for offline reuse. M5-matched 1–22, X, Y and MT only. Patches and alternate loci excluded.') }}</span>
+        <span v-if="app.usage?.offline" role="status">{{ l('完全离线模式下可使用已校验副本或本地文件。','Offline mode allows verified copies or local files.') }}</span>
       </div>
-      <div class="small muted">{{ l('仅选用有权使用、来源可信的映射文件。染色体名须与两份参考逐字对应。迁移后请重新注释并复核自定义字段。','Use a trusted, licensed chain with exact contig names. Re-annotate after mapping and review custom fields.') }}</div>
+      <div class="row wrap small">
+        <button class="btn sm chain" :disabled="!dest || busy || !!downloading" @click="picker='files'"><FolderOpen :size="15"/>{{ l('选择映射文件','Choose chain') }}</button>
+        <span v-if="chainId">{{ l('使用内置映射','Built-in mapping') }} · {{ chainId.replace('_to_', ' → ') }}</span>
+        <span v-else>{{ chain.split(/[\\/]/).pop() || l('源 → 目标方向的 .chain 或 .chain.gz','Source → target .chain or .chain.gz') }}</span>
+      </div>
+      <div class="small muted">{{ l('自备映射文件请确认来源和授权，染色体名须与两份参考逐字对应。迁移后请重新注释并复核自定义字段。','Use a trusted, licensed chain with exact contig names. Re-annotate after mapping and review custom fields.') }}</div>
     </template>
     <template v-else>
       <div class="row wrap small">
@@ -142,6 +178,13 @@ async function submit() {
   </section>
 </template>
 <style scoped>
+.mapping-list { background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:14px;gap:10px }
+@media(max-width:520px) {
+  .mapping-list .row {display:grid;grid-template-columns:1fr auto;gap:6px}
+  .mapping-list .spacer {display:none}
+  .mapping-list .btn {grid-column:1/-1}
+}
+.mapping-list [aria-pressed=true] { background:var(--primary); color:white }
 .transform { overflow-wrap:anywhere; min-width:0 }
 .space { display:block }
 .space b { display:block; margin-top:4px }

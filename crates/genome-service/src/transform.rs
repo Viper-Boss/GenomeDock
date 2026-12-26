@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Local VCF transformations. Each external process sees only fixed-named
 //! snapshots in a private staging directory, never paths supplied as options.
+pub(crate) mod realign;
 use crate::{
     jobs::{self, CreateJobRequest, Ctx, FResult, Fail},
     references, App,
@@ -134,9 +135,18 @@ pub(crate) async fn prepare(app: &App, req: &CreateJobRequest, out: &Path, param
         if dest == path {
             return Err(mismatch());
         }
-        let chain = app
-            .policy
-            .check_existing(Path::new(req.chain_path.as_deref().ok_or_else(mismatch)?))?;
+        let chain = match (&req.chain_id, &req.chain_path) {
+            (Some(id), None) => {
+                params["chain_id"] = json!(id);
+                crate::chains::lookup(id)?.cached(app)?
+            }
+            (None, Some(path)) => {
+                let local = app.policy.check_existing(Path::new(path))?;
+                params["chain_path"] = json!(local);
+                local
+            }
+            _ => return Err(mismatch()),
+        };
         let name = chain.to_string_lossy().to_ascii_lowercase();
         if !chain.is_file() || !(name.ends_with(".chain") || name.ends_with(".chain.gz")) {
             return Err(mismatch());
@@ -147,9 +157,8 @@ pub(crate) async fn prepare(app: &App, req: &CreateJobRequest, out: &Path, param
             .saturating_add(dest.metadata()?.len())
             .saturating_add(chain.metadata()?.len());
         params["target_reference_id"] = json!(target);
-        params["chain_path"] = json!(chain);
     } else {
-        if req.target_reference_id.is_some() || req.chain_path.is_some() {
+        if req.target_reference_id.is_some() || req.chain_path.is_some() || req.chain_id.is_some() {
             return Err(invalid());
         }
         params["split_alt"] = json!(req.split_alt);
@@ -442,6 +451,75 @@ fn scan(
     Ok(stats)
 }
 
+// The Ensembl archives include alternate patches. Limit the managed preset
+// to primary-to-primary blocks, never silently infer names from lengths.
+// Unmapped intervals remain Picard rejects. Local chains retain strict validation.
+fn primary_chain(
+    m: crate::chains::Mapping,
+    input: &Path,
+    out: &Path,
+    src: &Reference,
+    dst: &Reference,
+    used: &HashSet<String>,
+    cancel: &CancellationToken,
+) -> AppResult<()> {
+    if src.build != Some(m.from) || dst.build != Some(m.to) {
+        return Err(mismatch());
+    }
+    let aliases = |reference: &Reference, build: &str| -> AppResult<HashMap<String, String>> {
+        let mut map = HashMap::new();
+        for row in reference.rows.values() {
+            if !genome_core::dictionary::matches_primary(build, row) {
+                continue;
+            }
+            let name = if row.name == "chrM" {
+                "MT"
+            } else {
+                row.name.strip_prefix("chr").unwrap_or(&row.name)
+            };
+            if map.insert(name.to_owned(), row.name.clone()).is_some() {
+                return Err(mismatch());
+            }
+        }
+        Ok(map)
+    };
+    let from = aliases(src, m.from)?;
+    let to = aliases(dst, m.to)?;
+    let mut covered = HashSet::new();
+    let mut r = reader(input)?;
+    let mut w = BufWriter::new(File::create_new(out)?);
+    let mut buf = String::new();
+    let mut include = false;
+    while line(&mut r, &mut buf)? {
+        check(cancel)?;
+        let s = buf.trim();
+        if s.starts_with("chain ") {
+            let mut fields: Vec<_> = s.split_whitespace().collect();
+            if fields.len() != 13 {
+                return Err(mismatch());
+            }
+            include = false;
+            if let (Some(a), Some(b)) = (from.get(fields[2]), to.get(fields[7])) {
+                fields[2] = a;
+                fields[7] = b;
+                covered.insert(a.clone());
+                include = true;
+                writeln!(w, "{}", fields.join(" "))?;
+            }
+        } else if include {
+            writeln!(w, "{s}")?;
+        }
+    }
+    if !used.is_subset(&covered) {
+        return Err(AppError::new(ErrorCode::ReferenceMismatch).with_messages(
+            "内置映射仅支持两端 M5 匹配的主染色体，请检查版本、非主染色体或改选本地映射",
+            "Built-in chains require verified primary chromosomes on both sides. Check builds or choose a local chain",
+        ));
+    }
+    w.flush()?;
+    Ok(())
+}
+
 fn chain(
     input: &Path,
     out: &Path,
@@ -631,10 +709,17 @@ pub(crate) async fn execute(ctx: &Ctx, input: PathBuf) -> FResult<Value> {
             return Err(mismatch().into());
         }
     }
-    let chain_path = ctx
-        .param_str("chain_path")
-        .map(|s| app.policy.check_existing(Path::new(&s)))
+    let managed = ctx
+        .param_str("chain_id")
+        .map(|s| crate::chains::lookup(&s))
         .transpose()?;
+    let chain_path = if let Some(m) = managed {
+        Some(m.cached(app)?)
+    } else {
+        ctx.param_str("chain_path")
+            .map(|s| app.policy.check_existing(Path::new(&s)))
+            .transpose()?
+    };
     ctx.stage("VCF · preflight", ProgressKind::Unsupported, None).await;
     let p = stage.to_owned();
     let token = ctx.cancel.clone();
@@ -649,7 +734,17 @@ pub(crate) async fn execute(ctx: &Ctx, input: PathBuf) -> FResult<Value> {
         let chain_hash = if let (Some(path), Some(t)) = (chain_path, &dst) {
             let raw = p.join("snapshot.chain");
             let digest = snapshot(&path, &raw, &token)?;
-            chain(&raw, &p.join("mapping.chain"), &src, t, &stats.contigs, &token)?;
+            let selected = if let Some(m) = managed {
+                if digest != m.sha {
+                    return Err(mismatch());
+                }
+                let primary = p.join("primary.chain");
+                primary_chain(m, &raw, &primary, &src, t, &stats.contigs, &token)?;
+                primary
+            } else {
+                raw
+            };
+            chain(&selected, &p.join("mapping.chain"), &src, t, &stats.contigs, &token)?;
             Some(digest)
         } else {
             None
@@ -676,6 +771,7 @@ pub(crate) async fn execute(ctx: &Ctx, input: PathBuf) -> FResult<Value> {
         "target_sha256": reference.sha,
         "target_build_hint": reference.build,
         "chain_sha256": chain_hash,
+        "chain_id": managed.map(|m|m.id),
         "input_records": stats.records,
         "split_alt": ctx.flag("split_alt"),
         "atomize": ctx.flag("atomize"),
@@ -776,4 +872,85 @@ pub(crate) async fn execute(ctx: &Ctx, input: PathBuf) -> FResult<Value> {
     }
     app.emit(crate::events::Event::FilesChanged);
     Ok(record)
+}
+
+#[cfg(test)]
+mod mapping_tests {
+    use super::*;
+    fn reference_for(build: &'static str) -> Reference {
+        let text = if build == "GRCh37" {
+            include_str!("../../genome-core/src/assembly19.tsv")
+        } else {
+            include_str!("../../genome-core/src/assembly38.tsv")
+        };
+        let rows = text
+            .lines()
+            .skip(1)
+            .take(25)
+            .map(|l| {
+                let mut c = l.split('\t');
+                let name = c.next().unwrap().to_string();
+                (
+                    name.clone(),
+                    ContigDigest {
+                        name,
+                        length: c.next().unwrap().parse().unwrap(),
+                        md5: c.next().unwrap().into(),
+                    },
+                )
+            })
+            .collect();
+        Reference {
+            path: PathBuf::new(),
+            rows,
+            sha: String::new(),
+            build: Some(build),
+        }
+    }
+    #[test]
+    fn primary_chains_require_both_digests_and_direction() {
+        for id in ["GRCh37_to_GRCh38", "GRCh38_to_GRCh37"] {
+            let m = crate::chains::lookup(id).unwrap();
+            let src = reference_for(m.from);
+            let mut dst = reference_for(m.to);
+            let name = if m.from == "GRCh37" { "1" } else { "chr1" };
+            let other = if name == "1" { "chr1" } else { "1" };
+            let used = HashSet::from([name.to_owned()]);
+            let tmp = tempfile::tempdir().unwrap();
+            let p = tmp.path();
+            let cancel = CancellationToken::new();
+            let raw = p.join("original.chain");
+            let selected = p.join("selected.chain");
+            let expected = if let Some(root) = std::env::var_os("GD_TEST_ENSEMBL") {
+                let bytes = fs::read(Path::new(&root).join(format!("{}.chain.gz", m.id))).unwrap();
+                assert_eq!(hex::encode(Sha256::digest(&bytes)), m.sha);
+                fs::write(&raw, bytes).unwrap();
+                if name == "1" {
+                    638
+                } else {
+                    3258
+                }
+            } else {
+                let x = src.rows[name].length;
+                let y = dst.rows[other].length;
+                fs::write(
+                    &raw,
+                    format!(
+                        "chain 1 1 {x} + 0 10 1 {y} + 0 10 2\n10\n\nchain 1 PATCH 55 + 0 10 PATCH 55 + 0 10 3\n10\n\n"
+                    ),
+                )
+                .unwrap();
+                1
+            };
+            primary_chain(m, &raw, &selected, &src, &dst, &used, &cancel).unwrap();
+            chain(&selected, &p.join("checked.chain"), &src, &dst, &used, &cancel).unwrap();
+            assert_eq!(
+                fs::read_to_string(&selected).unwrap().matches("chain ").count(),
+                expected
+            );
+            assert!(primary_chain(m, &raw, &p.join("wrong"), &dst, &src, &used, &cancel).is_err());
+            dst.rows.get_mut(other).unwrap().md5 = "0".repeat(32);
+            assert!(primary_chain(m, &raw, &p.join("bad"), &src, &dst, &used, &cancel).is_err());
+        }
+    }
 }
