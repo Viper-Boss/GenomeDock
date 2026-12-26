@@ -8,6 +8,7 @@ use serde_json::json;
 
 mod abo;
 mod additional;
+pub(super) mod height_pgs;
 mod models;
 mod polygenic;
 #[cfg(test)]
@@ -134,6 +135,17 @@ struct Call {
 }
 
 fn evaluate(raw: &[u8], site: &Site, chr: &str, pos: u64) -> Result<Call, &'static str> {
+    evaluate_pair(raw, Some(site.rs), site.reference, site.alt, chr, pos)
+}
+
+fn evaluate_pair(
+    raw: &[u8],
+    rs: Option<&str>,
+    expected_ref: &str,
+    expected_alt: &str,
+    chr: &str,
+    pos: u64,
+) -> Result<Call, &'static str> {
     let mut lines = std::str::from_utf8(raw).map_err(|_| "mismatch")?.lines();
     let line = lines.next().ok_or("missing")?;
     if lines.next().is_some() {
@@ -144,9 +156,9 @@ fn evaluate(raw: &[u8], site: &Site, chr: &str, pos: u64) -> Result<Call, &'stat
         std::array::from_fn(|_| cols.next().unwrap_or(""));
     if name != chr
         || locus.parse::<u64>() != Ok(pos)
-        || reference != site.reference
-        || alt != site.alt
-        || id.split(';').any(|s| s.starts_with("rs") && s != site.rs)
+        || reference != expected_ref
+        || alt != expected_alt
+        || rs.is_some_and(|rs| id.split(';').any(|s| s.starts_with("rs") && s != rs))
         || cols.next().is_some()
     {
         return Err("mismatch");
