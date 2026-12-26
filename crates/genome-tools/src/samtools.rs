@@ -136,12 +136,27 @@ impl Tools {
         vec![collate, fastq]
     }
 
-    pub fn flagstat(&self, input: &Path, reference: Option<&Path>, threads: u32) -> ToolCommand {
-        let mut c = self.sam().args(["flagstat", "-@", &threads_arg(threads), "-O", "json"]);
+    pub fn flagstat(&self, input: &Path, reference: Option<&Path>, threads: u32) -> Vec<ToolCommand> {
+        // flagstat has no --reference switch. Decode CRAM explicitly in a
+        // checked pipeline, so the reference stays a separate, redacted arg.
+        let stat = self.sam().args(["flagstat", "-O", "json"]);
         if let Some(r) = reference {
-            c = c.arg("--reference").arg(r);
+            let decode = self
+                .sam()
+                .args([
+                    "view",
+                    "--no-PG",
+                    "-u",
+                    "-@",
+                    &threads_arg(threads.saturating_sub(1)),
+                    "-T",
+                ])
+                .arg(r)
+                .arg(input);
+            vec![decode, stat.arg("-")]
+        } else {
+            vec![stat.args(["-@", &threads_arg(threads)]).arg(input)]
         }
-        c.arg(input)
     }
 
     pub fn stats(&self, input: &Path, reference: Option<&Path>, threads: u32) -> ToolCommand {

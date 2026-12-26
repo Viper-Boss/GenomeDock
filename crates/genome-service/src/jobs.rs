@@ -12,7 +12,7 @@
 //!   result passed `samtools quickcheck`;
 //! * on failure or cancellation only this job's `.part` files are removed.
 
-mod checkpoint;
+pub(crate) mod checkpoint;
 use crate::events::Event;
 use crate::settings::{PerformanceSettings, StorageSettings, KEY_PERFORMANCE, KEY_STORAGE};
 use crate::App;
@@ -177,6 +177,7 @@ impl ConcurrencyLimit {
 
 pub struct JobRuntime {
     cancels: Mutex<HashMap<String, CancellationToken>>,
+    realign: tokio::sync::Mutex<()>,
     cpu: Arc<ConcurrencyLimit>,
     io: Arc<ConcurrencyLimit>,
     running: AtomicUsize,
@@ -186,6 +187,7 @@ impl JobRuntime {
     pub fn new(cpu_jobs: u32, io_jobs: u32) -> Self {
         Self {
             cancels: Mutex::new(HashMap::new()),
+            realign: tokio::sync::Mutex::new(()),
             cpu: ConcurrencyLimit::new(cpu_jobs.clamp(1, 16) as usize),
             io: ConcurrencyLimit::new(io_jobs.clamp(1, 16) as usize),
             running: AtomicUsize::new(0),
@@ -744,9 +746,10 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
     }
 
     if req.resumable {
-        if !matches!(req.kind, JobKind::CramToBam | JobKind::BamToCram)
-            || !matches!(f.format, Bam | Cram)
-            || f.sort_order.as_deref() != Some("coordinate")
+        if req.kind != JobKind::Realign
+            && (!matches!(req.kind, JobKind::CramToBam | JobKind::BamToCram)
+                || !matches!(f.format, Bam | Cram)
+                || f.sort_order.as_deref() != Some("coordinate"))
         {
             return Err(AppError::invalid(
                 "断点模式需要按坐标排序的 BAM 或 CRAM",
@@ -755,7 +758,13 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
         }
         params["checkpoint_id"] = json!(req.checkpoint_id.clone().unwrap_or_else(genome_storage::new_id));
         params["quickcheck_after"] = json!(true);
-        if req.checkpoint_id.is_none() {
+        if req.kind == JobKind::Realign {
+            let bytes = f.byte_size.saturating_mul(if f.format == Cram { 4 } else { 2 });
+            params["checkpoint_bytes"] = json!(bytes);
+            if req.checkpoint_id.is_none() {
+                check_space(app, &app.cfg.private_dir(), bytes).await?;
+            }
+        } else if req.checkpoint_id.is_none() {
             check_space(app, &app.cfg.private_dir(), estimate_output(req.kind, &f)).await?;
         }
     }
@@ -879,7 +888,9 @@ pub async fn retry(app: &Arc<App>, id: &str) -> AppResult<Job> {
     req.checkpoint_id = job.params["checkpoint_id"].as_str().map(String::from);
     if req.checkpoint_id.is_some() {
         req.reference_id = job.params["reference_id"].as_str().map(String::from);
-        req.threads = job.params["threads"].as_u64().and_then(|v| u32::try_from(v).ok());
+        if job.kind != JobKind::Realign {
+            req.threads = job.params["threads"].as_u64().and_then(|v| u32::try_from(v).ok());
+        }
     }
     if job.kind == JobKind::ReferenceImport {
         req.source_path = job.params["source_path"].as_str().map(String::from);
@@ -1226,6 +1237,16 @@ fn spawn_run(app: Arc<App>, id: String) {
 async fn run(app: Arc<App>, id: String) -> AppResult<()> {
     let token = app.jobs.token(&id);
     let job = get(&app, &id).await?;
+    // Queue large reference indexes before taking a CPU slot. Waiting jobs
+    // stay cancellable and do not consume other conversions' slots.
+    let realign = if job.kind == JobKind::Realign {
+        tokio::select! {
+            guard=app.jobs.realign.lock()=>Some(guard),
+            _=token.cancelled()=>None,
+        }
+    } else {
+        None
+    };
     let sem = if job.kind.is_cpu_heavy() {
         app.jobs.cpu.clone()
     } else {
@@ -1267,6 +1288,7 @@ async fn run(app: Arc<App>, id: String) -> AppResult<()> {
     let result = execute(&ctx).await;
     app.jobs.running.fetch_sub(1, Ordering::Relaxed);
     drop(permit);
+    drop(realign);
 
     // Remove this job's temporary files and directories (never anything else).
     for p in ctx.parts.lock().unwrap_or_else(|x| x.into_inner()).iter() {
@@ -1810,7 +1832,7 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
         JobKind::Flagstat => {
             let out = ctx
                 .run_tools(
-                    vec![tools.flagstat(&input, reference.as_deref(), threads)],
+                    tools.flagstat(&input, reference.as_deref(), threads),
                     "counting",
                     Some(input.clone()),
                     vec![],
@@ -1912,13 +1934,13 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
 }
 
 #[derive(Clone, Copy)]
-enum HashAlgo {
+pub(crate) enum HashAlgo {
     Sha256,
     Md5,
 }
 
 /// Stream-hash a file with exact progress and cancellation.
-async fn hash_file(ctx: &Ctx, path: &Path, algo: HashAlgo) -> FResult<String> {
+pub(crate) async fn hash_file(ctx: &Ctx, path: &Path, algo: HashAlgo) -> FResult<String> {
     use sha2::Digest;
     let total = std::fs::metadata(path)?.len().max(1);
     let path = path.to_path_buf();

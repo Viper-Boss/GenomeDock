@@ -74,7 +74,7 @@ async fn cram_roundtrip_and_reference_mismatch() {
     ok(vec![t.quickcheck(&bam)]).await;
     ok(vec![t.index(&bam, &d.join("s.bam.bai"), false, 1)]).await;
     assert!(d.join("s.bam.bai").exists());
-    let fs: serde_json::Value = serde_json::from_str(&ok(vec![t.flagstat(&bam, None, 1)]).await.stdout_text()).unwrap();
+    let fs: serde_json::Value = serde_json::from_str(&ok(t.flagstat(&bam, None, 1)).await.stdout_text()).unwrap();
     assert_eq!(fs["QC-passed reads"]["total"], 800);
 
     // coverage parser on real output
