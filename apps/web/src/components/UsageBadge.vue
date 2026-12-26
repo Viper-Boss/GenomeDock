@@ -27,7 +27,7 @@ async function toggle() {
 
 <template>
   <div class="ub" ref="root">
-    <button class="pill" :title="t('top.usageTip')" @click="toggle">
+    <button class="pill" :aria-expanded="open" :aria-label="t('top.usageTip')"  :title="t('top.usageTip')" @click="toggle">
       <Users :size="16" />
       <template v-if="enabled">
         <span><small>{{ t('top.usage24h') }}</small><b class="num">{{ num(u?.counts?.day ?? null) }}</b></span>
@@ -65,4 +65,6 @@ async function toggle() {
 .pill b { font-size: 14px; }
 .pop { position: absolute; right: 0; top: 44px; width: 340px; z-index: 50; box-shadow: var(--shadow-lg); }
 @media (max-width: 720px) { .pill span:not(:first-of-type) { display: none; } .pop { right: -60px; width: calc(100vw - 32px); } }
+@media(max-width:720px){.pop{position:fixed;top:58px;left:12px;right:12px;width:auto}.pill{padding:0 9px;gap:6px}}
+@media(max-width:525px){.pill small,.pill span:first-of-type{display:none}}
 </style>

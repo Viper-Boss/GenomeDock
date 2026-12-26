@@ -341,6 +341,46 @@ h3 {
   white-space: normal;
   padding: 8px;
 }
+.trait-choice {
+  justify-content: flex-start;
+  gap: 12px;
+  padding: 10px 16px;
+  border-color: var(--border);
+}
+.trait-choice svg {
+  color: var(--primary);
+  width: 32px;
+  height: 32px;
+  padding: 6px;
+  background: var(--primary-soft);
+  border-radius: 10px;
+}
+.trait-choice:nth-child(3n + 2) svg {
+  color: var(--violet);
+  background: var(--violet-soft);
+}
+.trait-choice:nth-child(3n + 3) svg {
+  color: var(--success);
+  background: var(--success-soft);
+}
+.trait-choice[aria-pressed='true'] svg {
+  color: var(--primary-ink);
+  background: var(--primary);
+}
+.page-head > div:first-child {
+  flex: 1 1 420px;
+}
+@media (max-width: 680px) {
+  .trait-choice {
+    flex-direction: column;
+    gap: 4px;
+    font-size: 13px;
+    padding: 8px 4px;
+  }
+  .choices {
+    gap: 6px;
+  }
+}
 .trait-choice svg {
   flex: none;
 }
@@ -395,7 +435,7 @@ code {
     grid-template-columns: minmax(0, 1fr);
   }
 }
-@media (max-width: 650px) {
+@media (max-width: 359px) {
   .choices {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

@@ -4,6 +4,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { Languages } from 'lucide-vue-next'
+import WorkspaceHelix from '../components/WorkspaceHelix.vue'
 import Logo from '../components/Logo.vue'
 import { api, errorText } from '../api/client'
 import { useApp } from '../stores/app'
@@ -51,13 +52,14 @@ async function submit() {
 <template>
   <div class="wrap">
     <form class="card box stack" @submit.prevent="submit">
+      <div class="cover"><WorkspaceHelix/></div>
       <div class="row"><Logo :size="44" /><div><b style="font-size: 20px">GenomeDock</b><div class="small muted">{{ t('app.tagline') }}</div></div>
-        <span class="spacer" /><button type="button" class="btn ghost icon-only" @click="app.toggleLang()"><Languages :size="18" /></button></div>
+        <span class="spacer" /><button type="button" class="btn ghost icon-only" :aria-label="t('top.lang')" @click="app.toggleLang()" ><Languages :size="18" /></button></div>
       <h2>{{ setup ? t('auth.setup') : t('auth.login') }}</h2>
       <p v-if="setup" class="muted small" style="margin: 0">{{ t('auth.setupDesc') }}</p>
-      <div class="field"><label>{{ t('auth.username') }}</label><input v-model="username" class="input" autocomplete="username" required /></div>
-      <div class="field"><label>{{ t('auth.password') }}</label><input v-model="password" type="password" class="input" :autocomplete="setup ? 'new-password' : 'current-password'" required /></div>
-      <div v-if="setup" class="field"><label>{{ t('auth.password2') }}</label><input v-model="password2" type="password" class="input" autocomplete="new-password" required /></div>
+      <div class="field"><label for="username">{{ t('auth.username') }}</label><input id="username" v-model="username" class="input" autocomplete="username" required /></div>
+      <div class="field"><label for="password">{{ t('auth.password') }}</label><input id="password" v-model="password" type="password" class="input" :autocomplete="setup ? 'new-password' : 'current-password'" required /></div>
+      <div v-if="setup" class="field"><label for="password2">{{ t('auth.password2') }}</label><input id="password2" v-model="password2" type="password" class="input" autocomplete="new-password" required /></div>
       <div v-if="error" class="notice err small">{{ error }}</div>
       <button class="btn primary block" :disabled="busy">{{ setup ? t('auth.setup') : t('auth.login') }}</button>
       <p class="small faint" style="margin: 0">{{ t('app.localOnly') }}</p>
@@ -69,4 +71,10 @@ async function submit() {
 .wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; }
 .box { width: min(420px, 100%); padding: 28px; }
 h2 { font-size: 20px; }
+.wrap {background:radial-gradient(ellipse at top,var(--primary-soft),transparent 75%),var(--bg)}
+.box {box-shadow:var(--shadow-lg);border-radius:20px;gap:16px}
+.cover {position:relative;isolation:isolate;overflow:hidden;height:105px;margin:-28px -28px 6px;border-radius:20px 20px 0 0;background:linear-gradient(110deg,#101f45,#11376b 55%,#1c2765)}
+.cover :deep(canvas){right:0;width:100%;mask-image:none}
+.box .btn.primary,.box .input {min-height:42px}
+@media(max-width:540px){.box{padding:20px}.cover{margin:-20px -20px 0;height:84px}.box .row{flex-wrap:wrap}.eng{overflow-wrap:anywhere}.box dl.kv{grid-template-columns:minmax(0,1fr)}}
 </style>

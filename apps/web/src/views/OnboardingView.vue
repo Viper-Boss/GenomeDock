@@ -5,6 +5,7 @@ import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { Languages, ShieldCheck } from 'lucide-vue-next'
+import WorkspaceHelix from '../components/WorkspaceHelix.vue'
 import Logo from '../components/Logo.vue'
 import UsagePanel from '../components/UsagePanel.vue'
 import { api } from '../api/client'
@@ -41,8 +42,9 @@ async function finish() {
 <template>
   <div class="wrap">
     <div class="card box stack">
+      <div class="cover"><WorkspaceHelix/></div>
       <div class="row"><Logo :size="44" /><div><b style="font-size: 20px">{{ t('onboard.welcome') }}</b><div class="small muted">{{ t('app.slogan') }}</div></div>
-        <span class="spacer" /><button class="btn ghost icon-only" @click="app.toggleLang()"><Languages :size="18" /></button></div>
+        <span class="spacer" /><button class="btn ghost icon-only" :aria-label="t('top.lang')" @click="app.toggleLang()" ><Languages :size="18" /></button></div>
       <div class="dots"><span v-for="i in 4" :key="i" :class="{ on: step >= i - 1 }" /></div>
 
       <template v-if="step === 0">
@@ -94,4 +96,10 @@ h3 { display: flex; align-items: center; gap: 6px; font-size: 17px; }
 .dots span { flex: 1; height: 4px; border-radius: 99px; background: var(--border); }
 .dots span.on { background: var(--primary); }
 .eng { padding: 8px 0; border-bottom: 1px solid var(--border); }
+.wrap {background:radial-gradient(ellipse at top,var(--primary-soft),transparent 75%),var(--bg)}
+.box {box-shadow:var(--shadow-lg);border-radius:20px;gap:16px}
+.cover {position:relative;isolation:isolate;overflow:hidden;height:105px;margin:-28px -28px 6px;border-radius:20px 20px 0 0;background:linear-gradient(110deg,#101f45,#11376b 55%,#1c2765)}
+.cover :deep(canvas){right:0;width:100%;mask-image:none}
+.box .btn.primary,.box .input {min-height:42px}
+@media(max-width:540px){.box{padding:20px}.cover{margin:-20px -20px 0;height:84px}.box .row{flex-wrap:wrap}.eng{overflow-wrap:anywhere}.box dl.kv{grid-template-columns:minmax(0,1fr)}}
 </style>

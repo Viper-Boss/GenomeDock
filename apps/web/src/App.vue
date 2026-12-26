@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, nextTick, onBeforeUnmount } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { WifiOff } from 'lucide-vue-next'
@@ -19,6 +19,19 @@ const live = useLive()
 const app = useApp()
 const bare = computed(() => !!route.meta.bare)
 const menu = ref(false)
+const desktop = window.matchMedia('(min-width: 1024px)')
+function closeMenu() {
+  menu.value = false
+}
+desktop.addEventListener('change', closeMenu)
+onBeforeUnmount(() => desktop.removeEventListener('change', closeMenu))
+watch(() => route.fullPath, closeMenu)
+watch(menu, async (opened) => {
+  await nextTick()
+  document
+    .querySelector<HTMLElement>(opened ? '#workspace-nav .router-link-active' : '.topbar .burger')
+    ?.focus()
+})
 const vol = ref<{ total: number | null; avail: number | null }>({ total: null, avail: null })
 
 async function loadVolume() {
@@ -36,11 +49,11 @@ watch(() => [route.path, live.filesTick, app.auth?.authenticated], loadVolume, {
 <template>
   <Toasts />
   <router-view v-if="bare" />
-  <div v-else class="shell">
+  <div v-else class="shell" @keydown.esc="menu = false">
     <Sidebar :volume-total="vol.total" :volume-available="vol.avail" :open="menu" @navigate="menu = false" />
     <div v-if="menu" class="scrim" @click="menu = false" />
-    <main class="main">
-      <Topbar @menu="menu = !menu" />
+    <main class="main" :inert="menu">
+      <Topbar :expanded="menu" @menu="menu = !menu" />
       <div v-if="!live.connected" class="offline notice warn"><WifiOff :size="16" /> {{ t('common.offline') }}</div>
       <router-view />
     </main>
@@ -49,8 +62,23 @@ watch(() => [route.path, live.filesTick, app.auth?.authenticated], loadVolume, {
 </template>
 
 <style scoped>
-.shell { display: flex; min-height: 100vh; }
-.main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.offline { margin: 0 24px; }
-.scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, .35); z-index: 55; }
+.shell {
+  display: flex;
+  min-height: 100vh;
+}
+.main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.offline {
+  margin: 0 24px;
+}
+.scrim {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.35);
+  z-index: 55;
+}
 </style>
