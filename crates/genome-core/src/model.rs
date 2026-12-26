@@ -98,6 +98,7 @@ str_enum!(
         Stats = "stats",
         Coverage = "coverage",
         Sha256 = "sha256",
+        ClinvarAnnotate = "clinvar_annotate",
         ClinvarImport = "clinvar_import",
         ReferenceImport = "reference_import",
         Extract = "extract",
@@ -111,7 +112,8 @@ impl JobKind {
     pub fn is_cpu_heavy(self) -> bool {
         matches!(
             self,
-            JobKind::ClinvarImport
+            JobKind::ClinvarAnnotate
+                | JobKind::ClinvarImport
                 | JobKind::CramToBam
                 | JobKind::BamToCram
                 | JobKind::ToFastq
@@ -131,7 +133,8 @@ impl JobKind {
     pub fn produces_output(self) -> bool {
         matches!(
             self,
-            JobKind::CramToBam
+            JobKind::ClinvarAnnotate
+                | JobKind::CramToBam
                 | JobKind::BamToCram
                 | JobKind::ToFastq
                 | JobKind::BamToSam

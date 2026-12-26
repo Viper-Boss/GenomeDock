@@ -25,7 +25,8 @@ async function change(el: HTMLInputElement | HTMLSelectElement, value: string) {
 
 beforeEach(async () => {
   vi.clearAllMocks()
-  mocks.get.mockImplementation(async (path: string) => path.includes('?')
+  mocks.get.mockImplementation(async (path: string) => path === '/api/v1/clinvar'
+    ? [{ date:'2026-01-01', assembly:'GRCh37', sha256:'a'.repeat(64), records:2 }] : path.includes('?')
     ? { items: path.includes('format=vcf&') ? [fixture] : [], total: path.includes('format=vcf&') ? 1 : 0 }
     : { file: fixture })
   mocks.post.mockResolvedValue({ id: 'job1', title: 'VCF', state: 'queued' })
@@ -42,6 +43,20 @@ beforeEach(async () => {
 afterEach(() => { mounted.unmount(); host.remove() })
 
 describe('VCF workbench interactions', () => {
+  it('requires explicit assembly and submits local IDs only for annotation', async () => {
+    const submit = button('Create annotated copy')
+    expect(submit.disabled).toBe(true)
+    const assembly = host.querySelector<HTMLSelectElement>('.batch select')!
+    await change(assembly, 'GRCh38')
+    expect(submit.disabled).toBe(true)
+    await change(assembly, 'GRCh37')
+    expect(submit.disabled).toBe(false)
+    submit.click()
+    await tick()
+    expect(mocks.post).toHaveBeenCalledWith('/api/v1/jobs', {
+      kind:'clinvar_annotate', file_id:'fixture', clinvar_assembly:'GRCh37', clinvar_sha256:'a'.repeat(64), output_dir:null, client_request_id:'test-id',
+    })
+  })
   it('exports all matching records with filters and normalizes empty QUAL', async () => {
     await change(input('chr1:10000-20000'), 'chr1:10-30')
     const qual = host.querySelector<HTMLInputElement>('input[type="number"]')!

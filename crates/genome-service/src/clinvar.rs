@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Versioned, local-only ClinVar VCF index. No sample fields and no inference.
+pub(crate) mod batch;
 use crate::{
     jobs::{Ctx, FResult, Fail},
     App,
@@ -101,18 +102,18 @@ fn query(db: &Connection, q: Lookup) -> AppResult<Vec<Value>> {
             "Check position and REF/ALT bases",
         ));
     }
-    let mut stmt = db
-        .prepare(
-            "SELECT variation,classification,review,conflicts,condition
-         FROM evidence WHERE chrom=? AND pos=? AND ref=? AND alt=? LIMIT 51",
-        )
-        .map_err(AppError::internal)?;
-    let args = params![
-        chrom(&q.chrom),
+    evidence(
+        db,
+        &q.chrom,
         q.pos,
-        q.reference.to_ascii_uppercase(),
-        q.alternate.to_ascii_uppercase()
-    ];
+        &q.reference.to_ascii_uppercase(),
+        &q.alternate.to_ascii_uppercase(),
+    )
+}
+
+fn evidence(db: &Connection, chr: &str, pos: u32, reference: &str, alternate: &str) -> AppResult<Vec<Value>> {
+    let mut stmt=db.prepare_cached("SELECT variation,classification,review,conflicts,condition FROM evidence WHERE chrom=? AND pos=? AND ref=? AND alt=? LIMIT 51").map_err(AppError::internal)?;
+    let args = params![chrom(chr), pos, reference, alternate];
     let rows = stmt
         .query_map(args, |r| {
             let field = |i| r.get::<_, Option<String>>(i);

@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { api, requestId } from '../api/client'
 import type { FileDetail, FileRecord, Job, VcfOptions, VcfQueryResult, VcfSummary } from '../api/types'
+import ClinvarBatch from '../components/ClinvarBatch.vue'
 import PathPicker from '../components/PathPicker.vue'
 import { useApp } from '../stores/app'
 import { useLive } from '../stores/live'
@@ -110,6 +111,7 @@ async function start(kind: 'vcf_stats' | 'vcf_filter') {
       <p v-if="detail" class="muted small">{{ detail.path_redacted }}</p>
       <p v-if="detail && !(detail.format === 'vcf_gz' && detail.bgzf && detail.index_path)" class="notice small">{{ t('vcf.unindexedTip') }}</p>
     </section>
+    <ClinvarBatch :file-id="fileId" />
     <section class="card">
       <div class="row wrap"><h2>{{ t('vcf.stats') }}</h2><button class="btn primary" :disabled="!fileId || !engine?.ok || submitting || !!busyJob" @click="start('vcf_stats')">{{ t('vcf.compute') }}</button></div>
       <p class="muted small">{{ t('vcf.statsHelp') }}</p>
