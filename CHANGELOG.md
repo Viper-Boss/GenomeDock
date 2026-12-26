@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add an opt-in GD110 joint research estimate with 88 cohort-matched adjacent pair counts, one-click GRCh37/38 recombination maps and a separate PDF section.
+- Support browser-only evaluation of authorized Chinese iris cohort aggregates. No Chinese calibration curve is bundled.
+- Add a four-site height contrast and three-site skin lightness model. The expanded nine-topic PDF checks 24 unique sites with separate consent.
+
 - Model one preselected linked marker pair in a GD110 cohort using authorized aggregate haplotypes and a recombination fraction. Keep joint PI separate from GD22 CPI, including in the PDF.
 - Add a grouped EUREYE calibration reference for iris scores. Keep raw scores unchanged after a small external check failed to show improvement.
 - Add height, skin pigmentation and alcohol metabolism marker associations. Extend the opt-in report to nine topics and 20 distinct sites. Legacy requests retain their six-topic scope.

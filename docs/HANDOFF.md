@@ -232,3 +232,7 @@ pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build
 ## 连锁研究与九项报告
 
 #37 合并到 b2047a4。升级应用前后均无需数据库迁移。两位点汇总不入库，GD22 CPI 与联合 PI 始终分开。旧版导出请求仍只读六项，九项必须发送 extended 并有相应授权。EUREYE 对照在网页计算，服务端瞳色第 3 版分数保持不变。[外部复核](TRAIT_MODELS.md)显示不能直接替换个人得分。保留测试中的汇总计数，勿提交真实分型或个人报告。
+
+## GD110 与多位点评分
+
+#38 已合并为 e2ddbe0。前后端一同更新，无数据库迁移。验证两份实际压缩包时把 GD_TEST_RECOMBINATION 指向含 plink.GRCh37.map.zip 和 plink.GRCh38.map.zip 的测试目录。不要提交压缩包、参考序列、个体档案、汇总输入或用户报告。地图请求与样本请求分离，离线只读本地投影。九项 PDF 新增 polygenic 显式授权。眼睛颜色本地分段对照独立于欧洲表。[操作](USER_GUIDE.md) · [联合模型](FREQUENCIES.md) · [评分](POLYGENIC.md) · [验证](INCREMENTAL.md)。
