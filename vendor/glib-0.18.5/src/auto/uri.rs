@@ -96,7 +96,7 @@ impl Uri {
             if error.is_null() {
                 Ok(from_glib_full(ret))
             } else {
-                Err(from_glib_full(error))
+                Err(crate::error::take_error(error))
             }
         }
     }
@@ -208,7 +208,7 @@ impl Uri {
             if error.is_null() {
                 Ok(())
             } else {
-                Err(from_glib_full(error))
+                Err(crate::error::take_error(error))
             }
         }
     }
@@ -284,7 +284,7 @@ impl Uri {
             if error.is_null() {
                 Ok(from_glib_full(ret))
             } else {
-                Err(from_glib_full(error))
+                Err(crate::error::take_error(error))
             }
         }
     }
@@ -321,7 +321,7 @@ impl Uri {
             if error.is_null() {
                 Ok(from_glib_full(ret))
             } else {
-                Err(from_glib_full(error))
+                Err(crate::error::take_error(error))
             }
         }
     }
@@ -366,16 +366,16 @@ impl Uri {
             debug_assert_eq!(is_ok == crate::ffi::GFALSE, !error.is_null());
             if error.is_null() {
                 Ok((
-                    from_glib_full(scheme),
-                    from_glib_full(userinfo),
-                    from_glib_full(host),
+                    Option::<crate::GString>::from_glib_full(scheme),
+                    Option::<crate::GString>::from_glib_full(userinfo),
+                    Option::<crate::GString>::from_glib_full(host),
                     port.assume_init(),
-                    from_glib_full(path),
-                    from_glib_full(query),
-                    from_glib_full(fragment),
+                    crate::GString::from_glib_full(path),
+                    Option::<crate::GString>::from_glib_full(query),
+                    Option::<crate::GString>::from_glib_full(fragment),
                 ))
             } else {
-                Err(from_glib_full(error))
+                Err(crate::error::take_error(error))
             }
         }
     }
@@ -401,12 +401,12 @@ impl Uri {
             debug_assert_eq!(is_ok == crate::ffi::GFALSE, !error.is_null());
             if error.is_null() {
                 Ok((
-                    from_glib_full(scheme),
-                    from_glib_full(host),
+                    Option::<crate::GString>::from_glib_full(scheme),
+                    Option::<crate::GString>::from_glib_full(host),
                     port.assume_init(),
                 ))
             } else {
-                Err(from_glib_full(error))
+                Err(crate::error::take_error(error))
             }
         }
     }
@@ -457,18 +457,18 @@ impl Uri {
             debug_assert_eq!(is_ok == crate::ffi::GFALSE, !error.is_null());
             if error.is_null() {
                 Ok((
-                    from_glib_full(scheme),
-                    from_glib_full(user),
-                    from_glib_full(password),
-                    from_glib_full(auth_params),
-                    from_glib_full(host),
+                    Option::<crate::GString>::from_glib_full(scheme),
+                    Option::<crate::GString>::from_glib_full(user),
+                    Option::<crate::GString>::from_glib_full(password),
+                    Option::<crate::GString>::from_glib_full(auth_params),
+                    Option::<crate::GString>::from_glib_full(host),
                     port.assume_init(),
-                    from_glib_full(path),
-                    from_glib_full(query),
-                    from_glib_full(fragment),
+                    crate::GString::from_glib_full(path),
+                    Option::<crate::GString>::from_glib_full(query),
+                    Option::<crate::GString>::from_glib_full(fragment),
                 ))
             } else {
-                Err(from_glib_full(error))
+                Err(crate::error::take_error(error))
             }
         }
     }
@@ -490,7 +490,7 @@ impl Uri {
             if error.is_null() {
                 Ok(from_glib_full(ret))
             } else {
-                Err(from_glib_full(error))
+                Err(crate::error::take_error(error))
             }
         }
     }

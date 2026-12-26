@@ -323,3 +323,11 @@ mod tests {
         assert_eq!(ptr, e2.to_glib_none().0);
     }
 }
+
+// The caller transfers one owned GError from a GLib error out-parameter.
+// Check the contract even in optimized builds before taking ownership.
+#[inline]
+pub(crate) unsafe fn take_error(error: *mut ffi::GError) -> Error {
+    let ptr = std::ptr::NonNull::new(error).expect("missing GLib error");
+    Error::from_glib_full(ptr.as_ptr())
+}

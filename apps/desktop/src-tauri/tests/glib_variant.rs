@@ -44,3 +44,19 @@ fn truncating_an_owned_pointer_array_keeps_it_reusable() {
     items.truncate(usize::MAX);
     assert!(items.is_empty());
 }
+
+#[test]
+fn missing_and_invalid_values_return_typed_errors() {
+    use glib::value::ToValue;
+    let file = glib::KeyFile::new();
+    assert!(file.double("missing", "key").is_err());
+    file.set_double("group", "key", 2.5);
+    assert_eq!(file.double("group", "key").unwrap(), 2.5);
+    assert!(file.integer("group", "missing").is_err());
+    assert!(Variant::parse(None, "'incomplete").is_err());
+    let obj = glib::Object::new::<glib::Object>();
+    let value = obj.to_value();
+    let copy = value.clone();
+    drop(value);
+    assert_eq!(copy.get::<glib::Object>().unwrap(), obj);
+}

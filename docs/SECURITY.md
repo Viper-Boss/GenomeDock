@@ -72,7 +72,7 @@ GTK 3 依赖 glib 0.18，无法直接使用 [RustSec 列出的 0.20 修复版](h
 
 原包 [glib-0.18.5.crate](https://static.crates.io/crates/glib/glib-0.18.5.crate) 的 SHA-256 为 `233daaf6e83ae6a12a52055f568f9d7cf4671dabb78ff9560ab6da230ce00ee5`。对比解压内容，src/variant_iter.rs 移植了 [gtk-rs #1343](https://github.com/gtk-rs/gtk-rs-core/pull/1343) 的两行修改，LICENSE 去掉了末尾空行。C 函数写出字符串指针时使用可变引用。Linux CI 检查正常依赖树和优化级别 3 下的五种迭代操作。仅看版本号的扫描器可能仍会提示 [GHSA-wrw7-89jp-8q8g](https://github.com/advisories/GHSA-wrw7-89jp-8q8g)。
 
-另外三处本地加固见 src/auto/functions.rs、src/log.rs、src/collections/ptr_slice.rs。生成的绑定明确区分 GError、可空字符串和布尔量，对可空字符串做非空检查，未知日志等级不回显数值。截短指针数组时复用 pop，在析构前先恢复空终止符。重新生成绑定时需复核这些改动。Linux 集成测试同时检查有效及无效 UUID、缺失和存在的主机名、错误返回、数组截短与复用。
+本地加固还涉及 GLib 的错误转换、字符串、对象、值、日志及数组。src/error.rs 统一检查并接管非空 GError。src/object.rs 和 src/value.rs 在优化构建下也检查空指针。生成的绑定明确区分 GError、可空字符串和布尔量，对可空字符串做非空检查，未知日志等级不回显数值。截短指针数组时复用 pop，在析构前先恢复空终止符。重新生成绑定时需复核这些改动。Linux 集成测试同时检查有效及无效 UUID、缺失和存在的主机名、配置项缺失、错误返回、对象值复制、数组截短与复用。
 
 维护时关注本地副本的上游公告。等桌面依赖全部兼容 glib 0.20 或更新版本后，移除路径补丁和副本，更新测试依赖与来源检查，保留迭代回归测试。
 

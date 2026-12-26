@@ -205,7 +205,7 @@ pub fn file_set_contents(
         if error.is_null() {
             Ok(())
         } else {
-            Err(Error::from_glib_full(error))
+            Err(crate::error::take_error(error))
         }
     }
 }
@@ -234,7 +234,7 @@ pub fn file_set_contents_full(
         if error.is_null() {
             Ok(())
         } else {
-            Err(Error::from_glib_full(error))
+            Err(crate::error::take_error(error))
         }
     }
 }
@@ -282,7 +282,7 @@ pub fn filename_from_uri(
                 .map(|p| crate::GString::from_glib_full(p.as_ptr()));
             Ok((from_glib_full(ret), host))
         } else {
-            Err(Error::from_glib_full(error))
+            Err(crate::error::take_error(error))
         }
     }
 }
@@ -302,7 +302,7 @@ pub fn filename_to_uri(
         if error.is_null() {
             Ok(from_glib_full(ret))
         } else {
-            Err(Error::from_glib_full(error))
+            Err(crate::error::take_error(error))
         }
     }
 }
@@ -670,7 +670,7 @@ pub fn shell_parse_argv(
                 argcp.assume_init() as _,
             ))
         } else {
-            Err(Error::from_glib_full(error))
+            Err(crate::error::take_error(error))
         }
     }
 }
@@ -694,7 +694,7 @@ pub fn shell_unquote(
         if error.is_null() {
             Ok(from_glib_full(ret))
         } else {
-            Err(Error::from_glib_full(error))
+            Err(crate::error::take_error(error))
         }
     }
 }
@@ -745,7 +745,7 @@ pub fn spawn_async(
         if error.is_null() {
             Ok(from_glib(child_pid.assume_init()))
         } else {
-            Err(Error::from_glib_full(error))
+            Err(crate::error::take_error(error))
         }
     }
 }
@@ -768,7 +768,7 @@ pub fn spawn_check_exit_status(wait_status: i32) -> Result<(), crate::Error> {
         if error.is_null() {
             Ok(())
         } else {
-            Err(Error::from_glib_full(error))
+            Err(crate::error::take_error(error))
         }
     }
 }
@@ -784,7 +784,7 @@ pub fn spawn_check_wait_status(wait_status: i32) -> Result<(), crate::Error> {
         if error.is_null() {
             Ok(())
         } else {
-            Err(Error::from_glib_full(error))
+            Err(crate::error::take_error(error))
         }
     }
 }
@@ -803,7 +803,7 @@ pub fn spawn_command_line_async(
         if error.is_null() {
             Ok(())
         } else {
-            Err(Error::from_glib_full(error))
+            Err(crate::error::take_error(error))
         }
     }
 }

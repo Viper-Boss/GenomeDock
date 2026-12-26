@@ -459,16 +459,19 @@ unsafe fn init_value(value: *mut gobject_ffi::GValue) {
 
 #[inline]
 unsafe fn copy_into_value(dest: *mut gobject_ffi::GValue, src: *const gobject_ffi::GValue) {
-    gobject_ffi::g_value_init(dest, (*src).g_type);
-    gobject_ffi::g_value_copy(src, dest);
+    let src = ptr::NonNull::new(src.cast_mut()).expect("missing source GValue");
+    let dest = ptr::NonNull::new(dest).expect("missing destination GValue");
+    gobject_ffi::g_value_init(dest.as_ptr(), src.as_ref().g_type);
+    gobject_ffi::g_value_copy(src.as_ptr(), dest.as_ptr());
 }
 
 #[inline]
 unsafe fn clear_value(value: *mut gobject_ffi::GValue) {
     // Before GLib 2.48, unsetting a zeroed GValue would give critical warnings
     // https://bugzilla.gnome.org/show_bug.cgi?id=755766
-    if (*value).g_type != gobject_ffi::G_TYPE_INVALID {
-        gobject_ffi::g_value_unset(value);
+    let value = ptr::NonNull::new(value).expect("missing GValue");
+    if value.as_ref().g_type != gobject_ffi::G_TYPE_INVALID {
+        gobject_ffi::g_value_unset(value.as_ptr());
     }
 }
 
