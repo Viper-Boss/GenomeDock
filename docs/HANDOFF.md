@@ -1,6 +1,6 @@
 # GenomeDock 交接文档 / Handoff
 
-> 更新于 2026-12-26。最新发布版本：**v0.1.3**。
+> 更新于 2026-12-27。本文对应版本 **v0.1.4**，发布状态以 [GitHub Releases](https://github.com/Viper-Boss/GenomeDock/releases) 为准。
 > 接手的人（或 AI 助手）请先完整读完本文，再读 [README](../README.md)、[SPEC](SPEC.md)、[SECURITY](SECURITY.md)。
 
 ---
@@ -10,11 +10,11 @@
 - **项目**：开源（AGPL-3.0-only）、隐私优先的个人基因组数据工具。它把 samtools / HTSlib / aria2 做成图形界面，用来管理 CRAM / BAM / VCF：登记文件、按 MD5 精确匹配参考基因组、格式转换、建索引、做统计、下载参考基因组。**数据只在用户本机或 NAS 上处理，从不上传。**
 - **平台**：Windows 桌面版（Tauri，NSIS 安装包）、飞牛 fnOS（x86 / ARM64 的 `.fpk`）、Docker。
 - **仓库**：https://github.com/Viper-Boss/GenomeDock（主分支 `main`）
-- **已发布**：
+- **历史版本**：
   - [v0.1.0](https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.0)：首个公开版本。
   - [v0.1.1](https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.1)：加入区块链赞助地址。
   - v0.1.2 和 v0.1.3 已发布，Windows 安装包仍未做代码签名。
-- **状态**：#24、#26、#27、#28、#29、#30、#31 和 #32 已合并。当前分支预览 GENCODE 推荐版、基因详情与个人变异汇总、染色体概览，尚未发版。升级 GENCODE 前核对 EMBL-EBI 清单、文件大小、SHA-256 和完整 GTF 导入，见验证矩阵。分段恢复、资源预算和比对前后报告仍为实验预览。可用 cargo test -p genome-service --test realign -- --nocapture 在已配齐工具的环境检查取消、服务重启和损坏分段重算。重新比对测试还需 Minimap2 2.31-r1302，可设置 GENOMEDOCK_MINIMAP2。设置 GD_TEST_ENSEMBL 指向包含两个原始 Ensembl .chain.gz 的目录会额外校验真实映射，否则使用合成映射。VCF 归一化和参考版本转换为未发布实验预览。执行真实迁移集成测试时将 GD_TEST_PICARD 指向与清单 SHA-256 一致的 Picard 3.5.0 JAR，提供 Java 17+、samtools 和 BCFtools 1.19+。CI 强制执行。后续增量详见 [验证矩阵](INCREMENTAL.md)，发布前需复核安装版和 NAS。
+- **状态**：#24、#26、#27、#28、#29、#30、#31 至 #41 已合并。0.1.4 包含实验预览功能，包括 GENCODE 推荐版、基因详情与个人变异汇总、染色体概览。升级 GENCODE 前核对 EMBL-EBI 清单、文件大小、SHA-256 和完整 GTF 导入，见验证矩阵。分段恢复、资源预算和比对前后报告仍为实验预览。可用 cargo test -p genome-service --test realign -- --nocapture 在已配齐工具的环境检查取消、服务重启和损坏分段重算。重新比对测试还需 Minimap2 2.31-r1302，可设置 GENOMEDOCK_MINIMAP2。设置 GD_TEST_ENSEMBL 指向包含两个原始 Ensembl .chain.gz 的目录会额外校验真实映射，否则使用合成映射。VCF 归一化和参考版本转换为实验预览。执行真实迁移集成测试时将 GD_TEST_PICARD 指向与清单 SHA-256 一致的 Picard 3.5.0 JAR，提供 Java 17+、samtools 和 BCFtools 1.19+。CI 强制执行。后续增量详见 [验证矩阵](INCREMENTAL.md)，发布前需复核安装版和 NAS。
 
 ---
 
@@ -185,7 +185,7 @@ pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build
 
 - **合并请求 #1 仍然引用旧提交**：误传的 `9月27日.zip` 已从 `main` 和开发分支的历史里彻底删除（2026-09-27 由仓库主人强制推送）。但 GitHub 会永久保留 PR #1 的引用，从那个页面还能翻到。要彻底删除，需要仓库主人到 https://support.github.com 申请移除缓存。
 - **所有旧克隆都已失效**：2026-09-27 之前的克隆和新历史对不上，必须重新克隆，不能直接 pull。
-- **依赖安全提示**：`cargo audit` 没有漏洞。剩下两条警告都来自 Tauri 的 Linux GTK 依赖链：`glib 0.18`（RUSTSEC-2024-0429，Windows 版不含）和 `proc-macro-error`（停止维护，只在编译时使用）。要等 Tauri 上游升级。npm 部分已经清零。
+- **依赖安全提示**：Linux 桌面版使用本地修补的 glib 0.18.5，详见[安全说明](SECURITY.md)。升级 Tauri / GTK 时重新核实依赖树。继续跟踪停止维护的编译依赖 proc-macro-error。
 - **Docker 镜像没有发布到镜像仓库**，用户需要先下载源码再本地构建。可以考虑发布到 GHCR。
 - **可视化浏览为实验预览**。固定 IGV.js 3.8.10，构建时作为独立资源打包。升级后必须复核离线请求、区间边界、缩放、窄屏及沙箱，检查随包许可证。
 
@@ -193,7 +193,7 @@ pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build
 
 ## 8. 建议的下一步
 
-1. 把第 6 节的真机验证做完，发现问题就修，然后发 v0.1.2。
+1. 把第 6 节的真机验证做完，发现问题就修。
 2. 在安装版和 NAS 复核 IGV.js 区间预览与大文件分析工作流。
 3. （可选）把 Docker 镜像发布到 GHCR，README 改成直接拉取镜像。
 4. （可选）用户多了、有人反馈报毒时，再启用 SignPath 签名（见第 5.1 节）。
@@ -239,4 +239,4 @@ pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build
 
 合并 #39 到 d89129b 后，加入[分相快照](PHASED.md)、[中国瞳色研究与本地校准](IRIS_CN.md)和[独立身高模型](HEIGHT_PGS.md)。不需要数据库迁移。不随安装包分发权重。维护者更换数据前须复核参考方向、模型许可、摘要与三份说明中的验收条件。
 
-合并 #40 到 c48b2ad 后，本轮升级工作台、导航、搜索与移动端，加入内置 GD110 零计数敏感性研究和独立的本地成年身高校准。前后端需同步更新，无数据库迁移。正式版本仍为 0.1.3。参见[验收记录](INCREMENTAL.md#工作台与研究工具更新)。
+合并 #40 到 c48b2ad 后，本轮升级工作台、导航、搜索与移动端，加入内置 GD110 零计数敏感性研究和独立的本地成年身高校准。前后端需同步更新，无数据库迁移。已合入 0.1.4。参见[验收记录](INCREMENTAL.md#工作台与研究工具更新)。

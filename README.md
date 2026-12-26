@@ -51,7 +51,7 @@ GenomeDock 把 **Samtools / HTSlib** 这些专业工具做成了一个图形界�
   </tr>
 </table>
 
-## 本地工作台 · 开发分支
+## 本地工作台 · v0.1.4
 
 新版工作台按导入、参考核对、转换与分析引导新用户，已登记文件则显示下一步建议。按 Ctrl+K 搜索本地文件、最近任务及功能。支持浅色、深色和窄屏。[界面与验证记录](docs/INCREMENTAL.md#工作台与研究工具更新)
 
@@ -67,7 +67,7 @@ The VCF workbench now previews local normalization, optional allele splitting an
 
 Offline reference dictionaries, opt-in checkpoints for sorted BAM/CRAM and local ClinVar lookups are available for review. Download a public release on request or import it offline, then annotate a VCF copy by exact allele. No genotype interpretation.
 
-首页选文件核对参考序列、实测深度和磁盘空间，再进入转换或质控。任务中心支持导出指标摘要。需要停止外联时，到设置 → 隐私与统计打开完全离线模式（预览）。查看[操作示例](docs/USER_GUIDE.md#本地工作台)和[平台验证记录](docs/INCREMENTAL.md)。这些改动尚未随 v0.1.3 发布。
+首页选文件核对参考序列、实测深度和磁盘空间，再进入转换或质控。任务中心支持导出指标摘要。需要停止外联时，到设置 → 隐私与统计打开完全离线模式（预览）。查看[操作示例](docs/USER_GUIDE.md#本地工作台)和[平台验证记录](docs/INCREMENTAL.md)。
 
 ## 功能
 
@@ -198,7 +198,7 @@ pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build  # 桌面安装
 
 ## 全基因组质控与浏览 / Genome workspace
 
-开发分支实验预览。从首页「全基因组质控」或侧栏「可视化浏览」进入[基因组工作台](docs/USER_GUIDE.md#基因组工作台)。对本地 BAM / CRAM 检查结构、补建索引、汇总读段与逐染色体覆盖，点选染色体可在离线 IGV.js 窗口查看读段和兼容的变异。需要更换参考时，先预览资源预算，再单独确认重新比对。
+实验预览。从首页「全基因组质控」或侧栏「可视化浏览」进入[基因组工作台](docs/USER_GUIDE.md#基因组工作台)。对本地 BAM / CRAM 检查结构、补建索引、汇总读段与逐染色体覆盖，点选染色体可在离线 IGV.js 窗口查看读段和兼容的变异。需要更换参考时，先预览资源预算，再单独确认重新比对。
 
 Development preview. Run local alignment QC, inspect the depth distribution and per-sequence coverage, or open a bounded [IGV.js](https://github.com/igvteam/igv.js) window with an optional compatible VCF. Realignment requires separate confirmation. See the [test matrix and screenshots](docs/INCREMENTAL.md).
 
@@ -226,7 +226,7 @@ GenomeDock turns Samtools / HTSlib into a desktop and NAS app for your own genom
 references over HTTPS or BitTorrent with official web seeds, convert CRAM → BAM / FASTQ, build indexes and compute
 statistics — **everything runs on your own computer or NAS**. Windows installer, fnOS packages (x86 / ARM64) and Docker
 are available on the [Releases](https://github.com/Viper-Boss/GenomeDock/releases) page. The UI is available in English
-(switch in the top bar). The development branch adds guided conversion and QC, opt-in NKN statistics and an application-level offline preview. See the [privacy policy](docs/PRIVACY.md).
+(switch in the top bar). Version 0.1.4 adds guided conversion and QC, opt-in NKN statistics and an application-level offline preview. See the [privacy policy](docs/PRIVACY.md).
 
 <p align="center"><img src="docs/media/screenshot-sponsor-en.webp" width="800" alt="Sponsor page"></p>
 
@@ -240,7 +240,7 @@ Copyright (C) 2026 Viper-Boss and GenomeDock contributors.
 
 ### 基因注释与证据浏览
 
-实验预览，可通过[操作指南](docs/USER_GUIDE.md#本地基因注释与证据浏览)导入本地 GTF，按基因名或 ID 定位并查看转录本与外显子。浏览器支持按区间和等位基因查本地 ClinVar，也可在工具箱独立浏览数据库。质控报告可导出 PDF、独立 HTML 和 JSON。功能尚未发版。
+实验预览，可通过[操作指南](docs/USER_GUIDE.md#本地基因注释与证据浏览)导入本地 GTF，按基因名或 ID 定位并查看转录本与外显子。浏览器支持按区间和等位基因查本地 ClinVar，也可在工具箱独立浏览数据库。质控报告可导出 PDF、独立 HTML 和 JSON。
 
 Search local GTF annotations, inspect transcripts and exons in IGV.js, browse a local ClinVar snapshot and export QC to PDF or offline HTML. Research preview. No genotype or clinical interpretation.
 

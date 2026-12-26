@@ -1,1 +1,3 @@
 crates/genome-service/src/genome/frequencies/phased.json text eol=lf
+
+vendor/glib-0.18.5/** -text

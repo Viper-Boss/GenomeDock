@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.1.4 — 2026-12-27
+
+- Backport the upstream GLib string iterator fix (RUSTSEC-2024-0429) for Linux desktop builds. Add an optimized regression test.
+- Validate NKN account sequence ranges before submitting subscriptions. Extend the offline interoperability and signature checks.
 
 - Refresh the workspace, navigation, local search, login, onboarding and trait views. Add keyboard access and a direct VCF entry. Fix stale filters, job selections and disk usage labels.
 - Add an opt-in GD110 joint estimate for pinned sparse tables, three shrinkage strengths and a four-page local PDF. Fix perfect-LD rounding at r² = 1.
