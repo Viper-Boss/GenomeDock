@@ -7,6 +7,7 @@ import { FileText, ListChecks, RotateCcw, Square } from 'lucide-vue-next'
 import JobStateTag from '../components/JobState.vue'
 import JobProgress from '../components/JobProgress.vue'
 import CopyText from '../components/CopyText.vue'
+import { diagnostics } from '../diagnostics'
 import QualitySummary from '../components/QualitySummary.vue'
 import ReportModal from '../components/ReportModal.vue'
 import { api } from '../api/client'
@@ -74,13 +75,8 @@ watch(() => live.jobTick, () => {
 const rows = computed(() => list.value.map((j) => live.jobs[j.id] ?? j))
 const job = computed(() => rows.value.find((j) => j.id === selectedId.value) ?? null)
 const active = computed(() => job.value && !['completed', 'failed', 'cancelled', 'interrupted'].includes(job.value.state))
-const stderr = computed(() => events.value.filter((e) => e.message_code === 'tool_stderr').flatMap((e) => e.detail as string[]))
 const timeline = computed(() => events.value.filter((e) => e.message_code !== 'tool_stderr'))
-const diag = computed(() =>
-  job.value
-    ? JSON.stringify({ id: job.value.id, kind: job.value.kind, state: job.value.state, stage: job.value.stage, error: job.value.error_code, message: job.value.error_message, command: job.value.command_summary, tools: job.value.tool_versions?.samtools?.version, version: app.about?.version }, null, 1)
-    : '',
-)
+const diag = computed(() => job.value ? diagnostics(job.value, app.about?.version) : '')
 
 async function cancel() {
   if (!job.value || !confirm(t('jobs.cancelConfirm'))) return
@@ -162,10 +158,6 @@ async function retry() {
           <ol class="tl">
             <li v-for="e in timeline" :key="e.id"><span class="faint small num">{{ dateTime(e.time, locale) }}</span> <span>{{ e.new_state ? t('jobs.state.' + e.new_state) : e.message_code.replace('stage:', '▸ ') }}</span></li>
           </ol>
-          <template v-if="stderr.length">
-            <b>{{ t('jobs.log') }}</b>
-            <pre class="code log">{{ stderr.join('\n') }}</pre>
-          </template>
           <div class="field"><label>{{ t('jobs.copyDiag') }}</label><CopyText :text="diag" mono /></div>
         </div>
       </section>

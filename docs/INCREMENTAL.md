@@ -37,7 +37,7 @@ WSL cargo test 通过，bcftools stats -s - 统计合成 VCF，测试确认 3 �
 |---|---|
 | Windows x64 服务 | 已验证。cargo fmt、clippy、cargo test（99 项通过）。实际执行 samtools 和 SeqKit，bcftools 及 fastp 的真实运行见 Linux |
 | Linux x64 / WSL | 已验证。cargo test（106 项通过），含真实 bcftools、samtools、aria2、SeqKit 与 fastp。fastp → SeqKit 的下一步输入 ID 与上一步输出 ID 一致 |
-| 桌面与移动浏览器尺寸 | 已验证。Web 类型检查、11 项测试和生产构建通过。本地无头 Chrome 1440 和 390 像素视口，无页面错误，未观察到页面外部请求。使用临时管理员、临时目录及合成 FASTQ |
+| 桌面与移动浏览器尺寸 | 已验证。Web 类型检查、12 项测试和生产构建通过（含旧版任务诊断脱敏回归）。本地无头 Chrome 1440 和 390 像素视口，无页面错误，未观察到页面外部请求。使用临时管理员、临时目录及合成 FASTQ |
 | 离线模式 | 实验预览。浏览器打开开关后重启服务，保持离线，统计刷新、工具安装返回 403，登记 Demo.fastq 并执行 SeqKit，导出 JSON 含版本且未见合成文件名和临时路径。关闭离线模式后 NKN 仍关闭。服务测试覆盖远程探测及下载拒绝、离线 CRAM 转换和原件哈希 |
 | 研究区 | 实验预览。手动模型旋转和骨架切换可操作。授权表仅演示，不保存，不作法律或医学判断 |
 | 尚未验证 | Windows Tauri 安装版、fnOS 两架构与 Docker 实机，系统级 DNS 抓包、外部二进制全程网络隔离、30× 全量 WGS 性能与掉电恢复、NKN 真实链上人数。本轮不触发真实签到 |
