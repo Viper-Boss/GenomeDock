@@ -44,12 +44,13 @@ function headers(json: boolean): Record<string, string> {
   return h
 }
 
-export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+export async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   await init()
   let res: Response
   try {
     res = await fetch(base + path, {
       method,
+      signal,
       headers: headers(body !== undefined),
       body: body === undefined ? undefined : JSON.stringify(body),
       credentials: 'same-origin',
@@ -109,7 +110,7 @@ export async function requestText(path: string): Promise<string> {
 export const api = {
   get: <T>(p: string) => request<T>('GET', p),
   getText: (p: string) => requestText(p),
-  post: <T>(p: string, b: unknown = {}) => request<T>('POST', p, b),
+  post: <T>(p: string, b: unknown = {}, signal?: AbortSignal) => request<T>('POST', p, b, signal),
   put: <T>(p: string, b: unknown) => request<T>('PUT', p, b),
   del: <T>(p: string) => request<T>('DELETE', p),
 }
