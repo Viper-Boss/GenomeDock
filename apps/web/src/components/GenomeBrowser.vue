@@ -5,6 +5,8 @@ import { useI18n } from 'vue-i18n'
 import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut } from 'lucide-vue-next'
 import type { FileRecord } from '../api/types'
 import { api, errorText } from '../api/client'
+import GeneSearch from './GeneSearch.vue'
+import ClinvarEvidence from './ClinvarEvidence.vue'
 import library from 'igv/dist/igv.min.js?url'
 import bootstrap from './igvFrame.js?url&no-inline'
 const props = defineProps<{ file: FileRecord; reference: string; vcfs: FileRecord[]; initial: string }>()
@@ -17,7 +19,13 @@ const start = ref(1),
   end = ref(Math.min(length.value, 1000)),
   vcf = ref('')
 const frame = ref<HTMLIFrameElement>()
+const geneIndex = ref('')
 interface Slice {
+  assembly: string | null
+  genes: null | {
+    features: { name: string; strand: string; exons: { start: number; end: number }[] }[]
+    more: boolean
+  }
   locus: string
   reads: number
   fasta: string
@@ -56,11 +64,28 @@ function reset() {
   error.value = ''
   painted.value = false
 }
-watch(chromosome, () => {
-  start.value = 1
-  end.value = Math.min(length.value, 1000)
-})
-watch([chromosome, start, end, vcf, () => props.reference], reset, { flush: 'sync' })
+watch(
+  chromosome,
+  () => {
+    start.value = 1
+    end.value = Math.min(length.value, 1000)
+  },
+  { flush: 'sync' },
+)
+async function jump(h: { chr: string; lo: number; hi: number; strand: string }) {
+  reset()
+  const seq = choices.value.find((x) => x.name === h.chr)
+  if (!seq || seq.length < h.hi) {
+    error.value = l('该序列不在文件中。', 'Sequence unavailable in file.')
+    return
+  }
+  chromosome.value = h.chr
+  const margin = Math.max(0, Math.min(100, Math.floor((20000 - (h.hi - h.lo + 1)) / 2)))
+  start.value = h.strand === '-' ? Math.max(1, h.lo - margin, h.hi - 19999) : Math.max(1, h.lo - margin)
+  end.value = Math.min(seq.length, h.hi + margin, start.value + 19999)
+  await load()
+}
+watch([chromosome, start, end, vcf, geneIndex, () => props.reference], reset, { flush: 'sync' })
 function fail() {
   reset()
   error.value = l('轨道渲染失败，请缩小范围重试。', 'Track rendering failed. Try a smaller interval.')
@@ -95,6 +120,7 @@ async function load() {
       start: start.value,
       end: end.value,
       reference_id: props.reference,
+      gene_index: geneIndex.value || null,
       vcf_id: vcf.value || null,
     })
     if (ticket !== gen) return
@@ -122,6 +148,7 @@ async function shift(mult: number, pan = 0) {
       <strong>{{ l('基因组浏览器', 'Genome browser') }}</strong
       ><span class="tag">IGV.js 3.8.10</span><span class="muted small">{{ file.display_name }}</span>
     </div>
+    <GeneSearch v-model="geneIndex" :reference="reference" @jump="jump" />
     <div class="fields">
       <label
         >{{ l('染色体', 'Sequence')
@@ -186,10 +213,30 @@ async function shift(mult: number, pan = 0) {
       ref="frame"
       inert
       sandbox="allow-scripts"
+      :style="{ height: slice.genes ? '494px' : '380px' }"
       title="IGV.js"
       :srcdoc="doc"
       referrerpolicy="no-referrer"
     />
+    <div v-if="painted && slice?.genes" class="small stack">
+      <details>
+        <summary>{{ l('转录本与外显子', 'Transcripts and exons') }} · {{ slice.genes.features.length }}</summary>
+        <div class="transcripts">
+          <div v-for="(t, i) in slice.genes.features" :key="i">
+            <b>{{ t.name }} ({{ t.strand }})</b> · {{ t.exons.map((e) => e.start + 1 + '–' + e.end).join(', ') }}
+          </div>
+        </div>
+      </details>
+      <small>{{
+        l(
+          '轨道高度有限，展开上方列表可查看已加载的转录本。',
+          'Track height is limited. Expand the list to see loaded transcripts.',
+        )
+      }}</small>
+      <div v-if="slice.genes.more" class="notice">
+        {{ l('部分转录本超出显示上限，已省略。', 'Some transcripts exceeded display limits and were omitted.') }}
+      </div>
+    </div>
     <div v-if="painted && slice?.variants" class="row wrap small">
       {{ l('变异', 'Variants') }} {{ slice.variants.features.length }} ·
       {{ l('未显示的复杂或跨界记录', 'Complex or boundary records omitted') }} {{ slice.variants.omitted }}
@@ -201,9 +248,24 @@ async function shift(mult: number, pan = 0) {
         'Primary alignments only. Duplicate and QC-failed reads excluded. Names, mate data and tags removed. Dense tracks may be sampled. Use the controls above to load another window.',
       )
     }}</small>
+    <ClinvarEvidence
+      :assembly="painted ? slice?.assembly : null"
+      :chrom="chromosome"
+      :start="start"
+      :end="end"
+      :variants="painted ? slice?.variants?.features : undefined"
+    />
   </section>
 </template>
 <style scoped>
+.transcripts {
+  max-height: 170px;
+  overflow: auto;
+  line-height: 1.8;
+}
+summary {
+  cursor: pointer;
+}
 .fields {
   display: grid;
   grid-template-columns: 1fr 1fr 1fr 1.5fr auto;

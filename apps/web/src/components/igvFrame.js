@@ -13,7 +13,7 @@ window.addEventListener(
   'message',
   async (event) => {
     if (event.source !== parent || event.data?.type !== 'gd:window') return
-    const { locus, bam, fasta, variants, en } = event.data
+    const { locus, bam, fasta, genes, variants, en } = event.data
     const tracks = [
       {
         type: 'alignment',
@@ -30,6 +30,15 @@ window.addEventListener(
         visibilityWindow: 50000,
       },
     ]
+    if (genes)
+      tracks.push({
+        type: 'annotation',
+        name: en ? 'Genes' : '基因注释',
+        features: genes.features,
+        color: '#078a77',
+        displayMode: 'EXPANDED',
+        height: 95,
+      })
     if (variants)
       tracks.push({
         type: 'annotation',

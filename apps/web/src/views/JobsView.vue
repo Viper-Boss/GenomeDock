@@ -185,7 +185,7 @@ async function retry() {
             <template v-if="job.kind === 'clinvar_annotate' && job.result?.bytes">
               <dt>{{ t('jobs.written') }}</dt><dd class="num">{{ bytes(job.result.bytes) }}</dd>
             </template>
-            <template v-else-if="job.kind.startsWith('clinvar_')">
+            <template v-else-if="job.kind.startsWith('clinvar_') || job.kind==='gene_import'">
               <dt>{{ locale === 'en' ? 'Processed' : '已处理' }}</dt><dd class="num">{{ bytes(job.bytes_written) }}</dd>
             </template>
             <template v-else>
@@ -193,8 +193,8 @@ async function retry() {
             </template>
             <dt>{{ t('jobs.created') }}</dt><dd>{{ dateTime(job.created_at, locale) }}</dd>
             <dt>{{ t('jobs.elapsed') }}</dt><dd class="num">{{ elapsed(job.started_at, job.finished_at) }}</dd>
-            <dt>{{ t('jobs.tools') }}</dt><dd class="small">{{ job.kind.startsWith('clinvar_') ? 'SQLite · ClinVar' : job.result?.tool_id || (job.kind==='vcf_liftover' ? 'Picard · BCFtools' : job.kind==='vcf_stats'||job.kind==='vcf_normalize'||job.kind==='vcf_filter' ? 'bcftools' : job.kind==='sha256' ? 'SHA-256' : 'samtools') }}
-              {{ job.result?.tool_id ? (job.result.engine_version ?? job.result.minimap2 ?? job.result.bcftools) : job.kind.startsWith('vcf_') ? job.tool_versions?.bcftools?.version : job.tool_versions?.samtools?.version }}</dd>
+            <dt>{{ t('jobs.tools') }}</dt><dd class="small">{{ job.kind==='gene_import' ? 'SQLite · GTF' : job.kind.startsWith('clinvar_') ? 'SQLite · ClinVar' : job.result?.tool_id || (job.kind==='vcf_liftover' ? 'Picard · BCFtools' : job.kind==='vcf_stats'||job.kind==='vcf_normalize'||job.kind==='vcf_filter' ? 'bcftools' : job.kind==='sha256' ? 'SHA-256' : 'samtools') }}
+              {{ job.kind==='gene_import' ? job.result?.release : job.result?.tool_id ? (job.result.engine_version ?? job.result.minimap2 ?? job.result.bcftools) : job.kind.startsWith('vcf_') ? job.tool_versions?.bcftools?.version : job.tool_versions?.samtools?.version }}</dd>
           </dl>
           <div v-if="job.error_message" class="notice err small"><b>{{ job.error_code }}</b>&nbsp;{{ job.error_message }}</div>
           <template v-if="job.command_summary">
