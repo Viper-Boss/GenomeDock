@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Normalize sequence VCFs with BCFtools. Optionally split multiallelic sites or atomize complex substitutions. Verify reference digests, REF, sorting and CSI.
+- Add local Picard 3.5.0 VCF liftover with source and target FASTA checks, an explicit chain, rejected records and count reconciliation. Both workflows are experimental.
+
 - Annotate a local VCF or VCF.gz copy per ALT using a selected ClinVar snapshot. Preserve sample columns and show match, conflict, missing and unsupported counts.
 - Download dated GRCh37 or GRCh38 ClinVar releases from NCBI on request, verify before indexing and retain older versions. Offline mode blocks update requests.
 
