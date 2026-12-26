@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Show complete and partial M5 evidence for pinned Broad assembly19 and assembly38 dictionaries.
+- Add optional verified checkpoints for coordinate-sorted BAM/CRAM conversion with explicit discard, retry and record count validation.
+- Build versioned local ClinVar indexes from checksum-verified sites-only VCF files and show exact allele evidence, conflicts and missing values.
+
 - Update zip and cookie, reject undecodable ZIP entry names, and require Rust 1.89 or newer for the locked ZIP dependency.
 
 - Add the local tools catalog, staged workflows, verified HTTPS packages and static report previews.

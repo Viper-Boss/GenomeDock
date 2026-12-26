@@ -20,6 +20,7 @@ use std::time::Duration;
 
 #[derive(Debug, Serialize)]
 pub struct FileDetail {
+    pub versions: Vec<genome_core::dictionary::Evidence>,
     pub file: FileRecord,
     pub matches: Vec<FileReferenceMatch>,
     pub candidates: Vec<genome_download::manifest::Resource>,
@@ -227,6 +228,11 @@ pub async fn detail(app: &App, id: &str) -> AppResult<FileDetail> {
         .unwrap_or_default();
     let space = Path::new(&file.path).parent().and_then(crate::volume_space);
     Ok(FileDetail {
+        versions: file
+            .header
+            .as_ref()
+            .map(|h| genome_core::dictionary::identify(&h.sequences))
+            .unwrap_or_default(),
         file,
         matches,
         candidates,

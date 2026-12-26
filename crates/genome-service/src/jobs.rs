@@ -12,9 +12,11 @@
 //!   result passed `samtools quickcheck`;
 //! * on failure or cancellation only this job's `.part` files are removed.
 
+mod checkpoint;
 use crate::events::Event;
 use crate::settings::{PerformanceSettings, StorageSettings, KEY_PERFORMANCE, KEY_STORAGE};
 use crate::App;
+pub use checkpoint::discard;
 use genome_core::format::FileFormat;
 use genome_core::model::{FileRecord, Job, JobKind, JobState, ProgressKind, QuickcheckStatus, ValidationStatus};
 use genome_core::paths::{part_path, redact_path};
@@ -43,6 +45,11 @@ pub struct CreateJobRequest {
     pub output_dir: Option<String>,
     pub output_name: Option<String>,
     pub threads: Option<u32>,
+    pub clinvar_path: Option<String>,
+    pub clinvar_checksum: Option<String>,
+    pub resumable: bool,
+    #[serde(skip_deserializing)]
+    pub checkpoint_id: Option<String>,
     pub create_index: Option<bool>,
     pub quickcheck_after: Option<bool>,
     pub csi: Option<bool>,
@@ -72,6 +79,10 @@ impl Default for CreateJobRequest {
             output_dir: None,
             output_name: None,
             threads: None,
+            clinvar_path: None,
+            clinvar_checksum: None,
+            resumable: false,
+            checkpoint_id: None,
             create_index: None,
             quickcheck_after: None,
             csi: None,
@@ -370,6 +381,34 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
         "quickcheck_after": quickcheck_after,
     });
 
+    if req.kind == JobKind::ClinvarImport {
+        let path = app
+            .policy
+            .check_existing(Path::new(req.clinvar_path.as_deref().unwrap_or_default()))?;
+        let expected = req
+            .clinvar_checksum
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if !path.is_file() || !matches!(expected.len(), 32 | 64) || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(AppError::invalid(
+                "请选择 ClinVar VCF 并填写来源提供的 MD5 或 SHA-256",
+                "Select a ClinVar VCF and supply its published MD5 or SHA-256",
+            ));
+        }
+        check_space(app, &app.cfg.private_dir(), path.metadata()?.len().saturating_mul(6)).await?;
+        params["source_path"] = json!(path);
+        params["expected"] = json!(expected);
+        return Ok(Planned {
+            title: "ClinVar · 本地建库 / Local import".into(),
+            input_file_id: None,
+            input_path: Some(path.to_string_lossy().into_owned()),
+            output_path: None,
+            progress_kind: ProgressKind::Exact,
+            params,
+        });
+    }
     if req.kind == JobKind::ToolInstall {
         let _permit = app.online().await?;
         let tid = req
@@ -612,7 +651,11 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
             }
         }
         JobKind::Sha256 => progress_kind = ProgressKind::Exact,
-        JobKind::Extract | JobKind::ReferenceImport | JobKind::ToolRun | JobKind::ToolInstall => {
+        JobKind::ClinvarImport
+        | JobKind::Extract
+        | JobKind::ReferenceImport
+        | JobKind::ToolRun
+        | JobKind::ToolInstall => {
             return Err(AppError::invalid(
                 "此任务类型不能直接创建",
                 "This job type cannot be created directly",
@@ -620,6 +663,22 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
         }
     }
 
+    if req.resumable {
+        if !matches!(req.kind, JobKind::CramToBam | JobKind::BamToCram)
+            || !matches!(f.format, Bam | Cram)
+            || f.sort_order.as_deref() != Some("coordinate")
+        {
+            return Err(AppError::invalid(
+                "断点模式需要按坐标排序的 BAM 或 CRAM",
+                "Checkpoints require coordinate-sorted BAM or CRAM",
+            ));
+        }
+        params["checkpoint_id"] = json!(req.checkpoint_id.clone().unwrap_or_else(genome_storage::new_id));
+        params["quickcheck_after"] = json!(true);
+        if req.checkpoint_id.is_none() {
+            check_space(app, &app.cfg.private_dir(), estimate_output(req.kind, &f)).await?;
+        }
+    }
     if let Some(out) = &output {
         if req.kind.produces_output() {
             check_space(
@@ -660,6 +719,7 @@ pub fn kind_title(k: JobKind) -> &'static str {
         JobKind::Stats => "测序统计 Stats",
         JobKind::Coverage => "覆盖度 Coverage",
         JobKind::Sha256 => "SHA-256",
+        JobKind::ClinvarImport => "ClinVar",
         JobKind::ReferenceImport => "参考导入",
         JobKind::Extract => "解压",
         JobKind::ToolRun => "生信插件 Tool",
@@ -735,6 +795,11 @@ pub async fn retry(app: &Arc<App>, id: &str) -> AppResult<Job> {
     }
     let mut req: CreateJobRequest = serde_json::from_value(job.params["request"].clone()).unwrap_or_default();
     req.client_request_id = None;
+    req.checkpoint_id = job.params["checkpoint_id"].as_str().map(String::from);
+    if req.checkpoint_id.is_some() {
+        req.reference_id = job.params["reference_id"].as_str().map(String::from);
+        req.threads = job.params["threads"].as_u64().and_then(|v| u32::try_from(v).ok());
+    }
     if job.kind == JobKind::ReferenceImport {
         req.source_path = job.params["source_path"].as_str().map(String::from);
         req.checksum_algo = job.params["checksum_algo"].as_str().map(String::from);
@@ -1276,6 +1341,23 @@ async fn execute_vcf(ctx: &Ctx, f: &FileRecord) -> FResult<Value> {
 async fn execute(ctx: &Ctx) -> FResult<Value> {
     let app = &ctx.app;
     let kind = ctx.job.kind;
+    if kind == JobKind::ClinvarImport {
+        let path = app.policy.check_existing(Path::new(
+            &ctx.param_str("source_path").ok_or_else(AppError::not_found)?,
+        ))?;
+        ctx.stage("ClinVar SHA-256", ProgressKind::Exact, Some(0.)).await;
+        let expected = ctx.param_str("expected").ok_or_else(AppError::not_found)?;
+        let sha = hash_file(ctx, &path, HashAlgo::Sha256).await?;
+        if (if expected.len() == 32 {
+            hash_file(ctx, &path, HashAlgo::Md5).await?
+        } else {
+            sha.clone()
+        }) != expected
+        {
+            return Err(AppError::new(ErrorCode::ChecksumFailed).into());
+        }
+        return crate::clinvar::import(ctx, path, sha).await;
+    }
     if kind == JobKind::ReferenceImport {
         return reference_import(ctx).await;
     }
@@ -1433,8 +1515,24 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
                 JobKind::BamToSam => tools.to_sam(&input, reference.as_deref(), &part, threads),
                 _ => tools.sam_to_bam(&input, &part, threads),
             };
-            ctx.run_tools(vec![cmd], "converting", Some(input.clone()), vec![part.clone()])
-                .await?;
+            let checkpoint = if ctx.job.params["checkpoint_id"].is_string() {
+                Some(
+                    checkpoint::convert(
+                        ctx,
+                        &tools,
+                        &input,
+                        reference
+                            .as_deref()
+                            .ok_or_else(|| AppError::new(ErrorCode::ReferenceMissing))?,
+                        &part,
+                    )
+                    .await?,
+                )
+            } else {
+                ctx.run_tools(vec![cmd], "converting", Some(input.clone()), vec![part.clone()])
+                    .await?;
+                None
+            };
             ctx.check_cancel()?;
             ctx.set_state(JobState::Verifying, "verifying").await?;
             if ctx.flag("quickcheck_after") {
@@ -1483,6 +1581,10 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
                 batch.push((temp.as_path(), index.as_path()));
             }
             publish_batch(&batch)?;
+            if let Some(cp) = checkpoint {
+                result["checkpoint"] =
+                    json!({"reused":cp.reused,"total":cp.total,"records":cp.records,"cleaned":cp.clear().is_ok()});
+            }
             // Register the new output so it appears in the file list.
             // (registration also matches it against verified references)
             if let Ok(rec) = crate::files::register(app, &out.to_string_lossy(), false).await {
@@ -1702,6 +1804,7 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
         | JobKind::VcfStats
         | JobKind::VcfFilter
         | JobKind::ToolRun
+        | JobKind::ClinvarImport
         | JobKind::ToolInstall => Err(AppError::internal("unreachable").into()),
     }
 }

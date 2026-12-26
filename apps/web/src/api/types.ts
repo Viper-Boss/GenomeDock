@@ -82,7 +82,11 @@ export interface CatalogEntry extends Resource {
   download_id: string | null
 }
 
+export interface VersionEvidence {
+  release: string; source: string; exact: boolean; matched: number; total: number; conflicts: number; unknown: number
+}
 export interface FileDetail {
+  versions?: VersionEvidence[]
   file: FileRecord
   matches: FileReferenceMatch[]
   candidates: Resource[]
@@ -104,7 +108,7 @@ export type JobState =
   | 'completed' | 'cancel_requested' | 'cancelling' | 'cancelled' | 'failed' | 'interrupted'
 export type JobKind =
   | 'quickcheck' | 'index' | 'faidx' | 'cram_to_bam' | 'bam_to_cram' | 'to_fastq' | 'bam_to_sam' | 'sam_to_bam'
-  | 'vcf_stats' | 'vcf_filter' | 'vcf_bgzip' | 'flagstat' | 'stats' | 'coverage' | 'sha256' | 'reference_import' | 'extract' | 'tool_run' | 'tool_install'
+  | 'vcf_stats' | 'vcf_filter' | 'vcf_bgzip' | 'flagstat' | 'stats' | 'coverage' | 'sha256' | 'clinvar_import' | 'reference_import' | 'extract' | 'tool_run' | 'tool_install'
 export interface Job {
   id: string; kind: JobKind; title: string
   input_file_id: string | null; input_redacted: string | null

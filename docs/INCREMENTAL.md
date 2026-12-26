@@ -23,13 +23,13 @@
 
 在首页选择最近文件，可查看所在卷空间、样本、实测深度和 M5 证据，进入转换预检。参考库仅由用户触发，无法取得上游校验值则拒绝自动入库。仅对已入库参考自动匹配，名称和长度只提供线索。旧绑定不自动清除。空间预估不含全部临时文件。
 
-未支持 VCF lift-over、跨参考重新比对、转换中途暂停和断点续算。取消后重跑，批次冲突回滚不提供断电事务保证。
+此前未支持转换断点。现已增加可选分段恢复，见下文。仍未支持 VCF lift-over、跨参考重新比对和进程原地暂停。批次冲突回滚不提供断电事务保证。
 
 ## P2 · 本地质量摘要与研究预览
 
 WSL cargo test 通过，bcftools stats -s - 统计合成 VCF，测试确认 3 条记录和已测 0 缺失率，另有 25% 和未知值解析用例。仅在每个样本均有完整 PSC 行且分母为正时汇总，不保留样本名。Web 类型、测试和构建通过。任务中心按任务显示 samtools、fastp、SeqKit 和 bcftools 指标。未实现统一的临床质量评级。
 
-工具箱 → 研究预览可手动旋转合成人偶、切换骨架、示意年龄和材质色。使用局部三维坐标与透视投影，无外部模型。授权预检只在页面内存，不接收亲缘样本，不存报告。ClinVar 录入和注释、微基因、亲缘分析和表型推断均未接入。现有插件、任务和工作流沿用，未额外引入 FastQC、MultiQC、IGV.js 或 Picard。
+工具箱 → 研究预览可手动旋转合成人偶、切换骨架、示意年龄和材质色。使用局部三维坐标与透视投影，无外部模型。授权预检只在页面内存，不接收亲缘样本，不存报告。本次另增 ClinVar 离线索引及手动查询。个人文件自动注释、微基因、亲缘分析和表型推断均未接入。现有插件、任务和工作流沿用，未额外引入 FastQC、MultiQC、IGV.js 或 Picard。
 
 ## P3 · 控制台和离线模式
 
@@ -53,3 +53,18 @@ WSL cargo test 通过，bcftools stats -s - 统计合成 VCF，测试确认 3 �
 ## 依赖复核
 
 移植 Dependabot #20 和 #21 的锁文件更新，cookie 0.18.4、zip 9.10.1。原 #21 在 CI 编译失败，原因是新版 zip 的条目名称读取可能返回错误。现遇到不可读名称直接拒绝解压。工作区声明的 Rust 下限同步到 1.89，实际测试用更新的 stable，并未验证最低工具链。glib 0.18.5 由 Tauri 的 Linux GTK 3 依赖链引入，未强行替换为 ABI/API 不兼容的系列。待上游依赖升级后复核。
+
+## 版本库、转换恢复与本地证据 · 2026-12-26
+
+前序 #24 在 d2b9ecb 合并，主分支 CI、CodeQL 和 Packages 成功。四条 zip / cookie 告警已消失。glib 告警的范围见 [安全说明](SECURITY.md)。新功能尚未发布，入口与操作示例见[用户指南](USER_GUIDE.md#离线版本与恢复)。
+
+| 项目 | 已验证 | 限制 |
+|---|---|---|
+| [参考版本库](media/incremental/version-library.png) | 对照两个完整字典。单元测试覆盖缺项、M5 冲突、别名、重复序列和大小写。合成 SAM 的 85 条记录在浏览器匹配 assembly19 | 不代表覆盖所有补丁、decoy、HLA 或发布渠道。已登记文件展示的是登记时的头信息 |
+| [断点转换](media/incremental/checkpoint.png) | Windows x64、WSL x64 实际 samtools 双向转换，含未定位读段共 1,201 条。模拟索引冲突、身份不符、单段校验损坏、取消与清除。独立 Windows 本地服务在第 2/3 段被终止，重启后标记中断，重试复用 1 段，输出 69 条与解码原件逐条相同，原件 SHA-256 不变 | 实验预览。仅支持坐标排序的 BAM 和 CRAM。按整条序列分组，重新校验时仍须全量读取。未做 30× 全量测试、系统断电或 NAS 文件锁验证。硬中断可能遗留临时文件 |
+| [ClinVar](media/incremental/clinvar.png) · [窄屏](media/incremental/clinvar-mobile.png) | Windows 离线服务，NCBI GRCh38 2026-12-21，4,628,437 条。来源文件 202,509,693 字节，发布方 MD5 cda874a91e880fcf3e1eb70f103a2fd6，SHA-256 f87c25d84d3dbad0ff6e90df7e4b8bba0e11b5a145cdbdd824743689e8f2d1e3。SQLite 索引 640,262,144 字节。验证已知 ID、ALT 不匹配、版本冲突返回 422、清空旧结果和移除索引。浏览器未观察到外部请求 | 研究预览。GRCh37 用合成数据。仅查询原始坐标及碱基，未接入自动注释，不输出个人结论。建库可取消，不能续建 |
+| 回归 | Windows 102 项、WSL Linux 109 项、Web 12 项通过。Rust fmt 和 Clippy、Web 类型和生产构建通过 | 未验证 Windows 安装包、fnOS x86/ARM64 或 Docker 实机 |
+
+序列字典取自 Broad 公共参考桶的 [assembly19 v0](https://storage.googleapis.com/gcp-public-data--broad-references/hg19/v0/Homo_sapiens_assembly19.dict) 和 [assembly38 v0](https://storage.googleapis.com/gcp-public-data--broad-references/hg38/v0/Homo_sapiens_assembly38.dict)。原始 SHA-256 和 URL 见两个 TSV 首行。复核时按原始 @SQ 顺序仅提取 SN、LN、M5 三列。下载到的 [1000 Genomes S3 字典](https://1000genomes.s3.amazonaws.com/technical/reference/GRCh38_reference_genome/GRCh38_full_analysis_set_plus_decoy_hla.dict) 与 assembly38 三列集合相同，不据此推断发布渠道。
+
+[NCBI ClinVar 下载说明](https://www.ncbi.nlm.nih.gov/clinvar/docs/ftp_primer/)及[公开 VCF 目录](https://ftp.ncbi.nlm.nih.gov/pub/clinvar/vcf_GRCh38/)。latest 文件会更新，导入时务必匹配同一发布批次的校验码。仓库不分发 VCF 或建好的 SQLite。

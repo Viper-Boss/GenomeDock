@@ -38,6 +38,8 @@ const referenceId = ref('')
 const outDir = ref('')
 const outName = ref('')
 const threads = ref(0)
+const resumable = ref(false)
+const canResume = computed(() => ['cram_to_bam','bam_to_cram'].includes(kind.value) && file.value?.sort_order === 'coordinate' && file.value.format !== 'sam')
 const createIndex = ref(true)
 const quickcheckAfter = ref(true)
 const detail = ref<FileDetail | null>(null)
@@ -109,6 +111,7 @@ async function start() {
       output_dir: outDir.value.trim() || null,
       output_name: outName.value.trim() || null,
       threads: threads.value || null,
+      resumable: canResume.value && resumable.value,
       create_index: createIndex.value,
       quickcheck_after: quickcheckAfter.value,
       client_request_id: requestId(),
@@ -190,13 +193,15 @@ async function start() {
           </div>
           <div class="field checks">
             <label class="row"><input v-model="createIndex" type="checkbox" />{{ t('convert.createIndex') }}</label>
-            <label class="row"><input v-model="quickcheckAfter" type="checkbox" />{{ t('convert.quickcheckAfter') }}</label>
+            <label v-if="canResume" class="row"><input v-model="resumable" type="checkbox" />{{ locale === 'en' ? 'Keep checkpoints (preview)' : '保留转换断点（预览）' }}</label>
+            <label v-if="!canResume || !resumable" class="row"><input v-model="quickcheckAfter" type="checkbox" />{{ t('convert.quickcheckAfter') }}</label>
           </div>
         </div>
 
         <div v-if="file && estimate" class="notice small">
           {{ locale === 'en' ? 'Approximate output' : '预计输出' }} ≈ {{ bytes(estimate) }} ·
-          {{ locale === 'en' ? 'Allow extra temporary space. Original retained. Cancel and restart from the beginning.' : '另需临时空间。保留原件，取消后需从头运行。' }}
+          <span v-if="canResume && resumable">{{ locale === 'en' ? 'Allow another output-sized copy in app storage. Slower full checks. Cancel retains sensitive local segments. Resume or discard in Jobs.' : '应用数据目录还需约一份输出的空间。全量核验较慢。取消后保留含个人数据的本地分段，可在任务中心继续或清除。' }}</span>
+          <span v-else>{{ locale === 'en' ? 'Allow extra temporary space. Original retained. Cancel and restart from the beginning.' : '另需临时空间。保留原件，取消后需从头运行。' }}</span>
         </div>
         <div v-if="error" class="notice err"><CircleAlert :size="16" />{{ error }}</div>
         <div class="row">

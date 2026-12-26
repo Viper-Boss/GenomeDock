@@ -30,7 +30,7 @@ fn threads_arg(threads: u32) -> String {
 }
 
 impl Tools {
-    fn sam(&self) -> ToolCommand {
+    pub fn sam(&self) -> ToolCommand {
         let cache = self.ref_cache.join("%2s").join("%2s").join("%s");
         let cache = cache.to_string_lossy().to_string();
         ToolCommand::new(&self.samtools)

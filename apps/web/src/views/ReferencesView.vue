@@ -6,8 +6,9 @@ import { useRoute, useRouter } from 'vue-router'
 import { Database, Download, ExternalLink, FileUp, Info, ListTree, Trash2, Zap } from 'lucide-vue-next'
 import PathPicker from '../components/PathPicker.vue'
 import Modal from '../components/Modal.vue'
+import VersionEvidencePanel from '../components/VersionEvidencePanel.vue'
 import { api, requestId } from '../api/client'
-import type { CatalogEntry, ReferenceRecord } from '../api/types'
+import type { CatalogEntry, ReferenceRecord, VersionEvidence } from '../api/types'
 import { useApp } from '../stores/app'
 import { useLive } from '../stores/live'
 import { bytes, dateTime, num } from '../utils/format'
@@ -24,7 +25,7 @@ const catalog = ref<CatalogEntry[]>([])
 const loading = ref(true)
 const picking = ref(route.query.import === '1')
 const importName = ref('')
-const contigs = ref<{ ref: ReferenceRecord; rows: { name: string; length: number; md5: string }[] } | null>(null)
+const contigs = ref<{ ref: ReferenceRecord; versions: VersionEvidence[]; rows: { name: string; length: number; md5: string }[] } | null>(null)
 const liveLoading = ref(false)
 
 async function load(liveSizes = false) {
@@ -79,7 +80,7 @@ async function remove(r: ReferenceRecord) {
 }
 async function showContigs(r: ReferenceRecord) {
   try {
-    contigs.value = { ref: r, rows: await api.get(`/api/v1/references/${r.id}/contigs`) }
+    contigs.value = { ref: r, versions: await api.get(`/api/v1/references/${r.id}/versions`), rows: await api.get(`/api/v1/references/${r.id}/contigs`) }
   } catch (e) {
     app.fail(e)
   }
@@ -166,7 +167,8 @@ function closePicker() {
 
     <PathPicker v-if="picking" mode="files" :multiple="false" :filter-ext="['fa', 'fasta', 'fna', 'gz', 'bgz']" @pick="importFasta" @close="closePicker" />
     <Modal v-if="contigs" :title="`${contigs.ref.name} · ${t('refs.contigs')}`" :width="760" @close="contigs = null">
-      <div class="table-wrap" style="max-height: 60vh">
+      <VersionEvidencePanel :items="contigs.versions" />
+      <div class="table-wrap" style="max-height: 50vh">
         <table class="table">
           <thead><tr><th>SN</th><th>LN</th><th>M5</th></tr></thead>
           <tbody><tr v-for="c in contigs.rows" :key="c.name"><td>{{ c.name }}</td><td class="num">{{ num(c.length) }}</td><td class="mono small">{{ c.md5 }}</td></tr></tbody>

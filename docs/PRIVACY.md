@@ -1,14 +1,15 @@
 # 隐私政策 / Privacy policy
 
-适用于 GenomeDock（Windows 桌面版、飞牛 fnOS 版、Docker 版）。最后更新：2026-09-27。
+适用于 GenomeDock（Windows 桌面版、飞牛 fnOS 版、Docker 版）。最后更新：2026-12-26。
 
-GenomeDock 是在**你自己的电脑或 NAS 上**运行的开源软件，没有账号系统，也没有项目方运营的服务器。
+GenomeDock 是在**你自己的电脑或 NAS 上**运行的开源软件，NAS 登录账号保存在本地，项目方不运营基因数据服务器。
 项目维护者收不到、也存不下你的任何数据。本页列出软件会进行的**全部**联网行为。
 
 ## 1. 你的基因数据
 
 - CRAM/BAM/SAM/VCF/FASTQ/FASTA 文件只在本机由 samtools/HTSlib 处理，**从不上传**，也从不做种或加入 BT。
-- GenomeDock 只在本地数据库中登记文件路径、文件头摘要（序列名/长度/M5）和任务记录，不保存序列内容。
+- 主数据库保存路径、文件头摘要和任务信息。开启断点后，应用数据目录 local-analysis 会保存含个人读段的分段、校验值和索引。它们未另行加密。成功后清理，取消、失败、中断时保留，可在任务中心清除。强制终止时输出目录也可能留下临时文件。请限制数据目录权限和备份范围。
+- ClinVar 索引只保存导入的公开记录子集及来源版本信息。建库路径会保留在本地任务记录中。查询通过本机或 NAS 的 POST 请求提交，不写入查询历史，不调用第三方服务。浏览器与 NAS 间请使用可信网络及加密连接。移除索引不会删除来源文件或清除任务历史。
 - 日志中的路径会脱敏；样本名（`@RG SM`）和原始命令行（`@PG CL`）不写入日志。
 
 ## 完全离线模式（应用层预览）
@@ -71,7 +72,7 @@ GenomeDock **不检查更新、不上报崩溃、不含广告或第三方分析 
 
 The offline preview stops application downloads and NKN, blocks remote reference checks, package installs and SnpEff, and persists across restarts. It does not firewall other processes or NAS access. Local databases, original reports and caches may be sensitive. Static HTML previews discard scripts and network resources.
 
-GenomeDock runs entirely on your own computer or NAS. There are no accounts and no servers operated by the
+GenomeDock runs entirely on your own computer or NAS. NAS accounts stay local. There are no servers operated by the
 project; the maintainers never receive your data.
 
 - **Genome data** (CRAM/BAM/VCF/FASTQ/FASTA) is processed locally and is **never uploaded or shared over BitTorrent**.
@@ -91,5 +92,8 @@ project; the maintainers never receive your data.
   downloads WebView2 from Microsoft if it is missing.
 - No update checks, crash reporting, ads or third-party analytics.
 - Local data (database, settings, NKN identity) stays in the app data directory and can be deleted at any time.
+
+- Optional conversion checkpoints contain sensitive reads in local app storage without extra encryption. Cancellation and failure retain segments until discarded or successfully resumed. Interrupted jobs can leave temporary files. Limit access and backups.
+- Local ClinVar queries use POST to your own service without a query history or external API. Import jobs retain local paths. Removing an index retains the original file and job history.
 
 Questions: [GitHub Issues](https://github.com/Viper-Boss/GenomeDock/issues).

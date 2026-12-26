@@ -348,6 +348,37 @@ pub async fn catalog(
     Ok(Json(references::catalog(&s.app, q.live.unwrap_or(false)).await?))
 }
 
+pub async fn clinvar_list(State(s): State<ApiState>) -> ApiResult<Vec<Value>> {
+    Ok(Json(genome_service::clinvar::list(&s.app).await?))
+}
+pub async fn clinvar_query(
+    State(s): State<ApiState>,
+    Json(q): Json<genome_service::clinvar::Lookup>,
+) -> ApiResult<Vec<Value>> {
+    Ok(Json(genome_service::clinvar::lookup(&s.app, q).await?))
+}
+pub async fn clinvar_delete(State(s): State<ApiState>, Path(sha): Path<String>) -> ApiResult<Value> {
+    genome_service::clinvar::remove(&s.app, &sha)?;
+    Ok(ok())
+}
+
+pub async fn reference_versions(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<genome_core::dictionary::Evidence>> {
+    let rows = references::contigs(&s.app, &id).await?;
+    let seqs: Vec<_> = rows
+        .into_iter()
+        .map(|r| genome_core::header::SequenceLine {
+            name: r.name,
+            length: r.length,
+            md5: Some(r.md5),
+            ..Default::default()
+        })
+        .collect();
+    Ok(Json(genome_core::dictionary::identify(&seqs)))
+}
+
 pub async fn reference_contigs(
     State(s): State<ApiState>,
     Path(id): Path<String>,
@@ -461,6 +492,11 @@ pub async fn job_events(
 
 pub async fn cancel_job(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<genome_core::model::Job> {
     Ok(Json(jobs::cancel(&s.app, &id).await?))
+}
+
+pub async fn discard_checkpoint(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<Value> {
+    jobs::discard(&s.app, &id).await?;
+    Ok(Json(json!({"ok":true})))
 }
 
 pub async fn retry_job(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<genome_core::model::Job> {

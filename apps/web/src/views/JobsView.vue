@@ -86,6 +86,13 @@ async function cancel() {
     app.fail(e)
   }
 }
+async function discardCheckpoint() {
+  if (!job.value || !confirm(locale.value === 'en' ? 'Delete saved segments for this conversion and all retries?' : '清除本次转换及其重试任务共用的分段？之后需从头转换。')) return
+  try {
+    await api.del('/api/v1/jobs/' + job.value.id + '/checkpoint')
+    app.toast(locale.value === 'en' ? 'Checkpoints deleted' : '断点已清除', 'ok')
+  } catch (e) { app.fail(e) }
+}
 async function retry() {
   if (!job.value) return
   try {
@@ -130,9 +137,11 @@ async function retry() {
           <JobProgress :job="job" />
           <div class="row wrap">
             <button v-if="active" class="btn sm danger" @click="cancel"><Square :size="14" />{{ t('common.cancel') }}</button>
-            <button v-if="['failed', 'cancelled', 'interrupted'].includes(job.state)" class="btn sm" @click="retry"><RotateCcw :size="14" />{{ t('common.retry') }}</button>
+            <button v-if="['failed', 'cancelled', 'interrupted'].includes(job.state)" class="btn sm" @click="retry"><RotateCcw :size="14" />{{ job.params?.checkpoint_id ? (locale === 'en' ? 'Resume / retry' : '继续转换 / 重试') : t('common.retry') }}</button>
+            <button v-if="!active && job.params?.checkpoint_id && !job.result?.checkpoint?.cleaned" class="btn sm danger" @click="discardCheckpoint">{{ locale === 'en' ? 'Discard checkpoints' : '清除断点' }}</button>
             <button v-for="rep in reports" :key="rep.id" class="btn sm primary" @click="openReport = rep"><FileText :size="14" />{{ t('tools.viewReport') }}: {{ rep.title }}</button>
           </div>
+          <div v-if="job.result?.checkpoint" class="small muted">{{ locale === 'en' ? 'Verified segments reused' : '已复用校验通过的分段' }} {{ job.result.checkpoint.reused }} / {{ job.result.checkpoint.total }}</div>
           <QualitySummary :job="job" />
           <dl class="kv">
             <dt>ID</dt><dd class="mono small">{{ job.id }}</dd>
@@ -142,7 +151,7 @@ async function retry() {
             <dt>{{ t('jobs.written') }}</dt><dd class="num">{{ bytes(job.bytes_written) }}</dd>
             <dt>{{ t('jobs.created') }}</dt><dd>{{ dateTime(job.created_at, locale) }}</dd>
             <dt>{{ t('jobs.elapsed') }}</dt><dd class="num">{{ elapsed(job.started_at, job.finished_at) }}</dd>
-            <dt>{{ t('jobs.tools') }}</dt><dd class="small">{{ job.result?.tool_id || (job.kind==='vcf_stats'||job.kind==='vcf_filter' ? 'bcftools' : job.kind==='sha256' ? 'SHA-256' : 'samtools') }}
+            <dt>{{ t('jobs.tools') }}</dt><dd class="small">{{ job.kind === 'clinvar_import' ? 'SQLite · ClinVar' : job.result?.tool_id || (job.kind==='vcf_stats'||job.kind==='vcf_filter' ? 'bcftools' : job.kind==='sha256' ? 'SHA-256' : 'samtools') }}
               {{ job.result?.tool_id ? job.result.engine_version : job.kind.startsWith('vcf_') ? job.tool_versions?.bcftools?.version : job.tool_versions?.samtools?.version }}</dd>
           </dl>
           <div v-if="job.error_message" class="notice err small"><b>{{ job.error_code }}</b>&nbsp;{{ job.error_message }}</div>

@@ -4,6 +4,7 @@
 //! GenomeDock service layer. Both the desktop (Tauri) and the NAS/server
 //! (Axum) front doors call into [`App`]; business rules live here once.
 
+pub mod clinvar;
 pub mod config;
 pub mod dashboard;
 pub mod downloads;
@@ -115,6 +116,7 @@ impl App {
         policy
             .excluded
             .push(genome_core::paths::canonical(&cfg.managed_engines_dir())?);
+        policy.excluded.push(genome_core::paths::canonical(&cfg.private_dir())?);
         let offline: bool = db.with(|c| genome_storage::settings::get_or_default(c, "offline"))?;
         let engines = probe_engines(&cfg).await;
         let (backends, dynamic_engines) = probe_dynamic_and_backends(&cfg, offline).await;

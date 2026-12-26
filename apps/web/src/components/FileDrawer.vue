@@ -7,6 +7,7 @@ import { useRouter } from 'vue-router'
 import { Copy, FolderOpen, Link2, Link2Off, RefreshCw, Trash2, X } from 'lucide-vue-next'
 import FormatTag from './FormatTag.vue'
 import CopyText from './CopyText.vue'
+import VersionEvidencePanel from '../components/VersionEvidencePanel.vue'
 import { api, requestId } from '../api/client'
 import type { FileDetail, FileReferenceMatch, Job, ReferenceRecord } from '../api/types'
 import { useApp } from '../stores/app'
@@ -150,6 +151,7 @@ const statusCls = (s: string) => ({ exact: 'ok', partial: 'warn', mismatch: 'err
           <div v-if="f.build_guess && f.build_guess.build !== 'unknown'" class="small muted">
             {{ t('refs.buildHint', { build: `${f.build_guess.build} · ${f.build_guess.naming ?? ''} ${f.build_guess.components.join('+')}` }) }}
           </div>
+          <VersionEvidencePanel :items="d?.versions ?? []" />
           <div v-for="m in d?.matches ?? []" :key="m.reference_id" class="mrow">
             <span class="ellipsis">{{ m.reference_name }}</span>
             <span class="tag" :class="statusCls(m.report.status)">{{ t('refs.' + (m.report.status === 'unknown' ? 'unknownMatch' : m.report.status)) }}</span>

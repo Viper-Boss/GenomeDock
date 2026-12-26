@@ -53,6 +53,10 @@ GenomeDock 把 **Samtools / HTSlib** 这些专业工具做成了一个图形界�
 
 ## 本地工作台 · 开发分支
 
+新增[离线参考版本库、分段恢复和 ClinVar 本地查询](docs/USER_GUIDE.md#离线版本与恢复)。坐标排序的 BAM 与 CRAM 可选择保留转换断点。ClinVar 仅查询本机导入的公开记录，不自动解读个人基因组。
+
+Offline reference dictionaries, opt-in checkpoints for sorted BAM/CRAM and exact lookups in locally imported ClinVar snapshots are available for review. No personal genome interpretation.
+
 首页选文件核对参考序列、实测深度和磁盘空间，再进入转换或质控。任务中心支持导出指标摘要。需要停止外联时，到设置 → 隐私与统计打开完全离线模式（预览）。查看[操作示例](docs/USER_GUIDE.md#本地工作台)和[平台验证记录](docs/INCREMENTAL.md)。这些改动尚未随 v0.1.3 发布。
 
 ## 功能

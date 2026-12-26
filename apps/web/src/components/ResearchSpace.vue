@@ -2,6 +2,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import ClinvarLibrary from './ClinvarLibrary.vue'
 import FigureStudy from './FigureStudy.vue'
 const { locale } = useI18n()
 const l = (zh:string,en:string) => locale.value === 'en' ? en : zh
@@ -10,13 +11,11 @@ const minors = ref(false)
 const guardian = ref(false)
 </script>
 <template>
+  <ClinvarLibrary />
   <section class="research">
     <FigureStudy/>
     <div class="stack">
       <article class="card stack">
-        <strong>{{ l('变异证据库','Variant evidence') }} · ClinVar</strong>
-        <span class="tag gray">{{ l('未接入 · 无个人结论','Not connected · No personal findings') }}</span>
-        <div class="small muted">{{ l('需核对数据库版本、许可、参考版本、来源、评审等级和冲突记录。未知状态不等于正常。遗传风险或携带状态需专业确认。','Check release, licence, assembly, sources, review status and conflicts. Unknown is inconclusive. Risk or carrier findings need professional confirmation.') }}</div>
         <details class="small"><summary>{{ l('身高、体重、血型、发色与肤色','Height, weight, blood group, hair and skin colour') }}</summary>
           {{ l('尚无经过验证的预测模块。年龄、环境和适用人群都会影响解释。不能凭少量位点确定临床血型。','No validated prediction module. Age, environment and population matter. A few sites cannot establish a clinical blood type.') }}
         </details>
