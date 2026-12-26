@@ -39,8 +39,11 @@ impl KeyFile {
                 &mut error,
             );
             if error.is_null() {
-                let path: GString = GString::from_glib_full(full_path);
-                Ok(path::PathBuf::from(&path))
+                let path = ptr::NonNull::new(full_path).ok_or_else(|| {
+                    Error::new(crate::FileError::Failed, "Missing GLib key file path")
+                })?;
+                // GLib filenames on Unix need not be valid UTF-8.
+                Ok(path::PathBuf::from_glib_full(path.as_ptr()))
             } else {
                 Err(crate::error::take_error(error))
             }
@@ -68,8 +71,11 @@ impl KeyFile {
                 &mut error,
             );
             if error.is_null() {
-                let path: GString = GString::from_glib_full(full_path);
-                Ok(path::PathBuf::from(&path))
+                let path = ptr::NonNull::new(full_path).ok_or_else(|| {
+                    Error::new(crate::FileError::Failed, "Missing GLib key file path")
+                })?;
+                // GLib filenames on Unix need not be valid UTF-8.
+                Ok(path::PathBuf::from_glib_full(path.as_ptr()))
             } else {
                 Err(crate::error::take_error(error))
             }
