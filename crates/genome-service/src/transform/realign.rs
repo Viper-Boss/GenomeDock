@@ -2,7 +2,7 @@
 //! Local short-read realignment. Restore reads from primary records only.
 //! Never map existing alignment coordinates or reuse the input dictionary.
 mod quality;
-mod resources;
+pub(crate) mod resources;
 mod shards;
 use super::*;
 use genome_core::header::SamHeader;

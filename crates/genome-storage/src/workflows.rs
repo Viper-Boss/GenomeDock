@@ -180,7 +180,9 @@ pub fn reset_workflow_for_resume(conn: &Connection, id: &str) -> AppResult<()> {
         return Err(genome_core::AppError::new(genome_core::ErrorCode::Conflict));
     }
     conn.execute(
-        "UPDATE workflow_steps SET state = 'pending', error_message = NULL, job_id=NULL,output_file_id=NULL WHERE workflow_id = ?1 AND state != 'completed'",
+        "UPDATE workflow_steps SET state = 'pending', error_message = NULL,
+        job_id=CASE WHEN workflow_id IN (SELECT id FROM workflows WHERE template_id='genome_qc') THEN job_id END,
+        output_file_id=NULL WHERE workflow_id = ?1 AND state != 'completed'",
         [id],
     )
     .map_err(db_err)?;

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add an experimental genome workspace for one-click local BAM/CRAM analysis. Run structural checks, create missing indexes and assemble a depth, coverage and flag summary from the same workflow. Optionally realign to another verified reference before QC.
+- Browse bounded, indexed regions in an isolated local IGV.js viewer with optional MD5-checked BGZF VCF features. Export aggregate JSON without names or paths.
+
 - Add optional verified BAM checkpoints for large realignments. Resume after cancellation or failure by re-extracting reads and reusing intact batches. Clear local checkpoints in Jobs.
 - Queue realignments one at a time, size workers and buffers from available CPU and memory, and show before/after mapping metrics with local JSON export.
 - Accept intact unmapped reads without a CIGAR and decode CRAM with the selected reference before computing flagstat.

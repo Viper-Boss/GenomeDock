@@ -137,6 +137,10 @@ pub struct StartWorkflowRequest {
     pub file_id: String,
     pub output_dir: Option<String>,
     pub cleanup_intermediates: bool,
+    pub reference_id: Option<String>,
+    pub target_reference_id: Option<String>,
+    pub resumable: bool,
+    pub confirm_realign: bool,
 }
 
 pub async fn list(app: &App) -> AppResult<Vec<WorkflowRecord>> {
@@ -160,6 +164,28 @@ async fn emit_wf(app: &App, id: &str) {
 }
 
 pub async fn start(app: &Arc<App>, req: StartWorkflowRequest) -> AppResult<WorkflowRecord> {
+    if req.template_id == crate::genome::TEMPLATE {
+        if req.target_reference_id.is_some() && !req.confirm_realign {
+            return Err(AppError::invalid(
+                "请确认重新比对风险",
+                "Confirm realignment risks first",
+            ));
+        }
+        let (_, steps) = crate::genome::prepare(app, &req).await?;
+        let f = crate::files::get(app, &req.file_id).await?;
+        return launch(
+            app,
+            NewWorkflow {
+                template_id: req.template_id,
+                title: format!("WGS · {}", f.display_name),
+                input_file_id: Some(f.id),
+                output_dir: req.output_dir,
+                cleanup_intermediates: false,
+                steps,
+            },
+        )
+        .await;
+    }
     let tpl = templates()
         .into_iter()
         .find(|t| t.id == req.template_id)
@@ -193,6 +219,9 @@ pub async fn start(app: &Arc<App>, req: StartWorkflowRequest) -> AppResult<Workf
             })
             .collect(),
     };
+    launch(app, nw).await
+}
+async fn launch(app: &Arc<App>, nw: NewWorkflow) -> AppResult<WorkflowRecord> {
     let wf = app.db.call(move |c| store::insert(c, &nw)).await?;
     let id = wf.id.clone();
     spawn_runner(app.clone(), id.clone());
@@ -205,6 +234,10 @@ pub async fn cancel(app: &App, id: &str) -> AppResult<WorkflowRecord> {
     if !matches!(wf.state, WorkflowState::Pending | WorkflowState::Running) {
         return Err(AppError::new(ErrorCode::Conflict));
     }
+    let wid = id.to_string();
+    app.db
+        .call(move |c| store::set_state(c, &wid, WorkflowState::Cancelled, Some("cancelled by user")))
+        .await?;
     for s in &wf.steps {
         if s.state == WorkflowState::Running {
             if let Some(jid) = &s.job_id {
@@ -217,10 +250,6 @@ pub async fn cancel(app: &App, id: &str) -> AppResult<WorkflowRecord> {
                 .await;
         }
     }
-    let wid = id.to_string();
-    app.db
-        .call(move |c| store::set_state(c, &wid, WorkflowState::Cancelled, Some("cancelled by user")))
-        .await?;
     emit_wf(app, id).await;
     get(app, id).await
 }
@@ -276,16 +305,25 @@ async fn submit_step_job(
             )
             .await
         }
-        "flagstat" => {
-            jobs::create(
-                app,
-                CreateJobRequest {
-                    kind: JobKind::Flagstat,
-                    file_id: Some(input_file_id.to_string()),
-                    ..Default::default()
-                },
-            )
-            .await
+        "quickcheck" | "realign" | "flagstat" | "stats" | "coverage" | "index" => {
+            let kind = match tool_id {
+                "quickcheck" => JobKind::Quickcheck,
+                "realign" => JobKind::Realign,
+                "flagstat" => JobKind::Flagstat,
+                "stats" => JobKind::Stats,
+                "coverage" => JobKind::Coverage,
+                _ => JobKind::Index,
+            };
+            let req = CreateJobRequest {
+                kind,
+                file_id: Some(input_file_id.to_string()),
+                output_dir,
+                reference_id: params["reference_id"].as_str().map(String::from),
+                target_reference_id: params["target_reference_id"].as_str().map(String::from),
+                resumable: params["resumable"].as_bool().unwrap_or(false),
+                ..Default::default()
+            };
+            jobs::create(app, req).await
         }
         _ => {
             tools::run(
@@ -301,6 +339,32 @@ async fn submit_step_job(
             .await
         }
     }
+}
+
+async fn launch_step(
+    app: &Arc<App>,
+    step: &genome_core::model::WorkflowStepRecord,
+    input: &str,
+    dir: Option<String>,
+    genome: bool,
+) -> AppResult<Job> {
+    if genome {
+        let f = crate::files::get(app, input).await?;
+        crate::genome::current(app, &f)?;
+        if let Some(id) = &step.job_id {
+            let old = jobs::get(app, id).await?;
+            if old.input_file_id.as_deref() != Some(input) {
+                return Err(AppError::new(ErrorCode::Conflict));
+            }
+            if old.state == JobState::Completed && old.kind != JobKind::Quickcheck {
+                return Ok(old);
+            }
+            if old.kind == JobKind::Realign && old.params["checkpoint_id"].is_string() {
+                return jobs::retry(app, id).await;
+            }
+        }
+    }
+    submit_step_job(app, &step.tool_id, input, dir, step.params.clone()).await
 }
 
 fn spawn_runner(app: Arc<App>, wf_id: String) {
@@ -342,7 +406,14 @@ fn spawn_runner(app: Arc<App>, wf_id: String) {
                 emit_wf(&app, &wf_id).await;
                 return;
             };
-            let job = match submit_step_job(&app, &step.tool_id, &inp, wf.output_dir.clone(), step.params.clone()).await
+            let job = match launch_step(
+                &app,
+                &step,
+                &inp,
+                wf.output_dir.clone(),
+                wf.template_id == crate::genome::TEMPLATE,
+            )
+            .await
             {
                 Ok(j) => j,
                 Err(e) => {
@@ -374,6 +445,12 @@ fn spawn_runner(app: Arc<App>, wf_id: String) {
                 if let Ok(latest) = get(&app, &wf_id).await {
                     if latest.state == WorkflowState::Cancelled {
                         let _ = jobs::cancel(&app, &job.id).await;
+                        let sid = step.id;
+                        let _ = app
+                            .db
+                            .call(move |c| store::update_step(c, sid, WorkflowState::Cancelled, None, None, None))
+                            .await;
+                        emit_wf(&app, &wf_id).await;
                         return;
                     }
                 }
@@ -384,10 +461,26 @@ fn spawn_runner(app: Arc<App>, wf_id: String) {
                 }
             };
 
-            if final_job.state != JobState::Completed {
-                let err = final_job
-                    .error_message
-                    .unwrap_or_else(|| format!("step ended in state {}", final_job.state));
+            let missing = final_job.kind == JobKind::Realign
+                && final_job
+                    .result
+                    .as_ref()
+                    .and_then(|v| v["output_file_id"].as_str())
+                    .is_none();
+            let failed_check = final_job.kind == JobKind::Quickcheck
+                && final_job.result.as_ref().and_then(|v| v["passed"].as_bool()) != Some(true);
+            if final_job.state != JobState::Completed || missing || failed_check {
+                let err = if final_job.state == JobState::Completed {
+                    if missing {
+                        "无法登记比对输出 / Missing registered alignment".into()
+                    } else {
+                        "文件结构检查未通过 / Structural check failed".into()
+                    }
+                } else {
+                    final_job
+                        .error_message
+                        .unwrap_or_else(|| format!("step ended in state {}", final_job.state))
+                };
                 let wf_st = if final_job.state == JobState::Cancelled {
                     WorkflowState::Cancelled
                 } else {

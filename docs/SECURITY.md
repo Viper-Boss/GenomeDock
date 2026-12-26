@@ -4,6 +4,7 @@
 
 - 个人基因数据（CRAM/BAM/VCF/FASTQ）**只登记路径**，由本机/NAS 上的 samtools 读取；GenomeDock 不复制、
   不修改、不删除源文件。“从列表移除”只删除数据库记录。
+- IGV.js 仅通过鉴权 POST 接收区间数据。服务端限制并发、区间、输出和时长，使用已登记的文件标识及授权路径。前端使用独立沙箱，禁止外部连接和表单，关闭默认参考列表、在线搜索和菜单。升级后复测坐标范围与断网行为。
 - 主数据库保存文件头摘要、路径及任务记录。可选转换分段包含原始读段，保存于应用数据目录 local-analysis，与本地 ClinVar 索引一起排除在文件浏览授权范围外。请保护本地存储及备份。
 - [GHSA-wrw7-89jp-8q8g](https://github.com/advisories/GHSA-wrw7-89jp-8q8g) 仍影响 Linux 桌面编译依赖 glib 0.18.5。Windows 桌面及 Linux 服务端的目标依赖树未引入它，应用未发现 VariantStrIter 调用。保留告警并跟踪 Tauri / GTK 升级。
 - 日志与错误详情对路径脱敏（只保留上级目录名 + 文件名），样本名（`@RG SM`）与命令行（`@PG CL`）

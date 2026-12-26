@@ -24,7 +24,7 @@ const items = computed(() => [
   { to: '/references', icon: Database, label: t('nav.references') },
   { to: '/downloads', icon: Download, label: t('nav.downloads'), badge: live.downloads?.active || 0, soft: true },
   { to: '/jobs', icon: ListChecks, label: t('nav.jobs'), badge: activeJobs.value },
-  { to: '/explorer', icon: BarChart3, label: t('nav.explorer'), soon: true },
+  { to: '/explorer', icon: BarChart3, label: t('nav.explorer') },
   { to: '/tools', icon: Box, label: t('nav.tools') },
   { to: '/settings', icon: Settings, label: t('nav.settings') },
 ])
@@ -42,11 +42,10 @@ const pct = computed(() => (used.value !== null && props.volumeTotal ? used.valu
         <div class="bv">v{{ app.about?.version ?? '' }}</div>
       </div>
     </div>
-    <router-link v-for="i in items" :key="i.to" :to="i.to" class="nav" :class="{ soon: i.soon }" @click="$emit('navigate')">
+    <router-link v-for="i in items" :key="i.to" :to="i.to" class="nav" @click="$emit('navigate')">
       <component :is="i.icon" :size="19" />
       <span class="ellipsis">{{ i.label }}</span>
-      <span v-if="i.soon" class="tag gray">{{ t('nav.soon') }}</span>
-      <span v-else-if="i.badge" class="badge" :class="{ soft: i.soft }">{{ i.badge }}</span>
+      <span v-if="i.badge" class="badge" :class="{ soft: i.soft }">{{ i.badge }}</span>
     </router-link>
     <router-link to="/sponsor" class="nav sponsor" @click="$emit('navigate')">
       <Heart :size="19" class="heart" />
@@ -74,7 +73,6 @@ const pct = computed(() => (used.value !== null && props.volumeTotal ? used.valu
 .nav { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; color: var(--text); font-weight: 550; font-size: 15px; }
 .nav:hover { background: var(--primary-soft); text-decoration: none; }
 .nav.router-link-exact-active, .nav.router-link-active:not([href="/"]) { background: var(--primary-soft); color: var(--primary); }
-.nav.soon { color: var(--text-2); }
 .nav .tag { margin-left: auto; height: 18px; font-size: 10.5px; padding: 0 5px; }
 .badge { margin-left: auto; min-width: 20px; height: 20px; border-radius: 99px; background: var(--primary); color: var(--primary-ink); font-size: 12px; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; font-weight: 650; }
 .badge.soft { background: var(--success-soft); color: var(--success); }
