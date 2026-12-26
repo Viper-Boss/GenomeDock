@@ -348,6 +348,23 @@ pub async fn catalog(
     Ok(Json(references::catalog(&s.app, q.live.unwrap_or(false)).await?))
 }
 
+pub async fn reference_versions(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<genome_core::dictionary::Evidence>> {
+    let rows = references::contigs(&s.app, &id).await?;
+    let seqs: Vec<_> = rows
+        .into_iter()
+        .map(|r| genome_core::header::SequenceLine {
+            name: r.name,
+            length: r.length,
+            md5: Some(r.md5),
+            ..Default::default()
+        })
+        .collect();
+    Ok(Json(genome_core::dictionary::identify(&seqs)))
+}
+
 pub async fn reference_contigs(
     State(s): State<ApiState>,
     Path(id): Path<String>,

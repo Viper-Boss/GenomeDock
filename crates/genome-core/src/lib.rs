@@ -4,6 +4,7 @@
 //! GenomeDock core: domain types and pure business rules shared by the
 //! desktop (Tauri) and NAS/server (Axum) front doors.
 
+pub mod dictionary;
 pub mod error;
 pub mod fasta;
 pub mod format;

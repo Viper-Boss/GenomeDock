@@ -82,7 +82,11 @@ export interface CatalogEntry extends Resource {
   download_id: string | null
 }
 
+export interface VersionEvidence {
+  release: string; source: string; exact: boolean; matched: number; total: number; conflicts: number; unknown: number
+}
 export interface FileDetail {
+  versions?: VersionEvidence[]
   file: FileRecord
   matches: FileReferenceMatch[]
   candidates: Resource[]

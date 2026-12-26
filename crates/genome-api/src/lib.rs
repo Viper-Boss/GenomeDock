@@ -197,6 +197,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/references/download", post(h::download_reference))
         .route("/references/match", post(h::match_reference))
         .route("/references/{id}", delete(h::delete_reference))
+        .route("/references/{id}/versions", get(h::reference_versions))
         .route("/references/{id}/contigs", get(h::reference_contigs))
         .route("/jobs", get(h::list_jobs).post(h::create_job))
         .route("/jobs/{id}", get(h::get_job))
