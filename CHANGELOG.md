@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Add a local genome studio with rotatable schematic chromosomes, depth and VCF record density, gene search, favorites, regional coverage, IGV navigation and PNG/SVG export.
+- Add six synthetic DNA art themes with 4K/8K PNG and looping WebP export. Optional local statistics only set a coarse visual density.
+
 ## 0.1.4 — 2026-12-27
 
 - Backport the upstream GLib string iterator fix (RUSTSEC-2024-0429) for Linux desktop builds. Add an optimized regression test.

@@ -8,6 +8,7 @@ import { api, errorText } from '../api/client'
 import { useLive } from '../stores/live'
 import type { FileRecord, FileDetail, ReferenceRecord, WorkflowRecord, Job } from '../api/types'
 import { bytes, dateTime } from '../utils/format'
+import { prepareStudio } from '../components/studio/atlas'
 import GenomeReport from '../components/GenomeReport.vue'
 import RealignReport from '../components/RealignReport.vue'
 import GenomeBrowser from '../components/GenomeBrowser.vue'
@@ -416,6 +417,11 @@ function browse(name = '', range?: [number, number]) {
           </div>
           <div class="notice" v-else-if="realigned">
             {{ l('新 BAM 不再可用，仍可查看历史统计。', 'New BAM unavailable. Showing archived statistics.') }}
+          </div>
+          <div class="row wrap" v-if="wf && wf.state === 'completed'">
+            <button id="studio-view" class="btn" type="button" @click="prepareStudio(wf.id); $router.push('/studio')">
+              {{ l('在 3D 染色体中查看本次质控', 'View this QC report in 3D') }} →
+            </button>
           </div>
           <GenomeReport
             :jobs="jobs"
