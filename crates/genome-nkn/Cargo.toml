@@ -16,8 +16,8 @@ hex.workspace = true
 rand.workspace = true
 tracing.workspace = true
 futures-util.workspace = true
-ed25519-dalek = "2"
-ripemd = "0.1"
+ed25519-dalek = "3"
+ripemd = "0.2"
 bs58 = "0.5"
 
 [dev-dependencies]
