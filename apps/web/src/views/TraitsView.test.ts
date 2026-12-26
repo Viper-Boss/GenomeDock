@@ -22,7 +22,7 @@ it('keeps the guide offline, resets each illustration and quiz and passes only a
     expect(wrapper.find('svg text').exists()).toBe(false)
     await wrapper.get('.trait-answer').trigger('click')
     expect(wrapper.get('[role="status"]').text()).toContain('再想想')
-    for (const id of ['hair', 'eyes', 'texture', 'earwax', 'lactose', 'blood']) {
+    for (const id of ['hair', 'eyes', 'texture', 'earwax', 'lactose', 'skin', 'alcohol', 'height', 'blood']) {
       await wrapper.get('[data-trait="' + id + '"]').trigger('click')
       expect(wrapper.get('[role="status"]').text()).toBe('')
       const examples = wrapper.findAll('.trait-example')
@@ -35,11 +35,15 @@ it('keeps the guide offline, resets each illustration and quiz and passes only a
       expect(sources).toEqual(
         id === 'blood'
           ? ['https://www.ncbi.nlm.nih.gov', 'https://www.nhs.uk']
-          : id === 'earwax'
-            ? ['https://pubmed.ncbi.nlm.nih.gov']
-            : id === 'lactose'
-              ? ['https://www.niddk.nih.gov', 'https://pubmed.ncbi.nlm.nih.gov', 'https://pubmed.ncbi.nlm.nih.gov']
-              : ['https://medlineplus.gov'],
+          : id === 'skin'
+            ? ['https://pmc.ncbi.nlm.nih.gov']
+            : id === 'alcohol'
+              ? Array(2).fill('https://pubmed.ncbi.nlm.nih.gov')
+              : id === 'height' || id === 'earwax'
+                ? ['https://pubmed.ncbi.nlm.nih.gov']
+                : id === 'lactose'
+                  ? ['https://www.niddk.nih.gov', 'https://pubmed.ncbi.nlm.nih.gov', 'https://pubmed.ncbi.nlm.nih.gov']
+                  : ['https://medlineplus.gov'],
       )
       expect(wrapper.find('a, [src], input').exists()).toBe(false)
       await wrapper.findAll('.trait-answer')[1].trigger('click')

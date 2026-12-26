@@ -236,6 +236,9 @@ pub(super) async fn inspect(app: &App, src: &Source, topic: &str, predict: bool)
         "texture" => &additional::TEXTURE,
         "earwax" => &additional::EARWAX,
         "lactose" => &additional::LACTOSE,
+        "height" => &additional::HEIGHT,
+        "skin" => &additional::SKIN,
+        "alcohol" => &additional::ALCOHOL,
         _ => return Err(AppError::invalid("请选择支持的特征", "Choose a supported trait")),
     };
     let sites = if !predict && matches!(topic, "eyes" | "hair") {

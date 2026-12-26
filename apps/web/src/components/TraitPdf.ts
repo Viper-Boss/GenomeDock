@@ -51,13 +51,14 @@ export async function traitPdf(report: Report) {
     }
     throw Error('Summary too long')
   }
-  for (let i = 0; i < 2; i++) {
+  const pages = Math.ceil(report.cards.length / 3)
+  for (let i = 0; i < pages; i++) {
     fill(0, 0, 595, 842, 'white')
     fill(0, 0, 595, 7, green)
     write('GenomeDock    /    ' + l('本地研究', 'LOCAL RESEARCH'), 40, 43, 11, green, 280, true)
     write(report.date, 402, 43, 10, grey, 154)
     write(title, 40, 86, 26, ink, 430, true)
-    write(i ? '02' : '01', 509, 86, 23, blue, 48, true)
+    write(String(i + 1).padStart(2, '0'), 509, 86, 23, blue, 48, true)
     write(
       report.assembly +
         '    /    ' +
@@ -86,20 +87,25 @@ export async function traitPdf(report: Report) {
     })
     write(l('解读与隐私', 'Interpretation and privacy'), 40, 697, 12, green, 500, true)
     wrap(
-      i
+      i === 2
         ? l(
-            '仅供个人研究。无法诊断或排除乳糖不耐受，不提供饮食、医疗或亲缘结论。文档含敏感信息，请妥善保管。',
-            'For research only. Cannot confirm or exclude lactose intolerance. No dietary, medical or kinship conclusions. Keep this sensitive file private.',
+            '人群关联不能确定身高、肤色或祖源。体外酶活性不能确定酒量，也不能用于设定饮酒量。请妥善保管报告。',
+            'Associations cannot establish height, skin tone or ancestry. Enzyme studies cannot establish tolerance or guide alcohol consumption. Keep this report private.',
           )
-        : l(
-            '要求明确分型、PASS、QUAL ≥ 30、GQ ≥ 30、DP ≥ 10。未知不作参考型处理。人群、年龄和环境会影响结果。',
-            'Requires explicit calls, PASS, QUAL ≥ 30, GQ ≥ 30 and DP ≥ 10. Missing calls remain unknown. Population, age and environment matter.',
-          ),
+        : i
+          ? l(
+              '仅供个人研究。无法诊断或排除乳糖不耐受，不提供饮食、医疗或亲缘结论。文档含敏感信息，请妥善保管。',
+              'For research only. Cannot confirm or exclude lactose intolerance. No dietary, medical or kinship conclusions. Keep this sensitive file private.',
+            )
+          : l(
+              '要求明确分型、PASS、QUAL ≥ 30、GQ ≥ 30、DP ≥ 10。未知不作参考型处理。人群、年龄和环境会影响结果。',
+              'Requires explicit calls, PASS, QUAL ≥ 30, GQ ≥ 30 and DP ≥ 10. Missing calls remain unknown. Population, age and environment matter.',
+            ),
       722,
     )
     fill(40, 781, 515, 1, rail)
     write(l('敏感资料   /   实验模型', 'PRIVATE   /   EXPERIMENTAL MODELS'), 40, 804, 9.5, grey, 360, true)
-    write('GD  ·  01      ' + (i + 1) + ' / 2', 476, 804, 10, grey, 80)
+    write('GD  ·  01      ' + (i + 1) + ' / ' + pages, 476, 804, 10, grey, 80)
     const image = await doc.embedPng(canvas.toDataURL('image/png'))
     doc.addPage([595, 842]).drawImage(image, { x: 0, y: 0, width: 595, height: 842 })
   }

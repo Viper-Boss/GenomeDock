@@ -12,7 +12,7 @@ pub(super) fn predict(topic: &str, rows: &[Value]) -> Value {
             let red = dosages(rows, &HAIR_SITES[..3]).map(red_tint);
             json!({"pigment":pigment,"red":red})
         }
-        "texture" | "earwax" | "lactose" => super::additional::predict(topic, rows),
+        "texture" | "earwax" | "lactose" | "height" | "skin" | "alcohol" => super::additional::predict(topic, rows),
         _ => Value::Null,
     }
 }

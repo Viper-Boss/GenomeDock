@@ -59,7 +59,7 @@ async function save() {
   try {
     const batch = await api.post<TraitResult[]>(
       '/api/v1/profiles',
-      { action: 'trait_report', id: id.value, consent: true, predict: true },
+      { action: 'trait_report', extended: true, id: id.value, consent: true, predict: true },
       control.signal,
     )
     if (control.signal.aborted) return
@@ -87,13 +87,13 @@ async function save() {
 </script>
 <template>
   <section class="card stack" id="trait-report-panel">
-    <h2>{{ l('六项综合报告', 'Six-trait report') }}</h2>
+    <h2>{{ l('九项综合报告', 'Nine-trait report') }}</h2>
     <div class="muted">{{ topics.map((t) => l(...t.label)).join(' · ') }}</div>
     <p>
       {{
         l(
-          '使用一个档案重新核对 17 个不同位点，生成两页 PDF。包含研究估计、质量概览与出处，省略档案名、路径和原始分型。缺失项保留为未知。',
-          'Review 17 distinct markers in one profile. The two-page PDF includes research estimates, quality and sources. Missing values remain unknown. No profile alias, paths or raw genotypes.',
+          '使用一个档案重新核对 20 个不同位点，生成三页 PDF。包含研究估计、质量概览与出处，省略档案名、路径和原始分型。缺失项保留为未知。',
+          'Review 20 distinct markers in one profile. The three-page PDF includes research estimates, quality and sources. Missing values remain unknown. No profile alias, paths or raw genotypes.',
         )
       }}
     </p>
@@ -124,8 +124,8 @@ async function save() {
         ><input id="report-consent" type="checkbox" v-model="consent" :disabled="!id" @change="!consent && reset()" />
         {{
           l(
-            '我已获准分析这六项特征并导出敏感报告。了解结果只供研究，不能用于医疗或身份判断。关闭页面不会删除下载的副本。',
-            'I have permission to analyze all six traits and export this sensitive report for research only. No medical or identity determinations. Downloaded copies persist after closing.',
+            '我已获准分析这九项特征并导出敏感报告。了解结果只供研究，不能用于医疗或身份判断。关闭页面不会删除下载的副本。',
+            'I have permission to analyze all nine traits and export this sensitive report for research only. No medical or identity determinations. Downloaded copies persist after closing.',
           )
         }}</label
       >

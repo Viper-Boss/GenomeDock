@@ -123,4 +123,6 @@ Questions: [GitHub Issues](https://github.com/Viper-Boss/GenomeDock/issues).
 
 Profiles, consent timestamps, file and reference IDs, metadata fingerprints, bookmarks and notes are stored in the local unencrypted SQLite database under one account. Deleting a profile leaves originals and backups intact. Pair and trio results are transient unless you explicitly download a sensitive PDF. Trait estimates require a separate opt-in and are computed on the local service without saving result history. These features add no external network requests.
 
-六项综合报告单独授权。浏览器一次请求同一档案的六项本地分析，接收分型、质量和研究估计。浏览器生成的 PDF 省略档案代号、文件路径和原始分型，但研究结果仍可能透露遗传信息。取消会中止浏览器请求、清空预览并阻止迟到结果触发下载，服务端已开始的读取可能继续至结束。清空页面或撤销档案不会删除已下载副本。
+九项综合报告单独授权。旧版请求仍只读取原六项。新界面一次请求同一档案的九项本地分析，接收分型、质量和研究估计。浏览器生成的 PDF 省略档案代号、文件路径和原始分型，但研究结果仍可能透露遗传信息。取消会中止浏览器请求、清空预览并阻止迟到结果触发下载，服务端已开始的读取可能继续至结束。清空页面或撤销档案不会删除已下载副本。
+
+瞳色分段校准在浏览器本地使用公开汇总计数，不上传分型，不自动判断用户所属人群。两位点连锁研究默认关闭。浏览器先读取所选 JSON，通过格式校验并另行同意、开始比对后，将汇总计数、来源和重组参数发送至本机或自管 NAS。来源字段不得含人名、文件路径或密钥。服务端不入库。PDF 包含联合统计和摘要指纹，不含来源自由文本，仍应按敏感资料保管。

@@ -51,6 +51,9 @@ pub enum Request {
         target: Target,
     },
     TraitReport {
+        // Older clients have permission for the first six topics only.
+        #[serde(default)]
+        extended: bool,
         id: String,
         consent: bool,
         predict: bool,
@@ -370,9 +373,11 @@ pub async fn handle(app: &App, q: Request) -> AppResult<Value> {
             let profile = id.clone();
             let result = if let Traits { topic, predict, .. } = q {
                 super::traits::inspect(app, &src, &topic, predict).await?
-            } else if let TraitReport { .. } = q {
+            } else if let TraitReport { extended, .. } = q {
                 let mut reports = Vec::new();
-                for topic in ["blood", "hair", "eyes", "texture", "earwax", "lactose"] {
+                let original = ["blood", "hair", "eyes", "texture", "earwax", "lactose"];
+                let added = ["height", "skin", "alcohol"];
+                for topic in original.into_iter().chain(added.into_iter().filter(|_| extended)) {
                     reports.push(super::traits::inspect(app, &src, topic, true).await?);
                 }
                 if source(app, &b.vcf, &b.rid).await?.fingerprint != b.fingerprint {

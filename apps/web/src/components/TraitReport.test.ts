@@ -17,6 +17,9 @@ function fixture(): TraitResult[] {
     texture: [3827760, 11803731],
     earwax: [17822931],
     lactose: [4988235],
+    height: [1042725],
+    skin: [1426654, 16891982],
+    alcohol: [671, 1229984],
   }
   return Object.entries(markers).map(([topic, ids]) => ({
     topic,
@@ -37,14 +40,14 @@ function fixture(): TraitResult[] {
 it('counts shared markers once, withholds incomplete estimates and strips private fields', () => {
   const batch = fixture()
   const report = summarize(batch, true)
-  expect(report.usable).toBe(17)
-  expect(report.cards).toHaveLength(6)
+  expect(report.usable).toBe(20)
+  expect(report.cards).toHaveLength(9)
   expect(JSON.stringify(report)).not.toMatch(/secret|A\/A|rs8176746/)
   expect(JSON.stringify(report)).toContain('Inconclusive')
   Object.assign(batch[0].rows[0], { status: 'missing', genotype: null })
   expect(() => summarize(batch, true)).toThrow()
   batch[0].prediction = { candidate: null, reason: 'insufficient' }
-  expect(summarize(batch, false).usable).toBe(16)
+  expect(summarize(batch, false).usable).toBe(19)
   expect(summarize(batch, false).cards[0].summary).toBe('资料不足')
 })
 it('blocks mismatched assemblies, unknown model editions, inconsistent duplicates and bad quality', () => {
@@ -60,7 +63,7 @@ it('blocks mismatched assemblies, unknown model editions, inconsistent duplicate
   const bad = fixture()
   bad[4].rows[0].gq = 29
   expect(() => summarize(bad, true)).toThrow()
-  expect(() => summarize([...b.slice(0, 1), ...b.slice(0, 5)], true)).toThrow()
+  expect(() => summarize([...b.slice(0, 1), ...b.slice(0, 8)], true)).toThrow()
 })
 it('requires explicit profile and consent and discards late responses on cancellation', async () => {
   post.mockResolvedValueOnce([
@@ -82,7 +85,13 @@ it('requires explicit profile and consent and discards late responses on cancell
       }),
     )
     await w.get('#report-save').trigger('click')
-    expect(post.mock.calls[1][1]).toEqual({ action: 'trait_report', id: 'a', consent: true, predict: true })
+    expect(post.mock.calls[1][1]).toEqual({
+      action: 'trait_report',
+      extended: true,
+      id: 'a',
+      consent: true,
+      predict: true,
+    })
     await w.get('#report-consent').setValue(false)
     expect(post.mock.calls[1][2].aborted).toBe(true)
     finish(fixture())
@@ -92,4 +101,14 @@ it('requires explicit profile and consent and discards late responses on cancell
   } finally {
     w.unmount()
   }
+})
+
+it('checks shared skin calls and keeps external cohort rates distinct from predicted scores', () => {
+  const b = fixture()
+  b[1].prediction.scores = [0.95, 0.03, 0.02]
+  const report = summarize(b, true)
+  expect(report.cards[2].detail).toContain('95.0%')
+  expect(report.cards[2].detail).toContain('904/913')
+  b[7].rows[1].dp = 22
+  expect(() => summarize(b, false)).toThrow(/Inconsistent/)
 })

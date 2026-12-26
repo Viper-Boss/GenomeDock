@@ -3,7 +3,7 @@
 export type Bilingual = [zh: string, en: string]
 
 interface Topic {
-  id: 'blood' | 'hair' | 'eyes' | 'texture' | 'earwax' | 'lactose'
+  id: 'blood' | 'hair' | 'eyes' | 'texture' | 'earwax' | 'lactose' | 'height' | 'skin' | 'alcohol'
   label: Bilingual
   title: Bilingual
   explanation: Bilingual
@@ -246,6 +246,110 @@ export const topics: Topic[] = [
       },
       { title: 'Enattah et al. · LCT', url: 'https://pubmed.ncbi.nlm.nih.gov/11788828/' },
       { title: 'Tishkoff et al. · Lactase persistence', url: 'https://pubmed.ncbi.nlm.nih.gov/17159977/' },
+    ],
+  },
+  {
+    id: 'height',
+    label: ['身高', 'Height'],
+    title: ['一个标记能说明长多高吗？', 'How much can one marker tell us about height?'],
+    explanation: [
+      'HMGA2 附近一个常见位点与研究人群的平均身高有关。同一分型的人身高仍有很大差别。',
+      'A common marker near HMGA2 is associated with mean height in research cohorts. People with the same genotype still vary widely.',
+    ],
+    limit: [
+      '身高受许多基因、成长阶段、营养和健康状况影响。不推算个人厘米数或儿童成年身高。',
+      'Many genes, age, nutrition and health contribute. No estimates in centimetres or projections of adult height for children.',
+    ],
+    genes: ['HMGA2'],
+    examples: [
+      {
+        name: ['个体差异', 'Individuals'],
+        detail: ['柱高表示虚构示例，展示同组内的差异。', 'Illustrative bars show variation within one group.'],
+      },
+      {
+        name: ['群体均值', 'Group mean'],
+        detail: [
+          '虚线表示这组示例的均值，个体可以高于或低于均值。',
+          'The dashed line shows the average of these examples. Individuals can fall above or below it.',
+        ],
+      },
+    ],
+    quiz: {
+      question: ['一个位点能确定最终身高吗？', 'Does one site determine final height?'],
+      correct: false,
+      why: ['一个位点只能解释很小一部分群体差异。', 'One site explains very little variation.'],
+    },
+    sources: [{ title: 'Weedon et al. · HMGA2', url: 'https://pubmed.ncbi.nlm.nih.gov/17767157/' }],
+  },
+  {
+    id: 'skin',
+    label: ['肤色', 'Skin pigmentation'],
+    title: ['黑色素指数测量什么？', 'What does the melanin index measure?'],
+    explanation: [
+      '皮肤中的黑色素会影响光的反射。研究人员用仪器测量色素水平，再比较不同分型组的统计差异。',
+      'Melanin affects the light reflected by skin. Researchers measure pigmentation and compare results between groups.',
+    ],
+    limit: [
+      '两处关联来自巴西研究。其他基因、日晒与测量部位也会影响结果。不生成个人色卡，不推断族群或祖源。',
+      'These two associations come from Brazilian samples. Other genes, sun exposure and measurement site matter. No personal colour swatch or ancestry inference.',
+    ],
+    genes: ['SLC24A5', 'SLC45A2'],
+    examples: [
+      {
+        name: ['较少颗粒', 'Fewer granules'],
+        detail: [
+          '圆点示意色素颗粒分布，和个人样本无关。',
+          'Dots illustrate pigment granules independently of any sample.',
+        ],
+      },
+      {
+        name: ['较多颗粒', 'More granules'],
+        detail: [
+          '示意图只改变颗粒数量，不对应任何人的皮肤颜色。',
+          'Only the illustrative granule count changes. No skin colour is assigned.',
+        ],
+      },
+    ],
+    quiz: {
+      question: ['两个标记能确定肤色吗？', 'Can two markers establish skin tone?'],
+      correct: false,
+      why: ['不同基因和环境的影响相互重叠。', 'Many genetic and environmental influences overlap.'],
+    },
+    sources: [
+      { title: 'Skin pigmentation in Brazil · Table 2', url: 'https://pmc.ncbi.nlm.nih.gov/articles/PMC4014568/' },
+    ],
+  },
+  {
+    id: 'alcohol',
+    label: ['酒精代谢', 'Alcohol metabolism'],
+    title: ['乙醇和乙醛分别怎样分解？', 'What happens to ethanol and acetaldehyde?'],
+    explanation: [
+      'ADH1B 参与把乙醇转为乙醛，ALDH2 参与把乙醛转为乙酸。两种酶参与不同步骤。',
+      'ADH1B helps convert ethanol into acetaldehyde. ALDH2 helps convert acetaldehyde into acetate. The enzymes act at different steps.',
+    ],
+    limit: [
+      '体外酶活性不能直接代表体内代谢速度。不能由分型推断个人酒量、饮酒安全性或建议饮酒量。',
+      'Lab enzyme activity does not establish personal clearance rates. Genotypes cannot tell you your tolerance or how much is safe to drink.',
+    ],
+    genes: ['ADH1B', 'ALDH2'],
+    examples: [
+      {
+        name: ['ADH1B', 'ADH1B'],
+        detail: ['第一步将乙醇转为乙醛。', 'The first step produces acetaldehyde from ethanol.'],
+      },
+      {
+        name: ['ALDH2', 'ALDH2'],
+        detail: ['第二步将乙醛转为乙酸。', 'The next step converts acetaldehyde into acetate.'],
+      },
+    ],
+    quiz: {
+      question: ['分型能决定一个人的安全饮酒量吗？', 'Can genotype establish safe intake?'],
+      correct: false,
+      why: ['酶活性相关标记无法回答饮酒是否安全。', 'These markers cannot establish safety.'],
+    },
+    sources: [
+      { title: 'ALDH2 · Liver activity', url: 'https://pubmed.ncbi.nlm.nih.gov/23909789/' },
+      { title: 'ADH1B · Enzyme kinetics', url: 'https://pubmed.ncbi.nlm.nih.gov/3885259/' },
     ],
   },
 ]

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { modelSummary, type Model, type FixedPair } from './KinshipModel'
+import { linkageSummary, type LinkageInput } from './KinshipLinkage'
 type Stats = Record<
   'records' | 'eligible' | 'filtered' | 'missing' | 'low_quality' | 'unsupported' | 'unpaired',
   number
@@ -31,7 +32,7 @@ export interface Comparison {
 }
 
 // Only aggregate numbers, fixed labels and a locally generated date reach the PDF.
-export function summary(r: Comparison, en: boolean, finished: Date, pair?: FixedPair) {
+export function summary(r: Comparison, en: boolean, finished: Date, pair?: FixedPair, linkage?: LinkageInput) {
   const l = (zh: string, english: string) => (en ? english : zh)
   const metrics: [keyof Stats, string][] = [
     ['records', l('读取记录', 'Records read')],
@@ -182,6 +183,7 @@ export function summary(r: Comparison, en: boolean, finished: Date, pair?: Fixed
   ]
   return {
     model,
+    linkage: linkageSummary(r.model?.linkage, linkage, pair, !!model?.subsetSha, en),
     trioCounts: trio ? trioCounts.slice(0, r.trio_comparable ? 3 : 1) : [],
     trioWarning: !trio
       ? ''

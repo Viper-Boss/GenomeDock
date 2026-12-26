@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Model one preselected linked marker pair in a GD110 cohort using authorized aggregate haplotypes and a recombination fraction. Keep joint PI separate from GD22 CPI, including in the PDF.
+- Add a grouped EUREYE calibration reference for iris scores. Keep raw scores unchanged after a small external check failed to show improvement.
+- Add height, skin pigmentation and alcohol metabolism marker associations. Extend the opt-in report to nine topics and 20 distinct sites. Legacy requests retain their six-topic scope.
+
 - Keep GD110 site-level evidence and report a separate, preselected GD22 subset CPI after full checks. Verify both panel fingerprints and show excluded counts in the UI and PDF.
 - Update IrisPlex coefficients and document the 40-example comparison and outstanding discrepancies. Add local hair texture, earwax and adult lactase persistence associations and a separately authorized bilingual six-trait PDF.
 

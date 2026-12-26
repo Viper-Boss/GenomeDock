@@ -97,6 +97,7 @@ pub(super) struct Evidence {
     rows: Vec<Value>,
     indices: Vec<f64>,
     subset: Option<Subset>,
+    linkage: Option<linkage::Pair>,
 }
 
 // ISFG recommendations, doi:10.1016/j.fsigen.2007.06.006 (product rule).
@@ -139,9 +140,12 @@ impl Subset {
 }
 
 impl Evidence {
-    pub(super) fn for_panel(panel: Option<&Panel>) -> AppResult<Self> {
+    pub(super) fn for_panel(panel: Option<&Panel>, linkage: Option<&linkage::Input>) -> AppResult<Self> {
         let selected = panel.map(frequencies::gd22_subset).transpose()?.flatten();
         Ok(Self {
+            linkage: linkage
+                .map(|input| input.validate(panel.ok_or_else(invalid)?))
+                .transpose()?,
             subset: selected.map(|panel| Subset {
                 panel,
                 indices: [None; 22],
@@ -164,6 +168,9 @@ impl Evidence {
             _ => return,
         };
         self.complete += 1;
+        if let Some(pair) = &mut self.linkage {
+            pair.observe(marker, child, tested, known)
+        }
         let differences = differences(child, tested, known);
         for (flag, observed) in self.different.iter_mut().zip(differences) {
             *flag |= observed
@@ -222,6 +229,12 @@ impl Evidence {
         if status == "individual_only" {
             if let Some(subset) = self.subset {
                 subset.attach(&mut report, trio);
+                if report.get("subset").is_some() {
+                    if let Some(pair) = self.linkage.and_then(|pair| pair.report(trio)) {
+                        // Separate experiment. Never multiply this result into GD22.
+                        report["linkage"] = pair;
+                    }
+                }
             }
         }
         report
@@ -233,7 +246,7 @@ mod tests {
     use super::*;
 
     fn simulated(panel: &Panel, trio: bool, mut change: impl FnMut(&Marker, &mut [Option<Call>])) -> Value {
-        let mut model = Evidence::for_panel(Some(panel)).unwrap();
+        let mut model = Evidence::for_panel(Some(panel), None).unwrap();
         for m in &panel.markers {
             // Fully synthetic, compatible calls; no real individuals.
             let call = |dose| {
