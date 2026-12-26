@@ -363,14 +363,36 @@ pub async fn chain_list(State(s): State<ApiState>) -> ApiResult<Vec<Value>> {
 pub async fn chain_install(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<Value> {
     Ok(Json(genome_service::chains::install(&s.app, &id).await?))
 }
+pub async fn gene_list(State(s): State<ApiState>) -> ApiResult<Vec<Value>> {
+    Ok(Json(genome_service::genes::list(&s.app).await?))
+}
+pub async fn gene_remove(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<Value> {
+    genome_service::genes::remove(&s.app, &id)?;
+    Ok(Json(json!({"removed":true})))
+}
+pub async fn gene_search(
+    State(s): State<ApiState>,
+    Json(req): Json<genome_service::genes::Search>,
+) -> Result<Response, ApiError> {
+    let data = genome_service::genes::search(&s.app, req).await?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
+}
 pub async fn clinvar_list(State(s): State<ApiState>) -> ApiResult<Vec<Value>> {
     Ok(Json(genome_service::clinvar::list(&s.app).await?))
 }
 pub async fn clinvar_query(
     State(s): State<ApiState>,
     Json(q): Json<genome_service::clinvar::Lookup>,
-) -> ApiResult<Vec<Value>> {
-    Ok(Json(genome_service::clinvar::lookup(&s.app, q).await?))
+) -> Result<Response, ApiError> {
+    let data = genome_service::clinvar::lookup(&s.app, q).await?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
+}
+pub async fn clinvar_region(
+    State(s): State<ApiState>,
+    Json(q): Json<genome_service::clinvar::Region>,
+) -> Result<Response, ApiError> {
+    let data = genome_service::clinvar::region(&s.app, q).await?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
 }
 pub async fn clinvar_delete(State(s): State<ApiState>, Path(sha): Path<String>) -> ApiResult<Value> {
     genome_service::clinvar::remove(&s.app, &sha)?;

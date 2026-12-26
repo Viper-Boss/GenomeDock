@@ -11,6 +11,7 @@ pub mod dashboard;
 pub mod downloads;
 pub mod events;
 pub mod files;
+pub mod genes;
 pub mod genome;
 pub mod jobs;
 pub mod monitor;

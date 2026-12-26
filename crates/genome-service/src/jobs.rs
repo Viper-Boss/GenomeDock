@@ -47,6 +47,7 @@ pub struct CreateJobRequest {
     pub threads: Option<u32>,
     pub clinvar_assembly: Option<String>,
     pub clinvar_sha256: Option<String>,
+    pub gene_import: Option<crate::genes::Import>,
     pub clinvar_path: Option<String>,
     pub clinvar_checksum: Option<String>,
     pub resumable: bool,
@@ -88,6 +89,7 @@ impl Default for CreateJobRequest {
             threads: None,
             clinvar_assembly: None,
             clinvar_sha256: None,
+            gene_import: None,
             clinvar_path: None,
             clinvar_checksum: None,
             resumable: false,
@@ -417,6 +419,20 @@ pub(crate) async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned
             progress_kind: ProgressKind::Exact,
         });
     }
+    if req.kind == JobKind::GeneImport {
+        let spec = req.gene_import.as_ref().ok_or_else(AppError::not_found)?;
+        let path = spec.check(app).await?;
+        check_space(app, &app.cfg.private_dir(), path.metadata()?.len().saturating_mul(8)).await?;
+        params["source_path"] = json!(path);
+        return Ok(Planned {
+            title: "GTF · 本地基因索引 / Gene index".into(),
+            input_file_id: None,
+            input_path: Some(path.to_string_lossy().into_owned()),
+            output_path: None,
+            progress_kind: ProgressKind::Exact,
+            params,
+        });
+    }
     if req.kind == JobKind::ClinvarImport {
         let path = app
             .policy
@@ -733,6 +749,7 @@ pub(crate) async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned
         }
         JobKind::Sha256 => progress_kind = ProgressKind::Exact,
         JobKind::ClinvarUpdate
+        | JobKind::GeneImport
         | JobKind::ClinvarImport
         | JobKind::Extract
         | JobKind::ReferenceImport
@@ -809,6 +826,7 @@ pub fn kind_title(k: JobKind) -> &'static str {
         JobKind::Sha256 => "SHA-256",
         JobKind::ClinvarUpdate => "ClinVar 数据库更新 / Update",
         JobKind::ClinvarAnnotate => "ClinVar 批量注释 / Annotate VCF",
+        JobKind::GeneImport => "GTF",
         JobKind::ClinvarImport => "ClinVar",
         JobKind::ReferenceImport => "参考导入",
         JobKind::Extract => "解压",
@@ -1448,6 +1466,9 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
     if kind == JobKind::ClinvarUpdate {
         return crate::clinvar::update::execute(ctx).await;
     }
+    if kind == JobKind::GeneImport {
+        return crate::genes::import(ctx).await;
+    }
     if kind == JobKind::ClinvarImport {
         let path = app.policy.check_existing(Path::new(
             &ctx.param_str("source_path").ok_or_else(AppError::not_found)?,
@@ -1945,6 +1966,7 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
         | JobKind::ToolRun
         | JobKind::ClinvarUpdate
         | JobKind::ClinvarAnnotate
+        | JobKind::GeneImport
         | JobKind::ClinvarImport
         | JobKind::ToolInstall => Err(AppError::internal("unreachable").into()),
     }
