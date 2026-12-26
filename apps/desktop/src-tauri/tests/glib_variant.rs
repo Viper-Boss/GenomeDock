@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #![cfg(target_os = "linux")]
 
-use glib::{variant::ToVariant, Variant};
+use gtk::glib::{self, variant::ToVariant, Variant};
 
 // RUSTSEC-2024-0429. Exercise the same optimized glib as the Linux desktop.
 #[test]
@@ -59,4 +59,23 @@ fn missing_and_invalid_values_return_typed_errors() {
     let copy = value.clone();
     drop(value);
     assert_eq!(copy.get::<glib::Object>().unwrap(), obj);
+}
+
+#[test]
+fn key_file_lookup_preserves_native_linux_paths() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let dir = std::env::temp_dir().join(format!("gd-key-{}", glib::uuid_string_random()));
+    std::fs::create_dir(&dir).unwrap();
+    let file = OsStr::from_bytes(b"sample-\xff.ini");
+    let path = dir.join(file);
+    std::fs::write(&path, b"[group]\nkey=42\n").unwrap();
+    let config = glib::KeyFile::new();
+    let flags = glib::KeyFileFlags::empty();
+    let result = config.load_from_dirs(file, &[&dir], flags);
+    std::fs::remove_file(&path).unwrap();
+    let missing = config.load_from_dirs(file, &[&dir], flags);
+    std::fs::remove_dir(&dir).unwrap();
+    assert_eq!(result.unwrap(), path);
+    assert!(missing.is_err());
 }

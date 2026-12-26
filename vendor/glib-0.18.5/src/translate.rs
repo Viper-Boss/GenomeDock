@@ -1769,7 +1769,7 @@ impl FromGlibPtrNone<*const c_char> for PathBuf {
 impl FromGlibPtrFull<*const c_char> for PathBuf {
     #[inline]
     unsafe fn from_glib_full(ptr: *const c_char) -> Self {
-        let res = from_glib_none(ptr);
+        let res = c_to_path_buf(ptr);
         ffi::g_free(ptr as *mut _);
         res
     }
@@ -1786,7 +1786,7 @@ impl FromGlibPtrNone<*mut c_char> for PathBuf {
 impl FromGlibPtrFull<*mut c_char> for PathBuf {
     #[inline]
     unsafe fn from_glib_full(ptr: *mut c_char) -> Self {
-        let res = from_glib_none(ptr);
+        let res = c_to_path_buf(ptr);
         ffi::g_free(ptr as *mut _);
         res
     }

@@ -1745,7 +1745,7 @@ dependencies = [
  "genome-api",
  "genome-core",
  "genome-service",
- "glib",
+ "gtk",
  "serde",
  "serde_json",
  "tauri",

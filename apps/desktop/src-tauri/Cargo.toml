@@ -31,4 +31,5 @@ tauri-plugin-opener = "2"
 winreg = "0.55"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-glib = "0.18"
+# Test the binding re-exported by the same GTK stack as the desktop.
+gtk = "0.18"
