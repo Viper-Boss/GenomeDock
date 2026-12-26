@@ -35,6 +35,7 @@ pub(super) fn source(s: &str) -> bool {
 pub(super) struct Pair {
     rsids: [String; 2],
     sha256: String,
+    pub(super) builtin: bool,
     n: u32,
     frequency: [f64; 4],
     theta: f64,
@@ -43,6 +44,25 @@ pub(super) struct Pair {
 }
 
 impl Input {
+    pub(super) async fn matches_snapshot(&self, app: &App) -> bool {
+        let Ok(expected) = frequencies::phased::linkage(app, &self.panel_sha256, &self.rsids).await else {
+            return false;
+        };
+        self.matches_expected(expected)
+    }
+
+    fn matches_expected(&self, mut expected: Value) -> bool {
+        // JSON round trips through a browser can change the last bit.
+        if !expected["recombination"]
+            .as_f64()
+            .is_some_and(|v| (v - self.recombination).abs() <= f64::EPSILON)
+        {
+            return false;
+        }
+        expected["recombination"] = json!(self.recombination);
+        expected == json!(self)
+    }
+
     pub(super) fn validate(&self, panel: &Panel) -> AppResult<Pair> {
         if frequencies::gd22_subset(panel)?.is_none()
             || panel.sha256 != self.panel_sha256
@@ -80,6 +100,7 @@ impl Input {
         Ok(Pair {
             rsids: self.rsids.clone(),
             sha256: hex::encode(Sha256::digest(bytes)),
+            builtin: false,
             n: total,
             frequency: self.counts.map(|n| f64::from(n) / f64::from(total)),
             theta: self.recombination,
@@ -165,7 +186,7 @@ impl Pair {
         }
         let (d, d_prime, r2) = ld(self.frequency);
         Some(
-            json!({"rsids":self.rsids,"sha256":self.sha256,"n":self.n,"d":d,"d_prime":d_prime,
+            json!({"builtin":self.builtin,"rsids":self.rsids,"sha256":self.sha256,"n":self.n,"d":d,"d_prime":d_prime,
             "r2":r2,"recombination":self.theta,"numerator":numerator,"denominator":denominator,"pi":numerator/denominator}),
         )
     }

@@ -3,6 +3,7 @@
 import { computed, ref, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Dna, ShieldCheck } from 'lucide-vue-next'
+import TraitHeight from './TraitHeight.vue'
 import TraitPrediction, { validPrediction, type Prediction } from './TraitPrediction.vue'
 import { api, ApiError } from '../api/client'
 const props = defineProps<{ topic: string; title: string }>()
@@ -157,8 +158,8 @@ async function run(action: 'list' | 'traits') {
     <div class="muted small">
       {{
         l(
-          '默认仅查看位点。可另外授权运行个人预测模型，每项核对 1 至 6 个位点。使用已验证的 GRCh37 或 GRCh38 参考和单样本 VCF，仅在本机或 NAS 读取。',
-          'Optional models use one to six markers. Review calls using a verified GRCh37 or GRCh38 reference and a single-sample VCF on your device or NAS.',
+          '默认仅查看位点。可另外授权运行个人预测模型，常规分析每项核对 1 至 6 个位点。身高大规模评分另行授权。使用已验证的 GRCh37 或 GRCh38 参考和单样本 VCF，仅在本机或 NAS 读取。',
+          'Standard models use one to six markers. Larger height scores require separate permission. Review calls using a verified GRCh37 or GRCh38 reference and a single-sample VCF on your device or NAS.',
         )
       }}
     </div>
@@ -224,6 +225,7 @@ async function run(action: 'list' | 'traits') {
           {{ l('分析所选特征', 'Analyze trait markers') }}
         </button>
       </div>
+      <TraitHeight v-if="topic === 'height' && id" :key="id" :profile="id" :disabled="busy" />
       <div v-if="busy" role="status">{{ l('正在核对本地数据…', 'Checking local records…') }}</div>
       <div v-else-if="!profiles.length && !error" class="notice">
         {{ l('暂无已授权档案。', 'No active profiles.') }}

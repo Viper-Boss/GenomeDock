@@ -2,7 +2,7 @@
 <script setup lang="ts">
 import { ref, shallowRef, computed, onBeforeUnmount, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { calibrate, limit, template } from './TraitChina'
+import { calibrate, limit, template, photoBenchmark } from './TraitChina'
 import { percent } from './TraitCalibration'
 const props = defineProps<{ scores: number[] }>()
 const { locale } = useI18n()
@@ -18,7 +18,10 @@ function reset() {
   error.value = false
   consent.value = false
 }
-watch(() => props.scores, reset)
+watch(() => props.scores, reset, { deep: true })
+function brier(x: { raw: number; upper: number; bounded: boolean }) {
+  return x.bounded ? '[' + x.raw.toFixed(5) + ' – ' + x.upper.toFixed(5) + ']' : x.raw.toFixed(5)
+}
 onBeforeUnmount(reset)
 function download() {
   const url = URL.createObjectURL(new Blob([JSON.stringify(template(), null, 2)], { type: 'application/json' }))
@@ -51,8 +54,8 @@ async function load(e: Event) {
     <div>
       {{
         l(
-          '福建汉族研究（235 人，24 位点检测）报告棕色虹膜推断准确率 99.6%。缺少本版模型分段实测数据，不能作为你的准确率。',
-          'A Fujian Han study (235 people, 24-marker assay) reported 99.6% accuracy for brown irises. It lacks matched score bands for this model. This figure cannot give your accuracy.',
+          '福建汉族研究（235 人，24 位点检测）报告棕色虹膜推断准确率 99.6%，AUC 为 0.923。公开摘要没有本版分段实测数据，无法据此校准你的分数。',
+          'A Fujian Han study (235 people, 24-marker assay) reported 99.6% accuracy for brown irises and an AUC of 0.923. The abstract lacks matched score bands for this model, so we cannot calibrate your score from it.',
         )
       }}
       · PMID 39382917
@@ -62,8 +65,8 @@ async function load(e: Event) {
       <div class="stack">
         <span>{{
           l(
-            '按最高分颜色分开，蓝或棕，分段左闭右开，末段包含 100%。每个非空段拟合和验证各至少 30 人。test_sse 填验证集原始最高分与命中值的平方误差之和。只在当前页面计算，不写入 PDF。',
-            'Separate blue and brown top calls. Bands include the lower edge and only the last includes 100%. Each used band requires ≥30 per split. test_sse sums squared errors of original winning scores vs observed hits on the holdout. Page only, excluded from PDF.',
+            '按最高分颜色分开，蓝或棕，分段左闭右开，末段包含 100%。每个非空段拟合和验证各至少 30 人。test_sse 填验证集原始最高分与命中值的平方误差之和。只有计数时填 null，程序会计算误差范围。只在当前页面计算，不写入 PDF。',
+            'Separate blue and brown top calls. Bands include the lower edge and only the last includes 100%. Each used band requires ≥30 per split. test_sse sums squared errors of original winning scores vs observed hits on the holdout. Use null for counts alone to bound the error. Page only, excluded from PDF.',
           )
         }}</span>
         <button class="btn sm" id="cn-template" @click="download">
@@ -95,11 +98,32 @@ async function load(e: Event) {
             {{ study.top === 'brown' ? l('棕色', 'Brown') : l('蓝色', 'Blue') }}</b
           >
           <span
-            >{{ l('独立验证人数', 'Holdout') }} {{ study.total }} · Brier {{ study.raw.toFixed(5) }} →
+            >{{ l('独立验证人数', 'Holdout') }} {{ study.total }} · Brier {{ brier(study) }} →
             {{ study.fitted.toFixed(5) }} {{ l('（越低越好）', '(lower is better)') }}</span
           >
+          <small v-if="study.bounded">{{
+            l(
+              '方括号给出原始误差的可能范围，只有拟合误差低于下界才算改善。',
+              'Brackets bound the original error. The fitted error must fall below the lower bound to count as an improvement.',
+            )
+          }}</small>
+          <details id="cn-bins">
+            <summary>{{ l('逐段查看验证结果', 'Inspect each holdout band') }}</summary>
+            <div v-for="bin in study.bins" :key="bin.lo" class="bin">
+              <b
+                >{{ bin.lo }}–{{ bin.hi === 100 ? '' : '<' }}{{ bin.hi }}% ·
+                {{ bin.improved ? l('通过误差检查', 'Passed error checks') : l('暂不采用', 'Withheld') }}</b
+              >
+              <span
+                >{{ l('拟合命中率', 'Fit') }} {{ percent(bin.rate) }} · {{ l('验证命中', 'Holdout') }}
+                {{ bin.correct }}/{{ bin.test }} · Wilson 95% {{ percent(bin.observed.low) }} –
+                {{ percent(bin.observed.high) }}</span
+              >
+              <span>Brier {{ brier(bin) }} → {{ bin.fitted.toFixed(5) }}</span>
+            </div>
+          </details>
           <div v-if="current" id="cn-current">
-            {{ l('对应分段的拟合命中率', 'Fitted band agreement') }} {{ percent(current.rate) }} ({{ current.hits }}/{{
+            {{ l('拟合组命中率', 'Fitted group agreement') }} {{ percent(current.rate) }} ({{ current.hits }}/{{
               current.n
             }}) · {{ l('验证命中', 'Observed') }} {{ current.correct }}/{{ current.test }} · Wilson 95%
             {{ percent(current.observed.low) }} – {{ percent(current.observed.high) }}
@@ -107,8 +131,8 @@ async function load(e: Event) {
           <div v-else>
             {{
               l(
-                '当前颜色或分数未覆盖，或验证误差未同时在总体与对应段下降。未应用校准。',
-                'Colour or score not covered, or no improvement both overall and in this band. Calibration withheld.',
+                '当前颜色或分数未覆盖，或未能确认总体、合并组和原分段的验证误差均下降。未应用校准。',
+                'Colour or score not covered, or improvement unconfirmed overall, in the pooled group or in this band. Calibration withheld.',
               )
             }}
           </div>
@@ -121,6 +145,43 @@ async function load(e: Event) {
           <button class="btn sm" @click="reset">{{ l('清除汇总', 'Clear aggregates') }}</button>
         </div>
         <span v-else>{{ l('尚无本地中国队列校准。', 'No local Chinese cohort calibration loaded.') }}</span>
+      </div>
+    </details>
+    <details id="cn-photo">
+      <summary>
+        {{ l('中国实测资料 · 为什么还不能直接校准？', 'Chinese study data · Why can’t we calibrate directly?') }}
+      </summary>
+      <div class="stack">
+        <b>{{
+          l(
+            '北京同仁医院 · 2,239 位对照患者双眼照片',
+            'Beijing Tongren Hospital · Both eyes of 2,239 clinical controls',
+          )
+        }}</b>
+        <div v-for="g in photoBenchmark.grades" :key="g.grade" class="grade">
+          <span>{{ l('等级', 'Grade') }} {{ g.grade }}</span>
+          <span class="track" aria-hidden="true"><span :style="{ width: percent(g.share) }"></span></span>
+          <span>{{ g.n }} {{ l('眼', 'eyes') }} · {{ percent(g.share) }}</span>
+        </div>
+        <span>{{
+          l(
+            '这 4,478 只眼的五级照片分布只描述该临床样本。同一人的两眼有关联，五级也不能换算成模型的三种颜色。缺少配对分数，未用于拟合。',
+            'These five photo grades describe 4,478 eyes in a clinical sample. Paired eyes are correlated. Grades cannot be mapped to the three model colours. No paired scores, excluded from fitting.',
+          )
+        }}</span>
+        <small
+          >© Zhang et al. (2021) · Front. Cell Dev. Biol. · 10.3389/fcell.2021.713209 · CC BY ·
+          {{ l('按表 1 计数重算占比', 'Shares recalculated from Table 1') }}</small
+        >
+        <span
+          >{{
+            l(
+              '另一项研究覆盖 17 个人群的 2,666 名成年男性，公开摘要给出的是模型预测分布，没有同分段照片命中数。',
+              'A separate study of 2,666 adult men in 17 populations reports prediction distributions in its abstract, without photo agreement counts by score band.',
+            )
+          }}
+          · PMID 31833288</span
+        >
       </div>
     </details>
   </div>
@@ -138,5 +199,28 @@ input[type='file'] {
 }
 summary {
   cursor: pointer;
+}
+.grade {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.65rem;
+  font-variant-numeric: tabular-nums;
+}
+.track,
+.track span {
+  display: block;
+  height: 0.55rem;
+  border-radius: 1rem;
+  background: var(--border);
+}
+.track span {
+  background: var(--primary, #4980d3);
+}
+.bin {
+  display: grid;
+  padding-block: 0.4rem;
+  border-bottom: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
 }
 </style>

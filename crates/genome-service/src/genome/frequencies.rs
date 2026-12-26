@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Versioned, aggregate-only population SNP panels. No network or file paths.
+pub(super) mod phased;
 use super::*;
 use genome_core::dictionary;
 use genome_storage::rusqlite::{params, Connection, OptionalExtension};
@@ -42,6 +43,10 @@ pub struct Panel {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     List,
+    Phased { panel_sha256: String },
+    PhasedStatus { panel_sha256: String },
+    PhasedTable { panel_sha256: String },
+    PhasedLinkage { panel_sha256: String, rsids: [String; 2] },
     Import { panel: Input, licensed: bool },
     Delete { id: String },
 }
@@ -260,6 +265,10 @@ pub(super) async fn get(app: &App, id: &str) -> AppResult<Panel> {
 }
 fn dispatch(db: &Connection, q: Request) -> AppResult<Value> {
     match q {
+        Request::PhasedLinkage { .. } => Err(invalid()), // Dispatched before taking the database lock.
+        Request::Phased { panel_sha256 } => phased::query(&panel_sha256, phased::Mode::Model),
+        Request::PhasedTable { panel_sha256 } => phased::query(&panel_sha256, phased::Mode::Table),
+        Request::PhasedStatus { panel_sha256 } => phased::query(&panel_sha256, phased::Mode::Status),
         Request::List => {
             let mut panels = builtins()?.to_vec();
             let mut stmt = db
@@ -312,6 +321,9 @@ fn dispatch(db: &Connection, q: Request) -> AppResult<Value> {
     }
 }
 pub async fn handle(app: &App, q: Request) -> AppResult<Value> {
+    if let Request::PhasedLinkage { panel_sha256, rsids } = q {
+        return phased::linkage(app, &panel_sha256, &rsids).await;
+    }
     app.db.call(move |db| dispatch(db, q)).await
 }
 

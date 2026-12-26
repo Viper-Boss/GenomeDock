@@ -50,6 +50,12 @@ pub enum Request {
         id: String,
         target: Target,
     },
+    HeightPgs {
+        id: String,
+        consent: bool,
+        research_only: bool,
+        model: String,
+    },
     TraitReport {
         // Older clients have permission for the first six topics only.
         #[serde(default)]
@@ -373,10 +379,18 @@ pub async fn handle(app: &App, q: Request) -> AppResult<Value> {
             predict: false,
             ..
         }
+        | HeightPgs { consent: false, .. }
+        | HeightPgs {
+            research_only: false, ..
+        }
         | TraitReport { consent: false, .. }
         | TraitReport { predict: false, .. }
         | Traits { consent: false, .. } => Err(AppError::new(ErrorCode::Forbidden)),
-        TraitReport { ref id, .. } | Traits { ref id, .. } | Open { ref id } | Browse { ref id, .. } => {
+        HeightPgs { ref id, .. }
+        | TraitReport { ref id, .. }
+        | Traits { ref id, .. }
+        | Open { ref id }
+        | Browse { ref id, .. } => {
             let _guard = SLOTS.try_acquire().map_err(|_| AppError::new(ErrorCode::Conflict))?;
             let profile = id.clone();
             let b = app.db.call(move |db| binding(db, &profile)).await?;
@@ -385,7 +399,14 @@ pub async fn handle(app: &App, q: Request) -> AppResult<Value> {
                 return Err(conflict());
             }
             let profile = id.clone();
-            let result = if let Traits {
+            let result = if let HeightPgs { ref model, .. } = q {
+                let path = super::height_models::height_model_path(app, model)?;
+                let report = super::traits::height_pgs::inspect(app, &src, model, path).await?;
+                if source(app, &b.vcf, &b.rid).await?.fingerprint != b.fingerprint {
+                    return Err(conflict());
+                }
+                report
+            } else if let Traits {
                 ref topic,
                 polygenic: true,
                 ..

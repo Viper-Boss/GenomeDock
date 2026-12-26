@@ -2,6 +2,7 @@
 //! Local-only genome workflow and bounded locus previews.
 pub mod explore;
 pub mod frequencies;
+pub mod height_models;
 pub mod kinship;
 pub mod personal;
 pub mod recombination;

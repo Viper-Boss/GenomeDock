@@ -171,6 +171,7 @@ fn all_markers_required_and_gd22_unchanged() {
         let joint = report.as_object_mut().unwrap().remove("joint").unwrap();
         assert_eq!(report, run(false, false));
         assert!(run(true, true).get("joint").is_none());
+        assert_eq!(joint["builtin"], false);
         assert_eq!(joint["pairs"], 88);
         assert_eq!(joint["n"], panel.markers[0].an);
         assert_eq!(joint["map_sha256"].as_str().unwrap().len(), 64);
@@ -229,4 +230,42 @@ fn authorization_complete_ordered_tables_and_valid_map_only() {
         map[2] = v;
         assert!(input.prepare(panel, &map).is_err());
     }
+}
+
+#[test]
+fn compiled_tables_preserve_observed_zeros_and_block_joint_inference() {
+    use frequencies::phased::{query, Mode};
+    let mut checked = 0;
+    let cm = (0..110).map(|i| i as f64 * 0.5).collect::<Vec<_>>();
+    for panel in frequencies::builtins().unwrap() {
+        let status = query(&panel.sha256, Mode::Status);
+        if panel.markers.len() != 110 || matches!(panel.population.as_str(), "AFR" | "AMR" | "EUR" | "EAS" | "SAS") {
+            assert!(status.is_err());
+            assert!(query(&panel.sha256, Mode::Table).is_err());
+            continue;
+        }
+        let status = status.unwrap();
+        checked += 1;
+        let table = query(&panel.sha256, Mode::Table).unwrap();
+        let mut input: Input = serde_json::from_value(table).unwrap();
+        assert_eq!(input.pairs.len(), 88);
+        assert_eq!(input.panel_sha256, panel.sha256);
+        assert_eq!(input.population, panel.population);
+        let zeros = input.pairs.iter().filter(|row| row.counts.contains(&0)).count();
+        assert!(zeros > 0);
+        assert_eq!(status["zero_pairs"], zeros);
+        assert_eq!(status["pairs"], 88);
+        assert_eq!(status["missing_pairs"], 0);
+        assert_eq!(status["inconsistent_pairs"], 0);
+        assert_eq!(status["available"], false);
+        assert!(query(&panel.sha256, Mode::Model).is_err());
+        assert!(input.prepare(panel, &cm).is_err());
+        // Synthetic, valid margins with the same labels are not a built-in snapshot.
+        let other = fixture().1;
+        if panel.sha256 == other.panel_sha256 {
+            input.pairs = other.pairs;
+            assert_eq!(input.prepare(panel, &cm).unwrap().summary["builtin"], false);
+        }
+    }
+    assert_eq!(checked, 52);
 }
