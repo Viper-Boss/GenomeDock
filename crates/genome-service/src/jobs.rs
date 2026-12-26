@@ -350,6 +350,8 @@ async fn output_target(app: &App, f: &FileRecord, req: &CreateJobRequest, defaul
 fn estimate_output(kind: JobKind, input: &FileRecord) -> u64 {
     let s = input.byte_size as f64;
     let factor = match (kind, input.format) {
+        (JobKind::Realign, FileFormat::Cram) => 15.0,
+        (JobKind::Realign, _) => 7.0,
         (JobKind::CramToBam, _) => 3.0,
         (JobKind::BamToCram, _) => 0.8,
         (JobKind::ToFastq, FileFormat::Cram) => 5.0,
@@ -560,6 +562,18 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
             // (indexing CRAM reads container boundaries only; no reference needed)
             output = Some(idx);
         }
+        JobKind::Realign => {
+            require_format(&f, &[Bam, Cram])?;
+            app.policy.check_existing(Path::new(&f.path))?;
+            let (rid, _) = checked_reference(app, &f, req, true).await?;
+            if let Some(name) = &req.output_name {
+                genome_core::paths::validate_file_name(name)?;
+            }
+            let out = output_target(app, &f, req, format!("{stem}.realigned.bam")).await?;
+            crate::transform::realign::prepare(app, req, &rid, &out, &mut params).await?;
+            output = Some(out);
+            progress_kind = ProgressKind::Unsupported;
+        }
         JobKind::CramToBam => {
             require_format(&f, &[Cram])?;
             let (rid, rpath) = checked_reference(app, &f, req, true).await?;
@@ -767,6 +781,7 @@ pub fn kind_title(k: JobKind) -> &'static str {
         JobKind::Quickcheck => "快速检查 Quickcheck",
         JobKind::Index => "创建索引 Index",
         JobKind::Faidx => "FASTA 索引 faidx",
+        JobKind::Realign => "跨参考重新比对 / Realign reads",
         JobKind::CramToBam => "CRAM → BAM",
         JobKind::BamToCram => "BAM → CRAM",
         JobKind::ToFastq => "提取 FASTQ",
@@ -1065,6 +1080,7 @@ impl Ctx {
             let engines = self.app.engines.read().await;
             let tools = json!({
                 "samtools":{"version":engines.samtools.version},
+                "minimap2":{"version":engines.minimap2.version},
                 "bcftools":{"version":engines.bcftools.version},
                 "bgzip":{"version":engines.bgzip.version},
                 "tabix":{"version":engines.tabix.version}
@@ -1439,6 +1455,9 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
         .ok_or_else(|| AppError::invalid("缺少文件", "missing file"))?;
     let f = crate::files::get(app, &file_id).await?;
     let input = app.policy.check_existing(Path::new(&f.path))?;
+    if kind == JobKind::Realign {
+        return crate::transform::realign::execute(ctx, input).await;
+    }
     if matches!(kind, JobKind::VcfNormalize | JobKind::VcfLiftover) {
         return crate::transform::execute(ctx, input).await;
     }
@@ -1877,6 +1896,7 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
         }
         JobKind::ReferenceImport
         | JobKind::Extract
+        | JobKind::Realign
         | JobKind::VcfNormalize
         | JobKind::VcfLiftover
         | JobKind::VcfStats

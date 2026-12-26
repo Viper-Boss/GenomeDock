@@ -11,6 +11,7 @@ each keeps its own license. Their license texts are shipped in
 | Component | Version | License | Source |
 |---|---|---|---|
 | BCFtools | 1.24 | MIT/Expat | https://github.com/samtools/bcftools |
+| Minimap2 | 2.31 | MIT | https://github.com/lh3/minimap2 |
 | Samtools | 1.24 | MIT/Expat | https://github.com/samtools/samtools |
 | HTSlib (bgzip, tabix, linked into samtools and bcftools) | 1.24 | MIT/Expat + modified 3-clause BSD | https://github.com/samtools/htslib |
 | aria2 (Windows build) | 1.37.0 | GPL-2.0-or-later with OpenSSL exception | https://github.com/aria2/aria2 |

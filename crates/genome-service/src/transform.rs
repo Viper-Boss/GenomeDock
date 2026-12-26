@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Local VCF transformations. Each external process sees only fixed-named
 //! snapshots in a private staging directory, never paths supplied as options.
+pub(crate) mod realign;
 use crate::{
     jobs::{self, CreateJobRequest, Ctx, FResult, Fail},
     references, App,

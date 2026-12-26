@@ -93,6 +93,7 @@ str_enum!(
         SamToBam = "sam_to_bam",
         VcfBgzip = "vcf_bgzip",
         VcfStats = "vcf_stats",
+        Realign = "realign",
         VcfNormalize = "vcf_normalize",
         VcfLiftover = "vcf_liftover",
         VcfFilter = "vcf_filter",
@@ -126,6 +127,7 @@ impl JobKind {
                 | JobKind::VcfBgzip
                 | JobKind::VcfStats
                 | JobKind::VcfFilter
+                | JobKind::Realign
                 | JobKind::VcfNormalize
                 | JobKind::VcfLiftover
                 | JobKind::Stats
@@ -147,6 +149,7 @@ impl JobKind {
                 | JobKind::SamToBam
                 | JobKind::VcfBgzip
                 | JobKind::VcfFilter
+                | JobKind::Realign
                 | JobKind::VcfNormalize
                 | JobKind::VcfLiftover
                 | JobKind::Extract
