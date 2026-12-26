@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Local GTF exon index. GTF coordinates are 1-based inclusive. IGV alone
 //! receives zero-based, half-open intervals. A label never proves an M5.
+pub mod gencode;
 use crate::{
     jobs::{Ctx, FResult},
     references, App,
@@ -45,7 +46,7 @@ fn invalid() -> AppError {
 fn mismatch() -> AppError {
     AppError::new(ErrorCode::ReferenceMismatch)
 }
-fn token(s: &str) -> bool {
+pub(crate) fn token(s: &str) -> bool {
     !s.is_empty() && s.len() <= 160 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.:+-()/".contains(&b))
 }
 fn hex_id(s: &str) -> bool {
@@ -57,7 +58,7 @@ fn path(base: &Path, id: &str) -> AppResult<PathBuf> {
     }
     Ok(base.join(format!("genes-{id}.sqlite")))
 }
-fn open(base: &Path, id: &str) -> AppResult<(Connection, Value)> {
+pub(crate) fn open(base: &Path, id: &str) -> AppResult<(Connection, Value)> {
     let p = path(base, id)?;
     if !p.is_file() || p.is_symlink() {
         return Err(AppError::not_found());
@@ -286,17 +287,23 @@ fn build(
     let genes: i64 = tx
         .query_row("SELECT count(*) FROM genes", [], |r| r.get(0))
         .map_err(AppError::internal)?;
-    let id = hex::encode(Sha256::digest(format!("{}:{sha}", spec.reference_id)));
+    let id = index_id(&spec.reference_id, &sha);
     let meta = json!({"id":id,"reference_id":spec.reference_id,"sha256":sha,"verified_checksum":spec.sha256.is_some(),"release":spec.release,"assembly":spec.assembly,"genes":genes,"exons":count,"skipped_exons":skipped,"imported":crate::now()});
     tx.execute("INSERT INTO meta VALUES (?)", [meta.to_string()])
         .map_err(AppError::internal)?;
     tx.commit().map_err(AppError::internal)?;
     Ok(meta)
 }
+fn index_id(rid: &str, sha: &str) -> String {
+    hex::encode(Sha256::digest(format!("{rid}:{sha}")))
+}
 pub(crate) async fn import(ctx: &Ctx) -> FResult<Value> {
     let spec: Import =
         serde_json::from_value(ctx.job.params["request"]["gene_import"].clone()).map_err(|_| invalid())?;
     let p = spec.check(&ctx.app).await?;
+    index(ctx, spec, p).await
+}
+async fn index(ctx: &Ctx, spec: Import, p: PathBuf) -> FResult<Value> {
     let rows = references::contigs(&ctx.app, &spec.reference_id).await?;
     let total = p.metadata()?.len().max(1);
     let done = Arc::new(AtomicU64::new(0));
