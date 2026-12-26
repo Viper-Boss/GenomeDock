@@ -93,9 +93,9 @@ async function run(action: 'list' | 'traits') {
         r.rows.length !==
           (props.topic === 'blood'
             ? 3
-            : ['earwax', 'lactose'].includes(props.topic)
+            : ['earwax', 'lactose', 'height'].includes(props.topic)
               ? 1
-              : props.topic === 'texture'
+              : ['texture', 'skin', 'alcohol'].includes(props.topic)
                 ? 2
                 : predict.value
                   ? 6

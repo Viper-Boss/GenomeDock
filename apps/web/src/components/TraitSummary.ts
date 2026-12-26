@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { eyeBand, percent } from './TraitCalibration'
 import { validPrediction, type Prediction } from './TraitPrediction.vue'
 import { topics } from '../views/TraitsLibrary'
 
@@ -21,6 +22,9 @@ const markers: Record<string, string[]> = {
   texture: ['rs3827760', 'rs11803731'],
   earwax: ['rs17822931'],
   lactose: ['rs4988235'],
+  height: ['rs1042725'],
+  skin: ['rs1426654', 'rs16891982'],
+  alcohol: ['rs671', 'rs1229984'],
 }
 const failures = ['quality', 'duplicate', 'missing', 'genotype', 'contig', 'mismatch']
 // Only the presentation fields below reach the renderer. Never pass through a
@@ -97,16 +101,31 @@ export function summarize(reports: TraitResult[], en: boolean, now = new Date())
       if (p.scores && called !== expected) throw Error('Incomplete iris')
       const names = en ? ['Blue', 'Intermediate', 'Brown'] : ['蓝色', '中间色', '棕色']
       const winner = p.scores?.findIndex((x) => x >= 0.7) ?? -1
+      const band = eyeBand(p.scores)
       const scores = p.scores?.map((x, i) => names[i] + ' ' + (x * 100).toFixed(1) + '%').join('  ·  ')
       return {
         ...common,
         summary: p.scores ? (names[winner] ?? l('没有明显倾向', 'Inconclusive')) : unknown,
         detail:
           (scores ? scores + '\n' : '') +
-          l(
-            '70% 为显示阈值。主要基于欧洲研究，部分示例有差异。得分不代表个人准确率。',
-            '70% display threshold. Mainly European studies. Some examples differ. Scores do not measure personal accuracy.',
-          ),
+          (band
+            ? 'EUREYE ' +
+              band.range +
+              ' · ' +
+              band.hits +
+              '/' +
+              band.n +
+              ' (' +
+              percent(band.rate) +
+              ') ' +
+              l(
+                '欧洲队列实测一致。仅分组参考，不代表个人准确率。',
+                'agreement in Europe. Group only, not personal accuracy.',
+              )
+            : l(
+                '70% 为显示阈值。当前结果不提供分段校准。得分不代表个人准确率。',
+                '70% display threshold. No cohort estimate here. Scores do not measure personal accuracy.',
+              )),
         source: 'IrisPlex   /   PMID 20947461 · 21813346',
       }
     }
@@ -139,6 +158,12 @@ export function summarize(reports: TraitResult[], en: boolean, now = new Date())
     }
     if (p.reason === null && called !== expected) throw Error('Incomplete marker set')
     const terms: Record<string, [string, string]> = {
+      height: [l('人群身高关联', 'Height association'), 'HMGA2   /   PMID 17767157'],
+      skin: [l('皮肤黑色素指数关联', 'Skin pigmentation association'), 'SLC24A5 · SLC45A2   /   PMC4014568'],
+      alcohol: [
+        l('乙醇与乙醛代谢', 'Ethanol and acetaldehyde'),
+        'ALDH2 · ADH1B   /   PMID 23909789 · 3885259 · 6378668',
+      ],
       texture: [l('发丝粗细与卷曲', 'Thickness and curl'), 'EDAR · TCHH   /   PMID 18704500 · PMC2775823'],
       earwax: [l('干湿类型关联', 'Wet and dry patterns'), 'ABCC11   /   PMID 16444273'],
       lactose: [l('成年乳糖酶活性', 'Adult lactase activity'), 'MCM6 · LCT   /   PMID 11788828 · 17159977'],

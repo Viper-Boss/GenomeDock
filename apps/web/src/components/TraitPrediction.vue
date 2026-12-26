@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
+import { calibrationBins, eyeBand, percent } from './TraitCalibration'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 const props = defineProps<{ topic: string; prediction: Prediction }>()
@@ -24,6 +25,7 @@ const eye = computed(() => {
   const winner = s.findIndex((x) => x >= 0.7)
   return winner < 0 ? l('没有明显倾向', 'Inconclusive') : colors.value[winner]
 })
+const band = computed(() => eyeBand(props.prediction.scores))
 const shade = computed(() => props.prediction.pigment)
 </script>
 <script lang="ts">
@@ -38,7 +40,7 @@ export interface Prediction {
 }
 export function validPrediction(topic: string, p?: Prediction): boolean {
   if (!p || typeof p !== 'object') return false
-  if (['texture', 'earwax', 'lactose'].includes(topic))
+  if (['texture', 'earwax', 'lactose', 'height', 'skin', 'alcohol'].includes(topic))
     return (
       (p.reason === null || p.reason === 'insufficient' || p.reason === 'conflict' || p.reason === 'unsupported') &&
       [p.summary_zh, p.summary_en].every((v) => typeof v === 'string' && v.length > 0 && v.length <= 400)
@@ -76,7 +78,7 @@ export function validPrediction(topic: string, p?: Prediction): boolean {
   <section id="trait-estimate" class="estimate stack" aria-live="polite">
     <header class="row wrap">
       <b>{{
-        ['texture', 'lactose', 'earwax'].includes(topic)
+        ['texture', 'lactose', 'earwax', 'height', 'skin', 'alcohol'].includes(topic)
           ? l('个人位点解读', 'Marker interpretation')
           : l('个人预测', 'Personal estimate')
       }}</b>
@@ -118,12 +120,40 @@ export function validPrediction(topic: string, p?: Prediction): boolean {
             )
           }}
         </div>
+        <div v-if="band" class="cohort stack" id="eye-calibration">
+          <b>{{ l('EUREYE 欧洲队列 · 最高分分段校准', 'EUREYE Europe · top-score calibration') }}</b>
+          <div>
+            {{ l('所在分段', 'Score band') }} {{ band.range }} · {{ l('与实测一致', 'Observed agreement') }}
+            {{ band.hits }} / {{ band.n }} ({{ percent(band.rate) }})
+          </div>
+          <small
+            >{{ l('分段比例的 95% Wilson 区间', '95% Wilson interval for this group') }} {{ percent(band.low) }} –
+            {{ percent(band.high) }}</small
+          >
+          <details>
+            <summary>{{ l('查看全部分段和样本范围', 'Show all bands and coverage') }}</summary>
+            <p>
+              {{
+                l(
+                  '7 个欧洲地区共 3,840 人，2,975 人达到 70% 阈值。合并了相邻命中率倒置的分段。蓝色和棕色合计，不用于中间色。',
+                  'Across seven European sites, 2,975 of 3,840 reached 70%. Adjacent bands with reversed rates were pooled. Blue and brown combined. No intermediate estimates.',
+                )
+              }}
+            </p>
+            <div class="band" v-for="b in calibrationBins" :key="b.lo" :class="{ selected: b.lo === band.lo }">
+              <span>{{ b.range }}</span
+              ><span>{{ b.hits }} / {{ b.n }}</span
+              ><b>{{ percent(b.rate) }}</b>
+            </div>
+            <small>Walsh et al. · PMID 21813346 · Table 2</small>
+          </details>
+        </div>
       </template>
       <div>
         {{
           l(
-            '主要依据欧洲人群研究。本软件按公开系数重算，部分得分与论文示例存在差异，尚未完成人群校准。分数不代表个人准确率。',
-            'Based largely on European cohorts. Some scores computed from published coefficients differ from the examples. Uncalibrated scores do not measure personal accuracy.',
+            '部分公开示例与本地模型得分有差异。欧洲队列比例不是个人准确率。小规模外部样本未显示校准改善，保留原始三类得分，不跨人群套用。',
+            'Some published examples differ. Cohort rates do not give personal accuracy. A small external check showed no improvement. Original scores are retained without transfer to other populations.',
           )
         }}
       </div>
@@ -227,6 +257,25 @@ export function validPrediction(topic: string, p?: Prediction): boolean {
 }
 .track span {
   background: var(--primary);
+}
+.cohort {
+  padding: 14px;
+  background: var(--card-2);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.cohort summary {
+  cursor: pointer;
+  color: var(--primary);
+}
+.cohort .band {
+  grid-template-columns: 1fr 1fr auto;
+  padding: 4px 0;
+  font-variant-numeric: tabular-nums;
+}
+.selected {
+  font-weight: 700;
+  color: var(--primary);
 }
 .scale {
   position: relative;

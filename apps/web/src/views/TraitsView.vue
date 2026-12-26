@@ -3,7 +3,22 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { ArrowRight, BookOpen, Check, Dna, Droplet, Eye, Palette, Waves, Ear, Milk, FileDown } from 'lucide-vue-next'
+import {
+  ArrowRight,
+  BookOpen,
+  Check,
+  Dna,
+  Droplet,
+  Eye,
+  Palette,
+  Waves,
+  Ear,
+  Milk,
+  Ruler,
+  Sun,
+  FlaskConical,
+  FileDown,
+} from 'lucide-vue-next'
 import TraitReport from '../components/TraitReport.vue'
 import TraitAnalysis from '../components/TraitAnalysis.vue'
 import { topics, type Bilingual } from './TraitsLibrary'
@@ -12,7 +27,17 @@ const { locale } = useI18n()
 const router = useRouter()
 const l = (zh: string, en: string) => (locale.value === 'en' ? en : zh)
 const translate = (pair: Bilingual) => l(...pair)
-const icons = { blood: Droplet, hair: Palette, eyes: Eye, texture: Waves, earwax: Ear, lactose: Milk }
+const icons = {
+  blood: Droplet,
+  hair: Palette,
+  eyes: Eye,
+  texture: Waves,
+  earwax: Ear,
+  lactose: Milk,
+  height: Ruler,
+  skin: Sun,
+  alcohol: FlaskConical,
+}
 const topic = ref(topics[0])
 const index = ref(0)
 const reporting = ref(false)
@@ -39,7 +64,7 @@ function select(item: (typeof topics)[number]) {
         <p>
           {{
             l(
-              '选择一个特征，对照图例了解遗传和环境的影响。默认不读取个人样本。单项分析和六项综合报告分别授权。',
+              '选择一个特征，对照图例了解遗传和环境的影响。默认不读取个人样本。单项分析和九项综合报告分别授权。',
               'Choose a trait to explore how genes and environment interact. Personal marker analysis is optional and requires an authorized profile.',
             )
           }}
@@ -134,6 +159,51 @@ function select(item: (typeof topics)[number]) {
                 <path d="M111 75l17-29h34l17 29-17 29h-34Z" fill="#20a798" />
               </g>
               <path v-if="index" d="M95 75h20m-10-10v20" stroke="var(--deep)" stroke-width="3" />
+            </g>
+            <g v-else-if="topic.id === 'height'">
+              <rect
+                v-for="(h, i) in [59, 76, 93, 71, 101]"
+                :key="i"
+                :x="26 + 34 * i"
+                :y="130 - h"
+                width="22"
+                :height="h"
+                rx="5"
+                :fill="i % 2 ? '#16a394' : '#5387db'"
+              />
+              <path v-if="index" d="M10 50H200" stroke="var(--deep)" stroke-width="3" stroke-dasharray="6 4" />
+            </g>
+            <g v-else-if="topic.id === 'skin'">
+              <rect x="16" y="29" width="178" height="96" rx="22" fill="#ecb69b" opacity="0.55" />
+              <circle
+                v-for="i in index ? 48 : 14"
+                :key="i"
+                :cx="30 + ((i * 53) % 148)"
+                :cy="42 + ((i * 37) % 69)"
+                r="4"
+                fill="#975435"
+              />
+            </g>
+            <g v-else-if="topic.id === 'alcohol'">
+              <path d="M30 76H180" stroke="#8a9bbb" stroke-width="4" />
+              <path
+                :d="index ? 'M127 69l9 7-9 7' : 'M55 69l9 7-9 7'"
+                fill="none"
+                stroke="var(--deep)"
+                stroke-width="4"
+              />
+              <circle
+                v-for="i in [0, 1, 2]"
+                :key="i"
+                :cx="32 + i * 73"
+                cy="76"
+                r="20"
+                :fill="i === index + 1 ? '#0a968b' : '#5683d3'"
+                :opacity="i === index || i === index + 1 ? 1 : 0.35"
+              />
+              <text :x="index ? 141 : 68" y="42" text-anchor="middle" fill="var(--deep)" font-weight="600">
+                {{ index ? 'ALDH2' : 'ADH1B' }}
+              </text>
             </g>
             <g v-else :stroke="sample.tint ?? 'var(--deep)'" stroke-linecap="round" fill="none">
               <path
