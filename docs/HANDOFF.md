@@ -216,3 +216,7 @@ pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build
 ## 本地研究预览
 
 #33 合并到 c0a39cf，main 的 CI、代码扫描和 Packages 已通过。后续档案迁移 003 会更新本地数据库，试用前备份应用数据，旧版不读取较新 schema。不要把用户数据库或报告放入仓库。个人档案与亲子比对独立授权。测试时用合成样本并安装 samtools、BCFtools。参阅[验证矩阵](INCREMENTAL.md)和[研究边界](USER_GUIDE.md#亲子比对与本地-pdf)。未做真实人群验证，禁止从共享计数推断身份或亲子概率。
+
+## 频率库、指数和个人位点
+
+#34 已合入 main（a89ab3c）。升级至迁移 004 前请备份数据库。内置表编译进服务，自定义表保存在 SQLite。审查时核对[计数来源](FREQUENCIES.md)、[完整面板限制](USER_GUIDE.md#亲权指数与频率库)及[合成例验证](INCREMENTAL.md)。Linux 配有 samtools 和 BCFtools 时运行真实工具测试。使用合成 VCF，勿提交本机参考序列、个人样本、报告或数据库。
