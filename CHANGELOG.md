@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Browse phased 1000 Genomes counts across 26 cohorts. Use eligible pairs with a verified map and inspect zero cells that block full-panel research.
+- Compare Chinese iris photo studies and validate authorized local aggregates with held-out error bounds. No Chinese calibration curve is assumed.
+- Add separate opt-in height scores for PGS002803 (GRCh37) and PGS002748 (GRCh38). Incomplete genotypes show coverage and bounds only.
+
 - Add an opt-in GD110 joint research estimate with 88 cohort-matched adjacent pair counts, one-click GRCh37/38 recombination maps and a separate PDF section.
 - Support browser-only evaluation of authorized Chinese iris cohort aggregates. No Chinese calibration curve is bundled.
 - Add a four-site height contrast and three-site skin lightness model. The expanded nine-topic PDF checks 24 unique sites with separate consent.
