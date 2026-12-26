@@ -2,6 +2,8 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import GenomeRing from './GenomeRing.vue'
+import { ringLimit } from './GenomeRing'
 import type { Coverage } from './genomeSummary'
 import type { FileRecord } from '../api/types'
 import { api, errorText } from '../api/client'
@@ -25,6 +27,21 @@ const rows = computed(() => {
   const main = props.rows.filter((x) => /^(chr)?([1-9]|1[0-9]|2[0-2]|X|Y|M|MT)$/.test(x.name))
   return all.value || !main.length ? props.rows : main
 })
+const ring = ref(false)
+const canRing = computed(
+  () => rows.value.length <= ringLimit && rows.value.every((r) => Number.isSafeInteger(r.end) && r.end > 0),
+)
+watch(
+  canRing,
+  (ok) => {
+    if (!ok) ring.value = false
+  },
+  { flush: 'sync' },
+)
+function pick(chr: string, position: number) {
+  selected.value = chr
+  start.value = position
+}
 const page = ref(0)
 const pageSize = 96
 const shown = computed(() => rows.value.slice(page.value * pageSize, (page.value + 1) * pageSize))
@@ -137,7 +154,10 @@ async function request(mode: 'density' | 'tiles') {
     </div>
     <template v-if="visible">
       <div class="row wrap">
-        <select class="select" :aria-label="l('图示指标', 'Map metric')" v-model="metric">
+        <button class="btn sm ring-toggle" :disabled="!canRing" :aria-pressed="ring" @click="ring = !ring">
+          {{ ring ? l('条形图', 'Bar view') : l('环形图', 'Circular view') }}
+        </button>
+        <select v-if="!ring" class="select" :aria-label="l('图示指标', 'Map metric')" v-model="metric">
           <option value="depth">{{ l('平均深度', 'Mean depth') }}</option>
           <option value="breadth">{{ l('覆盖广度', 'Breadth') }}</option>
           <option v-if="density" value="density">{{ l('变异记录密度', 'VCF record density') }}</option>
@@ -152,37 +172,58 @@ async function request(mode: 'density' | 'tiles') {
           {{ l('读取变异密度', 'Load variant density') }}
         </button>
       </div>
-      <div class="legend small row wrap">
-        <span>{{ l('长度按比例，颜色越深数值越高', 'Length to scale. Darker indicates higher values.') }}</span
-        ><span class="spacer" />0 <i v-for="k in 5" :key="k" :style="{ background: tone((k * max) / 5) }" />{{
-          format(max)
-        }}{{ suffix }}
-      </div>
-      <div v-if="rows.length > pageSize" class="row wrap small">
-        <button class="btn sm" :disabled="page === 0" @click="page--">{{ l('上一页', 'Previous page') }}</button>
-        {{ page + 1 }} / {{ Math.ceil(rows.length / pageSize) }}
-        <button class="btn sm" :disabled="(page + 1) * pageSize >= rows.length" @click="page++">
-          {{ l('下一页', 'Next page') }}
-        </button>
-      </div>
-      <div class="grid">
-        <button
-          v-for="r in shown"
-          :key="r.name"
-          class="strip"
-          :class="{ chosen: r.name === active.name }"
-          :aria-pressed="r.name === active.name"
-          @click="selected = r.name"
-          :title="r.name + ' · ' + format(r.end) + ' bp'"
-        >
-          <b>{{ r.name }}</b>
-          <span class="rail"
-            ><i :style="{ width: (100 * r.end) / maxLength + '%', background: tone(value(r)) }"
-          /></span>
-          <span>{{ value(r) === null ? '—' : format(value(r)!) + suffix }}</span>
-        </button>
-      </div>
-      <small v-if="metric === 'density'" class="muted">{{
+      <small class="muted" v-if="!canRing"
+        >{{ l('环形图最多展示 ', 'The circular view supports up to ') }}{{ ringLimit
+        }}{{
+          l(
+            ' 条已知长度的序列。请取消“全部序列”或改用分页条形图。',
+            ' sequences of known length. Clear “All sequences” or use the paginated bars.',
+          )
+        }}</small
+      >
+      <GenomeRing
+        v-if="ring && canRing"
+        :rows="rows"
+        :active="active"
+        :start="start"
+        :ready="ready"
+        :density="density"
+        @pick="pick"
+        @open="(name, range) => emit('open', name, range)"
+      />
+      <template v-else>
+        <div class="legend small row wrap">
+          <span>{{ l('长度按比例，颜色越深数值越高', 'Length to scale. Darker indicates higher values.') }}</span
+          ><span class="spacer" />0 <i v-for="k in 5" :key="k" :style="{ background: tone((k * max) / 5) }" />{{
+            format(max)
+          }}{{ suffix }}
+        </div>
+        <div v-if="rows.length > pageSize" class="row wrap small">
+          <button class="btn sm" :disabled="page === 0" @click="page--">{{ l('上一页', 'Previous page') }}</button>
+          {{ page + 1 }} / {{ Math.ceil(rows.length / pageSize) }}
+          <button class="btn sm" :disabled="(page + 1) * pageSize >= rows.length" @click="page++">
+            {{ l('下一页', 'Next page') }}
+          </button>
+        </div>
+        <div class="grid">
+          <button
+            v-for="r in shown"
+            :key="r.name"
+            class="strip"
+            :class="{ chosen: r.name === active.name }"
+            :aria-pressed="r.name === active.name"
+            @click="selected = r.name"
+            :title="r.name + ' · ' + format(r.end) + ' bp'"
+          >
+            <b>{{ r.name }}</b>
+            <span class="rail"
+              ><i :style="{ width: (100 * r.end) / maxLength + '%', background: tone(value(r)) }"
+            /></span>
+            <span>{{ value(r) === null ? '—' : format(value(r)!) + suffix }}</span>
+          </button>
+        </div>
+      </template>
+      <small v-if="ring ? density : metric === 'density'" class="muted">{{
         l(
           '每百万碱基的 VCF 索引记录数，含过滤记录，不代表个人携带数。未匹配或无统计显示 —。',
           'Index records per Mb including filtered entries. Not a genotype count. Dashes indicate unavailable or incompatible data.',
