@@ -114,6 +114,9 @@ async fn realign_local() {
             target_reference_id: Some(target.clone()),
             ..Default::default()
         };
+        if matches!(name, "paired.bam" | "single.cram") {
+            exercise(&app, &req, &seq, &digest, &dir, name == "paired.bam").await;
+        }
         let mut wrong = req.clone();
         wrong.reference_id = Some(target.clone());
         assert!(jobs::create(&app, wrong).await.is_err());
@@ -259,5 +262,131 @@ async fn realign_local() {
             .file_name()
             .to_string_lossy()
             .starts_with(".realign-part-")));
+    }
+}
+
+async fn exercise(app: &Arc<App>, req: &CreateJobRequest, seq: &str, digest: &str, dir: &Path, paired: bool) {
+    use genome_core::model::WorkflowState;
+    use genome_service::{genome, workflows};
+    let id = req.file_id.clone().unwrap();
+    let mut cfg = workflows::StartWorkflowRequest {
+        file_id: id.clone(),
+        template_id: genome::TEMPLATE.into(),
+        reference_id: req.reference_id.clone(),
+        ..Default::default()
+    };
+    let plan = genome::preview(app, &cfg).await.unwrap();
+    assert_eq!(plan["steps"][1], "index");
+    let window = || genome::Window {
+        chrom: "old".into(),
+        start: 91,
+        end: 305,
+        reference_id: req.reference_id.clone().unwrap(),
+        vcf_id: None,
+    };
+    assert!(genome::window(app, &id, window()).await.is_err());
+    for mode in 0..=u8::from(paired) {
+        if mode == 1 {
+            cfg.target_reference_id = req.target_reference_id.clone();
+            cfg.resumable = true;
+            let dest = dir.join("wgs");
+            fs::create_dir(&dest).unwrap();
+            cfg.output_dir = Some(dest.to_string_lossy().to_string());
+            assert!(workflows::start(app, cfg.clone()).await.is_err());
+            cfg.confirm_realign = true;
+        }
+        let wf = workflows::start(app, cfg.clone()).await.unwrap();
+        let mut prior = None;
+        if paired && mode == 0 {
+            // Cancel once the index is committed, then verify that it is not replaced.
+            prior = tokio::time::timeout(Duration::from_secs(25), async {
+                loop {
+                    let w = workflows::get(app, &wf.id).await.unwrap();
+                    if w.steps[1].state == WorkflowState::Completed {
+                        break w.steps[1].job_id.clone();
+                    }
+                    assert_ne!(w.state, WorkflowState::Failed, "{:?}", w.error_message);
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(prior.is_some());
+            let stopped = workflows::cancel(app, &wf.id).await.unwrap();
+            assert_eq!(stopped.state, WorkflowState::Cancelled);
+            tokio::time::timeout(Duration::from_secs(15), async {
+                while workflows::resume(app, &wf.id).await.is_err() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+        let done = tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let w = workflows::get(app, &wf.id).await.unwrap();
+                if !matches!(w.state, WorkflowState::Running | WorkflowState::Pending) {
+                    break w;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(done.state, WorkflowState::Completed, "{:?}", done.error_message);
+        if prior.is_some() {
+            assert_eq!(prior, done.steps[1].job_id);
+        }
+        let input = if mode == 1 {
+            done.steps[1].output_file_id.as_ref().unwrap()
+        } else {
+            &id
+        };
+        for step in &done.steps[2..] {
+            let j = jobs::get(app, step.job_id.as_deref().unwrap()).await.unwrap();
+            assert_eq!(j.input_file_id.as_ref(), Some(input));
+            let result = j.result.unwrap();
+            if j.kind == JobKind::Stats {
+                assert!(result["depth_bins"][0].as_u64().unwrap() > 0)
+            }
+            if j.kind == JobKind::Coverage {
+                assert_eq!(result["rows"][0]["name"], if mode == 0 { "old" } else { "new" });
+                assert_eq!(result["rows"][0]["cov_bases"], if paired { 300 } else { 150 });
+            }
+        }
+    }
+    let frame = genome::window(app, &id, window()).await.unwrap();
+    assert_eq!(frame["reads"], 1);
+    assert_eq!(frame["locus"], "old:91-305");
+    let mut bad = window();
+    bad.end = 50000;
+    assert!(genome::window(app, &id, bad).await.is_err());
+    let mut wrong = window();
+    wrong.reference_id = req.target_reference_id.clone().unwrap();
+    assert!(genome::window(app, &id, wrong).await.is_err());
+    if paired {
+        let bcf = genome_service::vcf::engine(app).await.unwrap();
+        let v = dir.join("example.vcf");
+        let gz = dir.join("example.vcf.gz");
+        fs::write(&v,format!("##fileformat=VCFv4.2\n##contig=<ID=old,length=2000,md5={digest}>\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\nold\t151\tsecret\t{}\tAC\t60\tPASS\t.\n",&seq[150..151])).unwrap();
+        assert!(Command::new(&bcf)
+            .args(["view", "-Oz", "-o"])
+            .arg(&gz)
+            .arg(&v)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new(&bcf)
+            .args(["index", "-t"])
+            .arg(&gz)
+            .status()
+            .unwrap()
+            .success());
+        let file = files::register(app, &gz.to_string_lossy(), true).await.unwrap();
+        let mut q = window();
+        q.vcf_id = Some(file.id);
+        let view = genome::window(app, &id, q).await.unwrap();
+        assert_eq!(view["variants"]["features"][0]["start"], 150);
+        assert!(!view.to_string().contains("secret"));
     }
 }

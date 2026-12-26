@@ -60,7 +60,7 @@ pub fn find_index(path: &Path, format: FileFormat) -> Option<PathBuf> {
     cands.into_iter().map(PathBuf::from).find(|p| p.is_file())
 }
 
-fn mtime(meta: &std::fs::Metadata) -> Option<String> {
+pub(crate) fn mtime(meta: &std::fs::Metadata) -> Option<String> {
     let t = meta.modified().ok()?;
     let dt: chrono::DateTime<chrono::Utc> = t.into();
     Some(dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))

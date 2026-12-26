@@ -4,7 +4,7 @@ use super::*;
 use crate::settings::{PerformanceSettings, KEY_PERFORMANCE};
 
 #[derive(Clone, Copy, Debug, serde::Serialize)]
-pub(super) struct Plan {
+pub(crate) struct Plan {
     pub threads: u32,
     pub sort_mib: u32,
     pub batch_mb: u32,
@@ -14,17 +14,20 @@ pub(super) struct Plan {
 
 impl Plan {
     pub async fn for_job(ctx: &Ctx, bases: u64) -> AppResult<Self> {
+        Self::preview(&ctx.app, bases, ctx.threads()).await
+    }
+    pub(crate) async fn preview(app: &App, bases: u64, threads: u32) -> AppResult<Self> {
         let mut sys = sysinfo::System::new();
         sys.refresh_memory();
         let mut free = sys.available_memory();
         if let Some(cg) = sys.cgroup_limits() {
             free = free.min(cg.free_memory);
         }
-        let settings: PerformanceSettings = ctx.app.get_setting(KEY_PERFORMANCE).await?;
+        let settings: PerformanceSettings = app.get_setting(KEY_PERFORMANCE).await?;
         let cores = std::thread::available_parallelism()
             .map(|n| n.get() as u32)
             .unwrap_or(1);
-        let cap = ctx.threads().min(settings.effective_threads(None));
+        let cap = threads.min(settings.effective_threads(None));
         Self::size(free >> 20, bases, cores, settings.cpu_jobs, cap)
     }
 

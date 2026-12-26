@@ -280,6 +280,15 @@ pub async fn remove_file(State(s): State<ApiState>, Path(id): Path<String>) -> A
     ))
 }
 
+pub async fn genome_window(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+    Json(req): Json<genome_service::genome::Window>,
+) -> Result<Response, ApiError> {
+    let data = genome_service::genome::window(&s.app, &id, req).await?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
+}
+
 pub async fn query_vcf(
     State(s): State<ApiState>,
     Path(id): Path<String>,
@@ -833,6 +842,13 @@ pub async fn run_tool(
 }
 
 // ---------------------------------------------------------------- workflows
+
+pub async fn genome_preview(
+    State(s): State<ApiState>,
+    Json(req): Json<workflows::StartWorkflowRequest>,
+) -> ApiResult<Value> {
+    Ok(Json(genome_service::genome::preview(&s.app, &req).await?))
+}
 
 pub async fn workflow_templates() -> ApiResult<Vec<workflows::WorkflowTemplate>> {
     Ok(Json(workflows::templates()))

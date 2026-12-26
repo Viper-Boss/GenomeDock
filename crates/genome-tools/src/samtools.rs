@@ -223,6 +223,42 @@ pub fn parse_stats_sn(text: &str) -> BTreeMap<String, f64> {
         .collect()
 }
 
+/// samtools stats -c 1,1000,1 (default). Only report observed COV
+/// positions. Never infer uncovered bases by subtracting a different scope.
+pub fn depth_bins(text: &str) -> Option<[u64; 6]> {
+    let mut bins = [0u64; 6];
+    let mut seen = false;
+    for line in text.lines().filter_map(|s| s.strip_prefix("COV\t")) {
+        let mut cols = line.split('\t');
+        let label = cols.next()?;
+        let depth: u64 = cols.next()?.parse().ok()?;
+        let bases: u64 = cols.next()?.parse().ok()?;
+        let index = match depth {
+            _ if label.starts_with('>') => 5,
+            0 => continue,
+            1..=4 => 0,
+            5..=9 => 1,
+            10..=19 => 2,
+            20..=29 => 3,
+            30..=49 => 4,
+            _ => 5,
+        };
+        bins[index] = bins[index].checked_add(bases)?;
+        seen = true;
+    }
+    seen.then_some(bins)
+}
+
+#[test]
+fn observed_depth_bins() {
+    assert_eq!(
+        depth_bins("COV\t[1-1]\t1\t9\nCOV\t[30-30]\t30\t2\nCOV\t>1000\t1001\t1"),
+        Some([9, 0, 0, 0, 2, 1])
+    );
+    assert!(depth_bins("COV\t[1-1]\t1").is_none());
+    assert!(depth_bins("SN\tx").is_none());
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CoverageRow {
     pub name: String,
@@ -268,7 +304,22 @@ pub fn parse_coverage(text: &str) -> Option<CoverageSummary> {
             })
         })
         .collect();
-    if rows.is_empty() {
+    let mut names = std::collections::HashSet::new();
+    if rows.is_empty()
+        || rows.len()
+            != text
+                .lines()
+                .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+                .count()
+        || rows.iter().any(|row| {
+            !names.insert(&row.name)
+                || row.end == 0
+                || row.cov_bases > row.end
+                || !row.mean_depth.is_finite()
+                || row.mean_depth < 0.0
+                || !(0.0..=100.0).contains(&row.coverage_pct)
+        })
+    {
         return None;
     }
     let primary: Vec<&CoverageRow> = rows.iter().filter(|r| is_primary(&r.name)).collect();
@@ -277,7 +328,7 @@ pub fn parse_coverage(text: &str) -> Option<CoverageSummary> {
     } else {
         ("primary_chromosomes", primary)
     };
-    let total: u64 = set.iter().map(|r| r.end).sum();
+    let total = set.iter().try_fold(0u64, |n, r| n.checked_add(r.end))?;
     let weighted: f64 = set.iter().map(|r| r.mean_depth * r.end as f64).sum();
     Some(CoverageSummary {
         mean_depth: if total > 0 { weighted / total as f64 } else { 0.0 },

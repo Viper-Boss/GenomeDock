@@ -225,13 +225,13 @@ impl JobRuntime {
 
 // ------------------------------------------------------------ validation
 
-struct Planned {
+pub(crate) struct Planned {
     title: String,
     input_file_id: Option<String>,
     input_path: Option<String>,
-    output_path: Option<String>,
+    pub(crate) output_path: Option<String>,
     progress_kind: ProgressKind,
-    params: Value,
+    pub(crate) params: Value,
 }
 
 fn stem_of(name: &str) -> String {
@@ -390,7 +390,7 @@ pub(crate) async fn check_space(app: &App, dir: &Path, needed: u64) -> AppResult
     Ok(())
 }
 
-async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
+pub(crate) async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
     use FileFormat::*;
     let perf: PerformanceSettings = app.get_setting(KEY_PERFORMANCE).await?;
     let threads = perf.effective_threads(req.threads);
@@ -1863,9 +1863,14 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
                     vec![],
                 )
                 .await?;
-            let sn = parse_stats_sn(&out.stdout_text());
-            let v = json!(sn);
-            let (fid, v2) = (f.id.clone(), v.clone());
+            let text = out.stdout_text();
+            let sn = parse_stats_sn(&text);
+            if sn.is_empty() || out.stdout.len() >= 64 << 20 {
+                return Err(AppError::new(ErrorCode::EngineFailed).into());
+            }
+            let mut v = json!(sn);
+            v["depth_bins"] = json!(genome_tools::samtools::depth_bins(&text));
+            let (fid, v2) = (f.id.clone(), json!(sn));
             app.db
                 .call(move |c| {
                     genome_storage::files::merge_stats(
@@ -1890,6 +1895,18 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
                 .await?;
             let summary = parse_coverage(&out.stdout_text())
                 .ok_or_else(|| AppError::new(ErrorCode::EngineFailed).with_detail("empty coverage output"))?;
+            if out.stdout.len() >= 64 << 20
+                || f.header.as_ref().is_some_and(|header| {
+                    let lengths: HashMap<_, _> = header.sequences.iter().map(|r| (&r.name, r.length)).collect();
+                    !lengths.is_empty()
+                        && (summary.rows.len() != lengths.len()
+                            || summary.rows.iter().any(|r| lengths.get(&r.name) != Some(&r.end)))
+                })
+            {
+                return Err(AppError::new(ErrorCode::EngineFailed)
+                    .with_messages("覆盖度字典不完整，请检查文件", "Incomplete coverage dictionary")
+                    .into());
+            }
             let v = serde_json::to_value(&summary).map_err(AppError::from)?;
             let (fid, jid, depth, v2) = (f.id.clone(), ctx.job.id.clone(), summary.mean_depth, v.clone());
             app.db
@@ -1904,7 +1921,7 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
                 })
                 .await?;
             app.emit(Event::FilesChanged);
-            Ok(json!({"mean_depth": summary.mean_depth, "scope": summary.scope, "total_length": summary.total_length}))
+            Ok(v)
         }
         JobKind::Sha256 => {
             ctx.stage("hashing", ProgressKind::Exact, Some(0.0)).await;

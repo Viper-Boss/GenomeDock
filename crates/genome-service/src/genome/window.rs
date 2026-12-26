@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Bounded, local IGV snapshots without file paths, raw names or tags.
+use super::*;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use genome_tools::{bcftools, ToolCommand};
+use std::{io::Write, time::Duration};
+use tokio::sync::Semaphore;
+static SLOTS: Semaphore = Semaphore::const_new(2);
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Window {
+    pub reference_id: String,
+    pub chrom: String,
+    pub start: u64,
+    pub end: u64,
+    pub vcf_id: Option<String>,
+}
+fn invalid() -> AppError {
+    AppError::invalid(
+        "请选择有效的染色体及区间（1–20000 bp）",
+        "Choose a valid region (1–20,000 bp)",
+    )
+}
+fn dense() -> AppError {
+    AppError::invalid("区域过密，请缩小区间", "Dense region. Select a smaller interval.")
+}
+async fn capture(app: &App, cmd: ToolCommand) -> AppResult<Vec<u8>> {
+    let failed = || {
+        AppError::new(ErrorCode::EngineFailed)
+            .with_messages("无法读取区间，请核对索引和参考", "Check the local reference and index")
+    };
+    let out = tokio::time::timeout(
+        Duration::from_secs(25),
+        genome_tools::run(vec![cmd], app.shutdown.child_token(), vec![], |_| {}),
+    )
+    .await
+    .map_err(|_| failed())?
+    .map_err(|_| failed())?;
+    if !out.success() {
+        return Err(failed());
+    }
+    if out.stdout.len() > 8 << 20 {
+        return Err(dense());
+    }
+    Ok(out.stdout)
+}
+fn safe_name(s: &str) -> bool {
+    s.len() <= 100
+        && s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        && !s.eq_ignore_ascii_case("all")
+}
+fn write_reads(out: &mut impl Write, raw: &[u8], chrom: &str, length: u64) -> AppResult<usize> {
+    writeln!(out, "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:{chrom}\tLN:{length}")?;
+    let mut count = 0;
+    for line in std::str::from_utf8(raw).map_err(|_| invalid())?.lines() {
+        let cols: Vec<_> = line.split('\t').take(11).collect();
+        count += 1;
+        if count > 5000 {
+            return Err(dense());
+        }
+        if cols.len() != 11
+            || cols[2] != chrom
+            || !cols[5].bytes().all(|b| b.is_ascii_digit() || b"MIDNSHP=X".contains(&b))
+            || !cols[9].bytes().all(|b| b.is_ascii_alphabetic() || b"=*".contains(&b))
+            || cols[9].len() > 10000
+        {
+            return Err(invalid());
+        }
+        let flag = cols[1].parse::<u16>().map_err(|_| invalid())? & 16;
+        let pos = cols[3].parse::<u64>().map_err(|_| invalid())?;
+        let mapq = cols[4].parse::<u8>().map_err(|_| invalid())?;
+        writeln!(
+            out,
+            "r{count}\t{flag}\t{chrom}\t{pos}\t{mapq}\t{}\t*\t0\t0\t{}\t{}",
+            cols[5], cols[9], cols[10]
+        )?;
+    }
+    Ok(count)
+}
+
+async fn variants(
+    app: &App,
+    id: &str,
+    region: &str,
+    req: &Window,
+    md5: &str,
+    length: u64,
+    seq: &str,
+) -> AppResult<Value> {
+    let v = files::get(app, id).await?;
+    let p = app.policy.check_existing(Path::new(&v.path))?;
+    let metadata = p.metadata()?;
+    if p != Path::new(&v.path) || files::mtime(&metadata) != v.mtime || metadata.len() != v.byte_size {
+        return Err(mismatch());
+    }
+    // HTSlib may prefer a CSI over TBI. Check both, including dangling symlinks.
+    for ext in [".csi", ".tbi"] {
+        let candidate = PathBuf::from(format!("{}{ext}", p.display()));
+        if candidate.is_symlink()
+            || (candidate.try_exists()?
+                && (!candidate.is_file() || candidate.metadata()?.modified()? < metadata.modified()?))
+        {
+            return Err(mismatch());
+        }
+    }
+    if v.format != FileFormat::VcfGz || !v.bgzf || checked_index(app, &p, v.format)?.is_none() {
+        return Err(AppError::invalid("需要已建索引的 BGZF VCF", "Use an indexed BGZF VCF"));
+    }
+    let engine = crate::vcf::engine(app).await?;
+    let header = capture(app, bcftools::view_header(&engine, &p)).await?;
+    let text = std::str::from_utf8(&header).map_err(|_| mismatch())?;
+    let mut hits = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("##contig=<"))
+        .filter(|l| crate::transform::field(l, "ID") == Some(req.chrom.as_str()));
+    let line = hits.next().ok_or_else(mismatch)?;
+    if hits.next().is_some()
+        || crate::transform::field(line, "length").and_then(|v| v.parse().ok()) != Some(length)
+        || !crate::transform::field(line, "md5")
+            .or_else(|| crate::transform::field(line, "M5"))
+            .is_some_and(|s| s.eq_ignore_ascii_case(md5))
+    {
+        return Err(mismatch());
+    }
+    let options = bcftools::VcfOptions {
+        region: region.into(),
+        ..Default::default()
+    };
+    let result = crate::vcf::query(app, id, crate::vcf::QueryRequest { options, limit: 200 })
+        .await
+        .map_err(|_| mismatch())?;
+    if !result.indexed || result.has_more {
+        return Err(dense());
+    }
+    let mut rows = vec![];
+    let mut omitted = 0;
+    for v in result.rows {
+        if v.chromosome != req.chrom
+            || v.position < req.start
+            || v.position > req.end
+            || v.reference.is_empty()
+            || v.alternate.is_empty()
+            || v.reference.len() > 100
+            || v.alternate.len() > 100
+            || !v.alternate.bytes().all(|b| b"ACGTN,".contains(&b))
+            || !v.reference.bytes().all(|b| b"ACGTN".contains(&b))
+            || v.position + v.reference.len() as u64 > req.end + 1
+        {
+            omitted += 1;
+            continue;
+        }
+        let offset = (v.position - req.start) as usize;
+        if seq.get(offset..offset + v.reference.len()) != Some(v.reference.as_str()) {
+            return Err(mismatch());
+        }
+        rows.push(json!({"chr":req.chrom,"start":v.position-1,"end":v.position-1+v.reference.len() as u64,"name":format!("{}→{}",v.reference,v.alternate)}));
+    }
+    Ok(json!({"features":rows,"omitted":omitted}))
+}
+
+pub async fn window(app: &App, id: &str, req: Window) -> AppResult<Value> {
+    let _slot = SLOTS.try_acquire().map_err(|_| AppError::new(ErrorCode::Conflict))?;
+    if !safe_name(&req.chrom)
+        || req.start == 0
+        || req.end < req.start
+        || req.end - req.start >= 20000
+        || req.end > u32::MAX as u64
+    {
+        return Err(invalid());
+    }
+    let f = files::get(app, id).await?;
+    let input = current(app, &f)?;
+    let row = f
+        .header
+        .as_ref()
+        .and_then(|h| h.sequences.iter().find(|r| r.name == req.chrom && r.length >= req.end))
+        .ok_or_else(invalid)?;
+    let md5 = row.md5.as_deref().ok_or_else(mismatch)?;
+    let fasta = exact(app, &f, &req.reference_id).await?;
+    let index = checked_index(app, &input, f.format)?
+        .ok_or_else(|| AppError::invalid("请先建立索引", "Build an index first"))?;
+    let tools = app.tools().await?;
+    let region = format!("{}:{}-{}", req.chrom, req.start, req.end);
+    let raw = capture(app, tools.sam().arg("faidx").arg(&fasta).arg(&region)).await?;
+    let seq = std::str::from_utf8(&raw)
+        .map_err(|_| mismatch())?
+        .lines()
+        .skip(1)
+        .collect::<String>()
+        .to_ascii_uppercase();
+    if seq.len() as u64 != req.end - req.start + 1 || !seq.bytes().all(|b| b.is_ascii_uppercase()) {
+        return Err(mismatch());
+    }
+    let track = if let Some(v) = &req.vcf_id {
+        variants(app, v, &region, &req, md5, row.length, &seq).await?
+    } else {
+        Value::Null
+    };
+    let cmd = tools
+        .sam()
+        .args(["view", "--no-PG", "-F", "0xF04", "-X", "-T"])
+        .arg(&fasta)
+        .arg(&input)
+        .arg(index)
+        .arg(&region);
+    let raw = capture(app, cmd).await?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".igv-window-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let dir = builder.tempdir_in(app.cfg.private_dir())?;
+    let sam = dir.path().join("window.sam");
+    let mut writer = std::io::BufWriter::new(std::fs::File::create_new(&sam)?);
+    let count = write_reads(&mut writer, &raw, &req.chrom, row.length)?;
+    writer.flush()?;
+    drop(writer);
+    let bam = capture(app, tools.sam().args(["view", "--no-PG", "-b"]).arg(&sam)).await?;
+    let reference = format!(">{region} @len={}\n{seq}\n", row.length);
+    Ok(
+        json!({"locus":region,"reads":count,"bam":STANDARD.encode(bam),"fasta":STANDARD.encode(reference),"variants":track}),
+    )
+}
+
+#[test]
+fn strip_names_and_tags() {
+    let mut out = vec![];
+    write_reads(
+        &mut out,
+        b"secret\t83\tchr1\t12\t60\t3M\t*\t0\t0\tACC\tIII\tRG:Z:private\n",
+        "chr1",
+        100,
+    )
+    .unwrap();
+    let data = String::from_utf8(out).unwrap();
+    assert!(data.contains("r1\t16\tchr1") && !data.contains("secret") && !data.contains("private"));
+    for name in ["..", "-f", "chrX:1", "file/chr1", "all", "chr1,chr2", "<script>"] {
+        assert!(!safe_name(name))
+    }
+}

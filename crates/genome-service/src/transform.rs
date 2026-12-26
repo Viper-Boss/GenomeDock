@@ -283,7 +283,7 @@ fn line(r: &mut impl BufRead, buf: &mut String) -> AppResult<bool> {
     Ok(true)
 }
 
-fn field<'a>(header: &'a str, key: &str) -> Option<&'a str> {
+pub(crate) fn field<'a>(header: &'a str, key: &str) -> Option<&'a str> {
     header.trim_end_matches('>').split(',').find_map(|p| {
         let (k, v) = p.trim().split_once('=')?;
         k.eq_ignore_ascii_case(key).then_some(v.trim_matches('"'))
