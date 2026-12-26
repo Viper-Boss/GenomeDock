@@ -22,8 +22,8 @@ const markers: Record<string, string[]> = {
   texture: ['rs3827760', 'rs11803731'],
   earwax: ['rs17822931'],
   lactose: ['rs4988235'],
-  height: ['rs1042725'],
-  skin: ['rs1426654', 'rs16891982'],
+  height: ['rs724016', 'rs1042725', 'rs4896582', 'rs10946808'],
+  skin: ['rs16891982', 'rs1426654', 'rs2424984'],
   alcohol: ['rs671', 'rs1229984'],
 }
 const failures = ['quality', 'duplicate', 'missing', 'genotype', 'contig', 'mismatch']
@@ -39,8 +39,8 @@ export function summarize(reports: TraitResult[], en: boolean, now = new Date())
     if (
       !report ||
       report.assembly !== assembly ||
-      report.edition !== (id === 'eyes' ? 3 : 2) ||
-      !validPrediction(id, report.prediction) ||
+      report.edition !== (id === 'eyes' ? 3 : ['skin', 'height'].includes(id) ? 4 : 2) ||
+      !validPrediction(id, report.prediction, ['skin', 'height'].includes(id) ? report.rows : undefined) ||
       report.rows.length !== markers[id].length
     )
       throw Error('Invalid topic')
@@ -158,8 +158,11 @@ export function summarize(reports: TraitResult[], en: boolean, now = new Date())
     }
     if (p.reason === null && called !== expected) throw Error('Incomplete marker set')
     const terms: Record<string, [string, string]> = {
-      height: [l('人群身高关联', 'Height association'), 'HMGA2   /   PMID 17767157'],
-      skin: [l('皮肤黑色素指数关联', 'Skin pigmentation association'), 'SLC24A5 · SLC45A2   /   PMC4014568'],
+      height: [l('四位点身高差值', 'Four-site height contrast'), 'Lettre 2008 · Table 1 (subset)   /   PMC2687076'],
+      skin: [
+        l('上臂内侧明度估计', 'Inner arm lightness'),
+        'Valenzuela 2011 · Table 3   /   doi 10.4172/2157-7145.1000139',
+      ],
       alcohol: [
         l('乙醇与乙醛代谢', 'Ethanol and acetaldehyde'),
         'ALDH2 · ADH1B   /   PMID 23909789 · 3885259 · 6378668',

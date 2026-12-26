@@ -66,3 +66,9 @@ Authenticated POST routes under `/api/v1`. Treat requests and responses as sensi
 
 - Optional `/kinship` parameters `confirm_linkage:true` and `linkage` must appear together with a confirmed eligible GD110 panel. See [input requirements](FREQUENCIES.md#双位点连锁研究). If full and subset checks pass, `model.linkage` contains `rsids`, `sha256`, `n` (haplotypes), `d`, signed `d_prime`, `r2`, `recombination`, `numerator`, `denominator`, and `pi`. No joint product is computed. Treat absence as unavailable.
 - The web client derives an optional EUREYE top-score band locally. Edition 3 iris scores are unchanged. Do not interpret the band as three calibrated class probabilities.
+
+## GD110 and polygenic research options
+
+- `POST /recombination` accepts `{"action":"status","assembly":"GRCh38"}` or explicit `download`, for GRCh37 or GRCh38. Returns ready, supported, offline, source, release and ZIP sha256. Status performs no network access. Offline mode forbids a cache miss from downloading.
+- With matching GD110 consent, add `confirm_joint:true` and `joint` to `/kinship` using the [aggregate schema](FREQUENCIES.md#gd110-全面板联合模型). Mutually exclusive with linkage. On success, `model.joint` includes markers, chromosomes, pairs, n, min_count, max_r2, min_theta, max_theta, log10_cpi, by_chromosome (22 log contributions), sha256 (normalized input) and map_sha256 (serialized cM vector). The top-level model.log10_cpi remains null. Absence means unavailable.
+- `/profiles` action traits with consent, predict and polygenic true requests edition 4 for height or skin. For trait_report also require extended true. Omitting polygenic preserves legacy scope. See [weights](POLYGENIC.md) for model IDs, score, min and max. A rejected score is null with a reason. Chinese cohort aggregates stay in the browser and never enter these requests.

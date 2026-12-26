@@ -27,7 +27,7 @@ fn bad() -> AppError {
     )
 }
 
-fn source(s: &str) -> bool {
+pub(super) fn source(s: &str) -> bool {
     !s.trim().is_empty() && s.len()<=160 && !s.chars().any(|c|
         c.is_control() || matches!(c,'\u{00ad}'|'\u{061c}'|'\u{200b}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}'))
 }
@@ -132,7 +132,7 @@ fn probability(first: Distribution, second: Distribution, child: Genotype) -> f6
     p.min(1.0)
 }
 
-fn ld(freq: Distribution) -> (f64, f64, f64) {
+pub(super) fn ld(freq: Distribution) -> (f64, f64, f64) {
     let [_, p01, p10, p11] = freq;
     let x = p10 + p11;
     let y = p01 + p11;

@@ -36,14 +36,20 @@ it('keeps the guide offline, resets each illustration and quiz and passes only a
         id === 'blood'
           ? ['https://www.ncbi.nlm.nih.gov', 'https://www.nhs.uk']
           : id === 'skin'
-            ? ['https://pmc.ncbi.nlm.nih.gov']
+            ? ['https://doi.org', 'https://pmc.ncbi.nlm.nih.gov']
             : id === 'alcohol'
               ? Array(2).fill('https://pubmed.ncbi.nlm.nih.gov')
-              : id === 'height' || id === 'earwax'
-                ? ['https://pubmed.ncbi.nlm.nih.gov']
-                : id === 'lactose'
-                  ? ['https://www.niddk.nih.gov', 'https://pubmed.ncbi.nlm.nih.gov', 'https://pubmed.ncbi.nlm.nih.gov']
-                  : ['https://medlineplus.gov'],
+              : id === 'height'
+                ? ['https://pmc.ncbi.nlm.nih.gov', 'https://pubmed.ncbi.nlm.nih.gov']
+                : id === 'earwax'
+                  ? ['https://pubmed.ncbi.nlm.nih.gov']
+                  : id === 'lactose'
+                    ? [
+                        'https://www.niddk.nih.gov',
+                        'https://pubmed.ncbi.nlm.nih.gov',
+                        'https://pubmed.ncbi.nlm.nih.gov',
+                      ]
+                    : ['https://medlineplus.gov'],
       )
       expect(wrapper.find('a, [src], input').exists()).toBe(false)
       await wrapper.findAll('.trait-answer')[1].trigger('click')

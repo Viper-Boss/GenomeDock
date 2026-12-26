@@ -66,7 +66,7 @@ export async function pdf(r: Summary) {
   }
   async function finish(page: number) {
     rect(40, 791, 515, 1, pale)
-    text('GenomeDock   /   IBS   ·   ' + page + (r.linkage ? ' / 3' : ' / 2'), 40, 812, 9, muted)
+    text('GenomeDock   /   IBS   ·   ' + page + (r.linkage || r.joint ? ' / 3' : ' / 2'), 40, 812, 9, muted)
     const img = await doc.embedPng(canvas.toDataURL('image/png'))
     doc.addPage([595, 842]).drawImage(img, { x: 0, y: 0, width: 595, height: 842 })
   }
@@ -134,9 +134,10 @@ export async function pdf(r: Summary) {
     paragraphs(r.notes.slice(3), y + 24)
   }
   await finish(2)
-  if (r.linkage) {
+  const extra = r.linkage ?? r.joint
+  if (extra) {
     start()
-    const { title, warning, metrics, notes, sha256 } = r.linkage
+    const { title, warning, metrics, notes } = extra
     text(title, 40, 161, 16, accent, 515, true)
     text(warning, 40, 194, 11, '#904200')
     metrics.forEach(([name, value], i) => {
@@ -146,8 +147,9 @@ export async function pdf(r: Summary) {
       text(name, x + 10, y + 20, 10, muted, 147)
       text(value, x + 10, y + 46, 16, ink, 147, true)
     })
-    if (sha256) text('LD SHA-256   ' + sha256, 40, 375, 10, muted)
-    paragraphs([...notes, r.limits], sha256 ? 410 : 230)
+    const hashes = r.joint?.hashes ?? (r.linkage?.sha256 ? [['LD', r.linkage.sha256]] : [])
+    hashes.forEach(([label, hash], i) => text(label + ' SHA-256   ' + hash, 40, 375 + 18 * i, 10, muted))
+    paragraphs([...notes, r.limits], hashes.length ? 392 + 18 * hashes.length : 230)
     await finish(3)
   }
   return new Blob([new Uint8Array(await doc.save())], { type: 'application/pdf' })

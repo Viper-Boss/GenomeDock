@@ -4,6 +4,7 @@ pub mod explore;
 pub mod frequencies;
 pub mod kinship;
 pub mod personal;
+pub mod recombination;
 pub mod traits;
 mod window;
 use crate::{

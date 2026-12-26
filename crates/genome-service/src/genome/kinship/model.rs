@@ -98,6 +98,7 @@ pub(super) struct Evidence {
     indices: Vec<f64>,
     subset: Option<Subset>,
     linkage: Option<linkage::Pair>,
+    pub(super) joint: Option<joint::Study>,
 }
 
 // ISFG recommendations, doi:10.1016/j.fsigen.2007.06.006 (product rule).
@@ -171,6 +172,9 @@ impl Evidence {
         if let Some(pair) = &mut self.linkage {
             pair.observe(marker, child, tested, known)
         }
+        if let Some(study) = &mut self.joint {
+            study.observe(marker, child, tested, known)
+        }
         let differences = differences(child, tested, known);
         for (flag, observed) in self.different.iter_mut().zip(differences) {
             *flag |= observed
@@ -230,6 +234,9 @@ impl Evidence {
             if let Some(subset) = self.subset {
                 subset.attach(&mut report, trio);
                 if report.get("subset").is_some() {
+                    if let Some(study) = self.joint.and_then(joint::Study::report) {
+                        report["joint"] = study;
+                    }
                     if let Some(pair) = self.linkage.and_then(|pair| pair.report(trio)) {
                         // Separate experiment. Never multiply this result into GD22.
                         report["linkage"] = pair;

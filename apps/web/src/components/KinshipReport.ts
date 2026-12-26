@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { modelSummary, type Model, type FixedPair } from './KinshipModel'
 import { linkageSummary, type LinkageInput } from './KinshipLinkage'
+import { jointSummary, type JointStudy } from './KinshipJoint'
 type Stats = Record<
   'records' | 'eligible' | 'filtered' | 'missing' | 'low_quality' | 'unsupported' | 'unpaired',
   number
@@ -32,7 +33,16 @@ export interface Comparison {
 }
 
 // Only aggregate numbers, fixed labels and a locally generated date reach the PDF.
-export function summary(r: Comparison, en: boolean, finished: Date, pair?: FixedPair, linkage?: LinkageInput) {
+export function summary(
+  r: Comparison,
+  en: boolean,
+  finished: Date,
+  pair?: FixedPair,
+  linkage?: LinkageInput,
+  joint?: JointStudy,
+) {
+  if ((linkage && joint) || (r.model?.linkage !== undefined && r.model?.joint !== undefined))
+    throw new Error('Choose a single linkage study')
   const l = (zh: string, english: string) => (en ? english : zh)
   const metrics: [keyof Stats, string][] = [
     ['records', l('读取记录', 'Records read')],
@@ -183,6 +193,7 @@ export function summary(r: Comparison, en: boolean, finished: Date, pair?: Fixed
   ]
   return {
     model,
+    joint: jointSummary(r.model?.joint, joint, pair, !!model?.subsetSha, en),
     linkage: linkageSummary(r.model?.linkage, linkage, pair, !!model?.subsetSha, en),
     trioCounts: trio ? trioCounts.slice(0, r.trio_comparable ? 3 : 1) : [],
     trioWarning: !trio

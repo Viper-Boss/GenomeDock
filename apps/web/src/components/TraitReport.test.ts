@@ -17,14 +17,14 @@ function fixture(): TraitResult[] {
     texture: [3827760, 11803731],
     earwax: [17822931],
     lactose: [4988235],
-    height: [1042725],
-    skin: [1426654, 16891982],
+    height: [724016, 1042725, 4896582, 10946808],
+    skin: [16891982, 1426654, 2424984],
     alcohol: [671, 1229984],
   }
   return Object.entries(markers).map(([topic, ids]) => ({
     topic,
     assembly: 'GRCh38',
-    edition: topic === 'eyes' ? 3 : 2,
+    edition: topic === 'eyes' ? 3 : ['height', 'skin'].includes(topic) ? 4 : 2,
     alias: 'secret',
     prediction:
       topic === 'blood'
@@ -33,21 +33,30 @@ function fixture(): TraitResult[] {
           ? { scores: [0.45, 0.35, 0.2] }
           : topic === 'hair'
             ? { pigment: 5678, red: null }
-            : { reason: null, summary_en: 'Example', summary_zh: '示例' },
+            : {
+                ...(topic === 'height'
+                  ? { model: 'height4-lettre-2008-v1', min: -2.44, max: 0.73, score: -0.855 }
+                  : topic === 'skin'
+                    ? { model: 'skin3-valenzuela-2011-v1', min: 49, max: 67.1, score: 61 }
+                    : {}),
+                reason: null,
+                summary_en: 'Example',
+                summary_zh: '示例',
+              },
     rows: ids.map((rs) => ({ rs: 'rs' + rs, status: 'called', genotype: 'A/A', dp: 11, gq: 40, qual: 50 })),
   }))
 }
 it('counts shared markers once, withholds incomplete estimates and strips private fields', () => {
   const batch = fixture()
   const report = summarize(batch, true)
-  expect(report.usable).toBe(20)
+  expect(report.usable).toBe(24)
   expect(report.cards).toHaveLength(9)
   expect(JSON.stringify(report)).not.toMatch(/secret|A\/A|rs8176746/)
   expect(JSON.stringify(report)).toContain('Inconclusive')
   Object.assign(batch[0].rows[0], { status: 'missing', genotype: null })
   expect(() => summarize(batch, true)).toThrow()
   batch[0].prediction = { candidate: null, reason: 'insufficient' }
-  expect(summarize(batch, false).usable).toBe(19)
+  expect(summarize(batch, false).usable).toBe(23)
   expect(summarize(batch, false).cards[0].summary).toBe('资料不足')
 })
 it('blocks mismatched assemblies, unknown model editions, inconsistent duplicates and bad quality', () => {
@@ -88,6 +97,7 @@ it('requires explicit profile and consent and discards late responses on cancell
     expect(post.mock.calls[1][1]).toEqual({
       action: 'trait_report',
       extended: true,
+      polygenic: true,
       id: 'a',
       consent: true,
       predict: true,
@@ -111,4 +121,16 @@ it('checks shared skin calls and keeps external cohort rates distinct from predi
   expect(report.cards[2].detail).toContain('904/913')
   b[7].rows[1].dp = 22
   expect(() => summarize(b, false)).toThrow(/Inconsistent/)
+})
+
+it('rejects wrong weights, missing sites or out of range polygenic results', () => {
+  const b = fixture()
+  b[6].prediction.score = 2
+  expect(() => summarize(b, true)).toThrow()
+  b[6].prediction.score = 0
+  b[7].prediction.model = 'unknown'
+  expect(() => summarize(b, true)).toThrow()
+  b[7].prediction.model = 'skin3-valenzuela-2011-v1'
+  b[6].rows.pop()
+  expect(() => summarize(b, true)).toThrow()
 })

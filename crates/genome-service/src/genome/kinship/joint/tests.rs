@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+use super::*;
+
+fn fixture() -> (&'static Panel, Input, Vec<f64>) {
+    let panel = frequencies::builtins()
+        .unwrap()
+        .iter()
+        .find(|p| p.population == "CHB" && p.markers.len() == 110)
+        .unwrap();
+    // For algebraic validation only. These internal fixtures are arbitrary
+    // positive tables with the required margins, not population estimates.
+    let pairs = panel
+        .markers
+        .windows(2)
+        .filter(|w| w[0].chromosome == w[1].chromosome)
+        .map(|w| {
+            let (a, b) = (&w[0], &w[1]);
+            let both = ((a.ac + b.ac).saturating_sub(a.an) + a.ac.min(b.ac)) / 2;
+            Adjacent {
+                rsids: [a.rsid.clone(), b.rsid.clone()],
+                counts: [a.an + both - a.ac - b.ac, b.ac - both, a.ac - both, both],
+            }
+        })
+        .collect();
+    let input = Input {
+        panel_sha256: panel.sha256.clone(),
+        population: panel.population.clone(),
+        source: "synthetic".into(),
+        release: "v1".into(),
+        pairs,
+    };
+    (panel, input, (0..110).map(|i| i as f64 * 2.5).collect())
+}
+
+// Independent small-chromosome oracle. Enumerate complete haplotypes and
+// every parental transmission trajectory, without a forward recursion.
+fn enumerate(sites: &[Site], parent: Option<usize>) -> Vec<f64> {
+    let states = 1usize << sites.len();
+    let bit = |x: usize, i: usize| (x >> i) & 1;
+    let mut gametes = vec![0.0; states];
+    let mut total = 0.0;
+    for a in 0..states {
+        for b in 0..states {
+            let mut w = 1.0;
+            for (i, s) in sites.iter().enumerate() {
+                let g = s.calls.unwrap();
+                let dose = match parent {
+                    Some(0) => Some(g.tested),
+                    Some(1) => g.other,
+                    _ => None,
+                };
+                if dose.is_some_and(|d| usize::from(d) != bit(a, i) + bit(b, i)) {
+                    w = 0.0;
+                    break;
+                }
+                for x in [a, b] {
+                    w *= s.transition.allele[if i == 0 { 0 } else { bit(x, i - 1) }][bit(x, i)];
+                }
+            }
+            total += w;
+            for path in 0..states {
+                let mut p = w * 0.5;
+                for (i, s) in sites.iter().enumerate().skip(1) {
+                    let r = s.transition.theta;
+                    p *= if bit(path, i) != bit(path, i - 1) { r } else { 1.0 - r };
+                }
+                gametes[(a & path) | (b & !path)] += p;
+            }
+        }
+    }
+    gametes.iter_mut().for_each(|p| *p /= total);
+    gametes
+}
+
+fn oracle(sites: &[Site]) -> f64 {
+    let second = enumerate(sites, Some(1));
+    let likelihood = |parent| {
+        let mut result = 0.0;
+        for (a, pa) in enumerate(sites, parent).iter().enumerate() {
+            for (b, pb) in second.iter().enumerate() {
+                if sites
+                    .iter()
+                    .enumerate()
+                    .all(|(i, s)| ((a >> i) & 1) + ((b >> i) & 1) == usize::from(s.calls.unwrap().child))
+                {
+                    result += pa * pb;
+                }
+            }
+        }
+        result
+    };
+    (likelihood(Some(0)) / likelihood(None)).log10()
+}
+
+#[test]
+fn matches_explicit_phase_and_recombination_enumeration() {
+    let (panel, input, mut cm) = fixture();
+    for distance in [0.0, 2.5, 50.0] {
+        cm[1] = distance;
+        for (i, c) in cm.iter_mut().enumerate().skip(2) {
+            *c = distance + i as f64
+        }
+        let mut study = input.prepare(panel, &cm).unwrap();
+        let chr = &mut study.groups[0];
+        assert!((chr[1].transition.theta - (1.0 - (-distance / 50.0).exp()) * 0.5).abs() < 1e-14);
+        for n in [2, 3, 4] {
+            for trio in [false, true] {
+                for (i, s) in chr[..n].iter_mut().enumerate() {
+                    s.calls = Some(Calls {
+                        child: [1, 1, 2, 0][i],
+                        tested: [1, 1, 1, 0][i],
+                        other: trio.then_some([1, 0, 2, 1][i]),
+                    });
+                }
+                let expected = oracle(&chr[..n]);
+                let observed = chromosome_log_ratio(&chr[..n]).unwrap();
+                assert!((expected - observed).abs() < 1e-11, "{expected} != {observed}");
+            }
+        }
+    }
+}
+
+#[test]
+fn independent_founder_alleles_match_unlinked_likelihood_at_eight_loci() {
+    let (panel, input, cm) = fixture();
+    for trio in [true, false] {
+        let mut study = input.prepare(panel, &cm).unwrap();
+        let chr = study.groups.iter_mut().find(|c| c.len() == 8).unwrap();
+        let mut independent = 0.0;
+        for (i, s) in chr.iter_mut().enumerate() {
+            let p = 0.12 + 0.09 * i as f64;
+            s.transition.allele = [[1.0 - p, p]; 2];
+            s.calls = Some(Calls {
+                child: 1,
+                tested: 2,
+                other: trio.then_some(0),
+            });
+            // H1 vs H2 for a heterozygote with an ALT homozygous tested
+            // parent. Average over the unobserved other parent in duos.
+            independent -= (if trio { p } else { 2.0 * p }).log10();
+        }
+        assert!((chromosome_log_ratio(chr).unwrap() - independent).abs() < 1e-11);
+        chr[7].calls = None;
+        assert!(chromosome_log_ratio(chr).is_none());
+    }
+}
+
+#[test]
+fn all_markers_required_and_gd22_unchanged() {
+    let (panel, input, cm) = fixture();
+    for trio in [true, false] {
+        let run = |with_joint: bool, skip: bool| {
+            let mut evidence = model::Evidence::for_panel(Some(panel), None).unwrap();
+            if with_joint {
+                evidence.joint = Some(input.prepare(panel, &cm).unwrap())
+            }
+            for (i, m) in panel.markers.iter().enumerate() {
+                let call = |dose| {
+                    Some(Call {
+                        dose,
+                        pos: m.pos,
+                        bases: [base(&m.reference).unwrap(), base(&m.alt).unwrap()],
+                    })
+                };
+                let calls = [call(1), if skip && i == 101 { None } else { call(2) }, call(0)];
+                evidence.observe(m, &m.chromosome.to_string(), &calls[..if trio { 3 } else { 2 }]);
+            }
+            evidence.report(panel, trio)
+        };
+        let mut report = run(true, false);
+        let joint = report.as_object_mut().unwrap().remove("joint").unwrap();
+        assert_eq!(report, run(false, false));
+        assert!(run(true, true).get("joint").is_none());
+        assert_eq!(joint["pairs"], 88);
+        assert_eq!(joint["n"], panel.markers[0].an);
+        assert_eq!(joint["map_sha256"].as_str().unwrap().len(), 64);
+        let terms = joint["by_chromosome"].as_array().unwrap();
+        assert_eq!(terms.len(), 22);
+        assert_eq!(
+            terms.iter().map(|v| v.as_f64().unwrap()).sum::<f64>(),
+            joint["log10_cpi"].as_f64().unwrap()
+        );
+        assert!(!joint.to_string().contains("synthetic"));
+        assert_ne!(report["subset"]["log10_cpi"], joint["log10_cpi"]);
+    }
+}
+
+#[test]
+fn authorization_complete_ordered_tables_and_valid_map_only() {
+    let (panel, input, cm) = fixture();
+    let mut req = json!({"left_id":"a","right_id":"b","reference_id":"r",
+        "panel_id":panel.id,"confirm_model":true,"consent_left":true,"consent_right":true,
+        "minor":"none","research_only":true,"joint":input});
+    let allowed = |q: &Value| serde_json::from_value::<Request>(q.clone()).is_ok_and(|req| req.consent().is_ok());
+    assert!(!allowed(&req));
+    req["confirm_joint"] = json!(true);
+    assert!(allowed(&req));
+    req["confirm_linkage"] = json!(true);
+    req["linkage"] = json!({"panel_sha256":panel.sha256,"population":"CHB","rsids":["rs1","rs2"],"counts":[1,2,3,4],"source":"test","release":"v1","recombination":0.1,"map_source":"test"});
+    assert!(!allowed(&req));
+    for field in ["panel_sha256", "population", "source", "release"] {
+        let mut raw = json!(input);
+        raw[field] = json!("");
+        assert!(serde_json::from_value::<Input>(raw)
+            .unwrap()
+            .prepare(panel, &cm)
+            .is_err());
+    }
+    for mode in 0..6 {
+        let mut data = serde_json::from_value::<Input>(json!(input)).unwrap();
+        match mode {
+            0 => {
+                data.pairs.pop();
+            }
+            1 => data.pairs.swap(0, 1),
+            2 => data.pairs[1].counts[0] = 0,
+            3 => data.pairs[2].counts = [u32::MAX; 4],
+            4 => data.pairs[3].rsids = data.pairs[2].rsids.clone(),
+            _ => {
+                data.pairs[4].counts[2] += 1;
+                data.pairs[4].counts[3] -= 1;
+            }
+        }
+        assert!(data.prepare(panel, &cm).is_err());
+    }
+    assert!(input.prepare(panel, &cm[..109]).is_err());
+    for v in [f64::NAN, f64::INFINITY, -0.1, 0.1] {
+        let mut map = cm.clone();
+        map[2] = v;
+        assert!(input.prepare(panel, &map).is_err());
+    }
+}
