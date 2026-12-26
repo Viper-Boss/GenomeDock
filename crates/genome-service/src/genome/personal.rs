@@ -54,6 +54,8 @@ pub enum Request {
         // Older clients have permission for the first six topics only.
         #[serde(default)]
         extended: bool,
+        #[serde(default)]
+        polygenic: bool,
         id: String,
         consent: bool,
         predict: bool,
@@ -62,6 +64,8 @@ pub enum Request {
         id: String,
         consent: bool,
         topic: String,
+        #[serde(default)]
+        polygenic: bool,
         #[serde(default)]
         predict: bool,
     },
@@ -359,9 +363,19 @@ pub async fn handle(app: &App, q: Request) -> AppResult<Value> {
                 })
                 .await
         }
-        TraitReport { consent: false, .. } | TraitReport { predict: false, .. } | Traits { consent: false, .. } => {
-            Err(AppError::new(ErrorCode::Forbidden))
+        TraitReport {
+            polygenic: true,
+            extended: false,
+            ..
         }
+        | Traits {
+            polygenic: true,
+            predict: false,
+            ..
+        }
+        | TraitReport { consent: false, .. }
+        | TraitReport { predict: false, .. }
+        | Traits { consent: false, .. } => Err(AppError::new(ErrorCode::Forbidden)),
         TraitReport { ref id, .. } | Traits { ref id, .. } | Open { ref id } | Browse { ref id, .. } => {
             let _guard = SLOTS.try_acquire().map_err(|_| AppError::new(ErrorCode::Conflict))?;
             let profile = id.clone();
@@ -371,14 +385,33 @@ pub async fn handle(app: &App, q: Request) -> AppResult<Value> {
                 return Err(conflict());
             }
             let profile = id.clone();
-            let result = if let Traits { topic, predict, .. } = q {
+            let result = if let Traits {
+                ref topic,
+                polygenic: true,
+                ..
+            } = q
+            {
+                let report = super::traits::inspect_polygenic(app, &src, topic).await?;
+                if source(app, &b.vcf, &b.rid).await?.fingerprint != b.fingerprint {
+                    return Err(conflict());
+                }
+                report
+            } else if let Traits { topic, predict, .. } = q {
                 super::traits::inspect(app, &src, &topic, predict).await?
-            } else if let TraitReport { extended, .. } = q {
+            } else if let TraitReport {
+                extended, polygenic, ..
+            } = q
+            {
                 let mut reports = Vec::new();
                 let original = ["blood", "hair", "eyes", "texture", "earwax", "lactose"];
                 let added = ["height", "skin", "alcohol"];
                 for topic in original.into_iter().chain(added.into_iter().filter(|_| extended)) {
-                    reports.push(super::traits::inspect(app, &src, topic, true).await?);
+                    let report = if polygenic && matches!(topic, "height" | "skin") {
+                        super::traits::inspect_polygenic(app, &src, topic).await?
+                    } else {
+                        super::traits::inspect(app, &src, topic, true).await?
+                    };
+                    reports.push(report);
                 }
                 if source(app, &b.vcf, &b.rid).await?.fingerprint != b.fingerprint {
                     return Err(conflict());

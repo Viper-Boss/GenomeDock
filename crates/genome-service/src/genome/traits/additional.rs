@@ -125,7 +125,7 @@ type Summary = (&'static str, &'static str);
 
 // Consume only the in-process output of describe() after sample QC. In
 // particular, absent variants in a variants-only VCF are never REF calls.
-fn dosages<const N: usize>(rows: &[Value], sites: &[Site; N]) -> Result<[u8; N], &'static str> {
+pub(super) fn dosages<const N: usize>(rows: &[Value], sites: &[Site; N]) -> Result<[u8; N], &'static str> {
     let mut result = [0; N];
     let mut build = None;
     if rows.len() > N {

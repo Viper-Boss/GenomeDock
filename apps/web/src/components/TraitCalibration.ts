@@ -12,7 +12,7 @@ const thresholds = [
   [100, 0, 0],
 ] as const
 
-function interval(hits: number, n: number) {
+export function interval(hits: number, n: number) {
   const z = 1.95996398454
   const p = hits / n
   const center = (p + (z * z) / (2 * n)) / (1 + (z * z) / n)
@@ -42,7 +42,7 @@ function fit() {
 }
 export const calibrationBins = fit()
 export const percent = (x: number) => (100 * x).toFixed(1) + '%'
-export function eyeBand(scores?: number[] | null) {
+export function topScore(scores?: number[] | null) {
   if (
     !scores ||
     scores.length !== 3 ||
@@ -52,5 +52,10 @@ export function eyeBand(scores?: number[] | null) {
     return
   const top = Math.max(...scores)
   if (scores[1] === top || top < 0.7) return
+  return top
+}
+export function eyeBand(scores?: number[] | null) {
+  const top = topScore(scores)
+  if (top === undefined) return
   return calibrationBins.find((b) => top >= b.lo / 100 && (b.hi === 100 || top < b.hi / 100))
 }

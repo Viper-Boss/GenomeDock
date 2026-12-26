@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
+import TraitChina from './TraitChina.vue'
 import { calibrationBins, eyeBand, percent } from './TraitCalibration'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -30,6 +31,10 @@ const shade = computed(() => props.prediction.pigment)
 </script>
 <script lang="ts">
 export interface Prediction {
+  model?: string
+  min?: number
+  max?: number
+  score?: number | null
   summary_zh?: string
   summary_en?: string
   candidate?: 'A' | 'B' | 'AB' | 'O' | null
@@ -38,8 +43,31 @@ export interface Prediction {
   pigment?: number | null
   red?: { cases: number; total: number; reason?: never } | { reason: 'phase' | 'unsupported' } | null
 }
-export function validPrediction(topic: string, p?: Prediction): boolean {
+export function validPrediction(topic: string, p?: Prediction, poly?: { rs: string; status: string }[]): boolean {
   if (!p || typeof p !== 'object') return false
+  if (poly) {
+    const h = topic === 'height'
+    const ids = h ? ['rs724016', 'rs1042725', 'rs4896582', 'rs10946808'] : ['rs16891982', 'rs1426654', 'rs2424984']
+    if (
+      (!h && topic !== 'skin') ||
+      poly.length !== ids.length ||
+      !ids.every((id) => poly.some((r) => r.rs === id)) ||
+      p.model !== (h ? 'height4-lettre-2008-v1' : 'skin3-valenzuela-2011-v1') ||
+      p.min !== (h ? -2.44 : 49) ||
+      p.max !== (h ? 0.73 : 67.1)
+    )
+      return false
+    if (p.reason === null) {
+      if (
+        typeof p.score !== 'number' ||
+        !Number.isFinite(p.score) ||
+        p.score < p.min ||
+        p.score > p.max ||
+        poly.some((r) => r.status !== 'called')
+      )
+        return false
+    } else if (p.score !== null || !['insufficient', 'conflict'].includes(p.reason ?? '')) return false
+  } else if (p.model !== undefined || p.score !== undefined) return false
   if (['texture', 'earwax', 'lactose', 'height', 'skin', 'alcohol'].includes(topic))
     return (
       (p.reason === null || p.reason === 'insufficient' || p.reason === 'conflict' || p.reason === 'unsupported') &&
@@ -85,6 +113,22 @@ export function validPrediction(topic: string, p?: Prediction): boolean {
       <span class="tag gray">{{ l('实验模型', 'Experimental') }}</span>
     </header>
     <div v-if="prediction.summary_zh && prediction.summary_en">
+      <div v-if="prediction.model" id="poly-score">
+        <strong>{{
+          prediction.score == null
+            ? l('无法评分', 'Score unavailable')
+            : prediction.score + (topic === 'height' ? ' cm' : ' CIE L*')
+        }}</strong>
+        <small v-if="prediction.score != null">
+          · {{ l('公式范围', 'Formula range') }} {{ prediction.min }} … {{ prediction.max }}</small
+        >
+        <div>
+          <small
+            >{{ prediction.model }} ·
+            {{ topic === 'height' ? 'Lettre 2008 · Table 1' : 'Valenzuela 2011 · Table 3' }}</small
+          >
+        </div>
+      </div>
       {{ l(prediction.summary_zh, prediction.summary_en) }}
     </div>
     <template v-else-if="topic === 'blood'">
@@ -157,6 +201,7 @@ export function validPrediction(topic: string, p?: Prediction): boolean {
           )
         }}
       </div>
+      <TraitChina v-if="prediction.scores" :scores="prediction.scores" />
       <small
         >IrisPlex · {{ l('六位点验证研究参数', 'Six-marker validation model') }} · Walsh et al. · PMID 20947461</small
       >

@@ -26,7 +26,8 @@ type Site = {
   source: string
 }
 type Result = { assembly: string; topic: string; edition: number; rows: Site[]; prediction?: Prediction }
-const predict = ref(false)
+const predict = ref(false),
+  polygenic = ref(false)
 const opened = ref(false),
   busy = ref(false),
   id = ref(''),
@@ -45,6 +46,10 @@ const reasons = computed<Record<string, string>>(() => ({
 }))
 let generation = 0,
   controller: AbortController | undefined
+function clearPrediction() {
+  result.value = undefined
+  polygenic.value = false
+}
 function reset() {
   ++generation
   controller?.abort()
@@ -52,6 +57,7 @@ function reset() {
   busy.value = false
   consent.value = false
   predict.value = false
+  polygenic.value = false
   error.value = ''
   result.value = undefined
 }
@@ -81,25 +87,38 @@ async function run(action: 'list' | 'traits') {
     } else {
       const r = await api.post<Result>(
         '/api/v1/profiles',
-        { action, id: id.value, consent: true, topic: props.topic, ...(predict.value ? { predict: true } : {}) },
+        {
+          action,
+          id: id.value,
+          consent: true,
+          topic: props.topic,
+          ...(polygenic.value ? { polygenic: true } : {}),
+          ...(predict.value ? { predict: true } : {}),
+        },
         controller.signal,
       )
       if (ticket !== generation) return
       if (
         r.topic !== props.topic ||
-        r.edition !== (predict.value ? (props.topic === 'eyes' ? 3 : 2) : 1) ||
-        (predict.value ? !validPrediction(props.topic, r.prediction) : r.prediction !== undefined) ||
+        r.edition !== (polygenic.value ? 4 : predict.value ? (props.topic === 'eyes' ? 3 : 2) : 1) ||
+        (predict.value
+          ? !validPrediction(props.topic, r.prediction, polygenic.value ? r.rows : undefined)
+          : r.prediction !== undefined) ||
         !['GRCh37', 'GRCh38'].includes(r.assembly) ||
         r.rows.length !==
-          (props.topic === 'blood'
-            ? 3
-            : ['earwax', 'lactose', 'height'].includes(props.topic)
-              ? 1
-              : ['texture', 'skin', 'alcohol'].includes(props.topic)
-                ? 2
-                : predict.value
-                  ? 6
-                  : 2)
+          (polygenic.value
+            ? props.topic === 'height'
+              ? 4
+              : 3
+            : props.topic === 'blood'
+              ? 3
+              : ['earwax', 'lactose', 'height'].includes(props.topic)
+                ? 1
+                : ['texture', 'skin', 'alcohol'].includes(props.topic)
+                  ? 2
+                  : predict.value
+                    ? 6
+                    : 2)
       )
         throw Error()
       result.value = r
@@ -172,13 +191,33 @@ async function run(action: 'list' | 'traits') {
             type="checkbox"
             v-model="predict"
             :disabled="!consent || busy"
-            @change="result = undefined"
+            @change="clearPrediction"
           />
           {{
             l(
               '另行授权本次个人预测或关联解读，了解模型可能不适用于我',
               'I also authorize a research estimate that may not generalize to me',
             )
+          }}
+        </label>
+        <label v-if="predict && ['height', 'skin'].includes(topic)" class="small">
+          <input
+            type="checkbox"
+            id="trait-polygenic"
+            v-model="polygenic"
+            :disabled="!consent || busy"
+            @change="result = undefined"
+          />
+          {{
+            topic === 'height'
+              ? l(
+                  '授权读取四个位点，计算相对假设基线的身高差值，无法推算个人身高',
+                  'Allow four sites for a height contrast against a hypothetical baseline. Cannot predict stature.',
+                )
+              : l(
+                  '授权读取三个位点，估算上臂内侧皮肤明度，跨人群适用性有限',
+                  'Allow three sites to estimate inner upper arm lightness. Transfer across populations is limited.',
+                )
           }}
         </label>
         <button id="trait-run" class="btn primary" :disabled="busy || !id || !consent" @click="run('traits')">

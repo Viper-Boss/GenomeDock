@@ -59,7 +59,7 @@ async function save() {
   try {
     const batch = await api.post<TraitResult[]>(
       '/api/v1/profiles',
-      { action: 'trait_report', extended: true, id: id.value, consent: true, predict: true },
+      { action: 'trait_report', extended: true, polygenic: true, id: id.value, consent: true, predict: true },
       control.signal,
     )
     if (control.signal.aborted) return
@@ -92,8 +92,8 @@ async function save() {
     <p>
       {{
         l(
-          '使用一个档案重新核对 20 个不同位点，生成三页 PDF。包含研究估计、质量概览与出处，省略档案名、路径和原始分型。缺失项保留为未知。',
-          'Review 20 distinct markers in one profile. The three-page PDF includes research estimates, quality and sources. Missing values remain unknown. No profile alias, paths or raw genotypes.',
+          '使用一个档案重新核对 24 个不同位点，生成三页 PDF。包含研究估计、质量概览与出处，省略档案名、路径和原始分型。缺失项保留为未知。',
+          'Review 24 distinct markers in one profile. The three-page PDF includes research estimates, quality and sources. Missing values remain unknown. No profile alias, paths or raw genotypes.',
         )
       }}
     </p>
@@ -124,8 +124,8 @@ async function save() {
         ><input id="report-consent" type="checkbox" v-model="consent" :disabled="!id" @change="!consent && reset()" />
         {{
           l(
-            '我已获准分析这九项特征并导出敏感报告。了解结果只供研究，不能用于医疗或身份判断。关闭页面不会删除下载的副本。',
-            'I have permission to analyze all nine traits and export this sensitive report for research only. No medical or identity determinations. Downloaded copies persist after closing.',
+            '我已获准分析这九项特征（含身高四位点和肤色三位点评分）并导出敏感报告。了解结果只供研究，不能用于医疗或身份判断。关闭页面不会删除下载的副本。',
+            'I have permission to analyze all nine traits (including four-site height and three-site pigmentation scores) and export this sensitive report for research only. No medical or identity determinations. Downloaded copies persist after closing.',
           )
         }}</label
       >

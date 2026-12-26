@@ -9,6 +9,7 @@ use serde_json::json;
 mod abo;
 mod additional;
 mod models;
+mod polygenic;
 #[cfg(test)]
 mod tests;
 
@@ -246,6 +247,37 @@ pub(super) async fn inspect(app: &App, src: &Source, topic: &str, predict: bool)
     } else {
         sites
     };
+    let (assembly, rows) = read_sites(app, src, sites).await?;
+    let mut report = json!({"assembly":assembly,"topic":topic,"edition":if predict {2} else {1}});
+    if predict {
+        report["prediction"] = models::predict(topic, &rows);
+        if topic == "eyes" {
+            report["edition"] = json!(3);
+        }
+    }
+    report["rows"] = Value::Array(rows);
+    Ok(report)
+}
+
+// Separate from inspect() and the historic bundled report. The caller
+// must verify the additional opt-in before reading the expanded panel.
+pub(super) async fn inspect_polygenic(app: &App, src: &Source, topic: &str) -> AppResult<Value> {
+    let model = match topic {
+        "height" => polygenic::Model::Height,
+        "skin" => polygenic::Model::Skin,
+        _ => {
+            return Err(AppError::invalid(
+                "仅支持身高或皮肤明度研究",
+                "Choose height or skin lightness",
+            ))
+        }
+    };
+    let (assembly, rows) = read_sites(app, src, model.sites()).await?;
+    let prediction = model.predict(&rows);
+    Ok(json!({"assembly":assembly,"topic":topic,"edition":4,"prediction":prediction,"rows":rows}))
+}
+
+async fn read_sites(app: &App, src: &Source, sites: &[Site]) -> AppResult<(&'static str, Vec<Value>)> {
     let assembly = src
         .assembly
         .filter(|a| matches!(*a, "GRCh37" | "GRCh38"))
@@ -272,13 +304,5 @@ pub(super) async fn inspect(app: &App, src: &Source, topic: &str, predict: bool)
         let data = capture(app, view(&src.engine, &src.path, &region)).await?;
         rows.push(describe(site, chr, pos, evaluate(&data, site, chr, pos)));
     }
-    let mut report = json!({"assembly":assembly,"topic":topic,"edition":if predict {2} else {1}});
-    if predict {
-        report["prediction"] = models::predict(topic, &rows);
-        if topic == "eyes" {
-            report["edition"] = json!(3);
-        }
-    }
-    report["rows"] = Value::Array(rows);
-    Ok(report)
+    Ok((assembly, rows))
 }

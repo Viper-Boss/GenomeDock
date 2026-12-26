@@ -279,7 +279,10 @@ export const topics: Topic[] = [
       correct: false,
       why: ['一个位点只能解释很小一部分群体差异。', 'One site explains very little variation.'],
     },
-    sources: [{ title: 'Weedon et al. · HMGA2', url: 'https://pubmed.ncbi.nlm.nih.gov/17767157/' }],
+    sources: [
+      { title: 'Lettre 2008 · Table 1', url: 'https://pmc.ncbi.nlm.nih.gov/articles/PMC2687076/' },
+      { title: 'Weedon et al. · HMGA2', url: 'https://pubmed.ncbi.nlm.nih.gov/17767157/' },
+    ],
   },
   {
     id: 'skin',
@@ -316,6 +319,7 @@ export const topics: Topic[] = [
       why: ['不同基因和环境的影响相互重叠。', 'Many genetic and environmental influences overlap.'],
     },
     sources: [
+      { title: 'Valenzuela 2011 · Table 3', url: 'https://doi.org/10.4172/2157-7145.1000139' },
       { title: 'Skin pigmentation in Brazil · Table 2', url: 'https://pmc.ncbi.nlm.nih.gov/articles/PMC4014568/' },
     ],
   },
