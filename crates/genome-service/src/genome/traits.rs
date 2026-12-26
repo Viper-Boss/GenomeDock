@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Local, opt-in observations at selected human variants. No phenotype model.
+//! Local, opt-in observations at selected human variants. Optional research models require separate opt-in.
 //! The caller holds a window slot and verifies profile consent before and after.
 use super::{mismatch, personal::Source, window::capture, App, AppError, AppResult, Path, Value};
 use genome_core::{dictionary, fasta::ContigDigest};
 use genome_tools::ToolCommand;
 use serde_json::json;
 
+mod abo;
+mod models;
 #[cfg(test)]
 mod tests;
 
@@ -36,8 +38,8 @@ const BLOOD_SITES: [Site; 3] = [
         pos: [136131322, 133255935],
         reference: "G",
         alt: "T",
-        zh: "该位点是研究 A 与 B 等位基因差异的标记之一。这里没有重建完整的 ABO 单倍型，无法定血型。",
-        en: "This is one marker used to study A and B allele differences. No complete ABO haplotypes were reconstructed. Blood group remains undetermined.",
+        zh: "该位点的 T 是常见 B 相关标记。只看这个位点无法确认完整的 ABO 单倍型或血型。",
+        en: "T is associated with common B alleles. This site alone cannot establish the full ABO haplotype or blood group.",
         source: ABO,
     },
     Site {
@@ -47,8 +49,8 @@ const BLOOD_SITES: [Site; 3] = [
         pos: [136131315, 133255928],
         reference: "C",
         alt: "G",
-        zh: "研究发现这个标记与其他 ABO 标记的关联随人群变化。这些标记不能覆盖所有 O 型相关变异、稀有亚型或 RhD。",
-        en: "Linkage with other ABO markers varies by population. These markers do not cover all O-associated variants, rare subgroups or RhD.",
+        zh: "G 是另一处常见 B 相关标记。不同人群中标记间的关联有所差异。此组合不覆盖全部 O 相关变异、稀有亚型或 RhD。",
+        en: "G is another common B marker. Linkage with other ABO markers varies by population. These markers do not cover all O-associated variants, rare subgroups or RhD.",
         source: ABO,
     },
     Site {
@@ -63,7 +65,9 @@ const BLOOD_SITES: [Site; 3] = [
         source:"https://pubs.broadinstitute.org/mammals/haploreg/detail_v4.2.php?id=rs8176719",
     },
 ];
-const HAIR_SITES: [Site; 2] = [
+const MELANIN: &str = "https://doi.org/10.4172/2157-7145.1000139";
+const IRIS: &str = "https://pubmed.ncbi.nlm.nih.gov/21813346/";
+const HAIR_SITES: [Site; 6] = [
     Site {
         rs: "rs1805007",
         gene: "MC1R",
@@ -86,8 +90,12 @@ const HAIR_SITES: [Site; 2] = [
         en: "In a UK Biobank study of European ancestry, T (R160W) was associated with red hair. This association cannot predict an individual's hair colour or be generalised to other populations.",
         source: HAIR,
     },
+Site{rs:"rs1805009",gene:"MC1R",chr:"16",pos:[89986546,89920138],reference:"G",alt:"C",source:HAIR,zh:"C（D294H）与红发相关。仅对有队列记录的特定组合展示观察人数。",en:"C (D294H) is associated with red hair. Cohort counts cover selected patterns only."},
+Site{rs:"rs16891982",gene:"SLC45A2",chr:"5",pos:[33951693,33951588],reference:"C",alt:"G",source:MELANIN,zh:"用于估计头发总黑色素的三位点模型，单独不能确定发色。",en:"One input to the three-marker hair pigment model. It cannot determine colour alone."},
+Site{rs:"rs1426654",gene:"SLC24A5",chr:"15",pos:[48426484,48134287],reference:"A",alt:"G",source:MELANIN,zh:"用于估计头发总黑色素的三位点模型，单独不能确定发色。",en:"One input to the three-marker hair pigment model. It cannot determine colour alone."},
+Site{rs:"rs12913832",gene:"HERC2",chr:"15",pos:[28365618,28120472],reference:"A",alt:"G",source:MELANIN,zh:"用于估计头发总黑色素的三位点模型，单独不能确定发色。",en:"One input to the three-marker hair pigment model. It cannot determine colour alone."},
 ];
-const EYE_SITES: [Site; 2] = [
+const EYE_SITES: [Site; 6] = [
     Site {
         rs: "rs12913832",
         gene: "HERC2",
@@ -106,10 +114,14 @@ const EYE_SITES: [Site; 2] = [
         pos: [28230318, 27985172],
         reference: "C",
         alt: "T",
-        zh: "在加拿大欧洲血统队列的特定 HERC2 背景中，T 与较浅的虹膜颜色相关。这里不做跨位点或跨人群预测。",
-        en: "In a Canadian cohort of European ancestry, T was associated with lighter eyes in a specific HERC2 background. No joint or cross-population prediction is made.",
+        zh: "在加拿大欧洲血统队列的特定 HERC2 背景中，T 与较浅的虹膜颜色相关。这一关联不保证适用于其他人群。",
+        en: "In a Canadian cohort of European ancestry, T was associated with lighter eyes in a specific HERC2 background. This may not generalize to other populations.",
         source: EYES,
     },
+Site{rs:"rs12896399",gene:"SLC24A4",chr:"14",pos:[92773663,92307319],reference:"G",alt:"T",source:IRIS,zh:"虹膜模型按正链 G 的拷贝数计入，单独不能确定瞳色。",en:"The iris model counts forward-strand G alleles. One marker cannot establish colour."},
+Site{rs:"rs16891982",gene:"SLC45A2",chr:"5",pos:[33951693,33951588],reference:"C",alt:"G",source:IRIS,zh:"虹膜模型按正链 C 的拷贝数计入，单独不能确定瞳色。",en:"The iris model counts forward-strand C alleles. One marker cannot establish colour."},
+Site{rs:"rs1393350",gene:"TYR",chr:"11",pos:[89011046,89277878],reference:"G",alt:"A",source:IRIS,zh:"虹膜模型按正链 A 的拷贝数计入，单独不能确定瞳色。",en:"The iris model counts forward-strand A alleles. One marker cannot establish colour."},
+Site{rs:"rs12203592",gene:"IRF4",chr:"6",pos:[396321,396321],reference:"C",alt:"T",source:IRIS,zh:"虹膜模型按正链 T 的拷贝数计入，单独不能确定瞳色。",en:"The iris model counts forward-strand T alleles. One marker cannot establish colour."},
 ];
 
 struct Call {
@@ -215,12 +227,17 @@ fn view(engine: &Path, path: &Path, region: &str) -> ToolCommand {
         .arg(path)
 }
 
-pub(super) async fn inspect(app: &App, src: Source, topic: &str) -> AppResult<Value> {
+pub(super) async fn inspect(app: &App, src: Source, topic: &str, predict: bool) -> AppResult<Value> {
     let sites: &[Site] = match topic {
         "blood" => &BLOOD_SITES,
         "hair" => &HAIR_SITES,
         "eyes" => &EYE_SITES,
         _ => return Err(AppError::invalid("请选择支持的特征", "Choose a supported trait")),
+    };
+    let sites = if !predict && topic != "blood" {
+        &sites[..2]
+    } else {
+        sites
     };
     let assembly = src
         .assembly
@@ -248,5 +265,10 @@ pub(super) async fn inspect(app: &App, src: Source, topic: &str) -> AppResult<Va
         let data = capture(app, view(&src.engine, &src.path, &region)).await?;
         rows.push(describe(site, chr, pos, evaluate(&data, site, chr, pos)));
     }
-    Ok(json!({"assembly":assembly,"topic":topic,"edition":1,"rows":rows}))
+    let mut report = json!({"assembly":assembly,"topic":topic,"edition":if predict {2} else {1}});
+    if predict {
+        report["prediction"] = models::predict(topic, &rows);
+    }
+    report["rows"] = Value::Array(rows);
+    Ok(report)
 }

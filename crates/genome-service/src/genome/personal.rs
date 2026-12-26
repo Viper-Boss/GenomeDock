@@ -54,6 +54,8 @@ pub enum Request {
         id: String,
         consent: bool,
         topic: String,
+        #[serde(default)]
+        predict: bool,
     },
     Browse {
         id: String,
@@ -359,8 +361,8 @@ pub async fn handle(app: &App, q: Request) -> AppResult<Value> {
                 return Err(conflict());
             }
             let profile = id.clone();
-            let result = if let Traits { topic, .. } = q {
-                super::traits::inspect(app, src, &topic).await?
+            let result = if let Traits { topic, predict, .. } = q {
+                super::traits::inspect(app, src, &topic, predict).await?
             } else if let Browse { query, .. } = q {
                 browse(app, src, query).await?
             } else {
