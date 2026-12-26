@@ -24,12 +24,17 @@ pub fn canonical(path: &Path) -> std::io::Result<PathBuf> {
 pub struct PathPolicy {
     pub roots: Vec<PathBuf>,
     pub allow_any: bool,
+    pub excluded: Vec<PathBuf>,
 }
 
 impl PathPolicy {
     pub fn new(roots: Vec<PathBuf>, allow_any: bool) -> Self {
         let roots = roots.into_iter().map(|r| canonical(&r).unwrap_or(r)).collect();
-        Self { roots, allow_any }
+        Self {
+            roots,
+            allow_any,
+            excluded: vec![],
+        }
     }
 
     /// Resolve an existing path and verify it is inside an authorised root.
@@ -65,6 +70,9 @@ impl PathPolicy {
     }
 
     pub fn check_resolved(&self, canonical_path: &Path) -> AppResult<()> {
+        if self.excluded.iter().any(|r| canonical_path.starts_with(r)) {
+            return Err(AppError::new(ErrorCode::PathForbidden));
+        }
         if self.allow_any || self.roots.iter().any(|r| canonical_path.starts_with(r)) {
             Ok(())
         } else {

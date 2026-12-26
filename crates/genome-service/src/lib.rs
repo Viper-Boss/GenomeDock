@@ -12,19 +12,25 @@ pub mod files;
 pub mod jobs;
 pub mod monitor;
 pub mod references;
+pub mod reports;
 pub mod settings;
+pub mod tools;
 pub mod usage;
 pub mod vcf;
+pub mod workflows;
 
 use crate::config::{AppConfig, Mode};
 use crate::events::Event;
 use genome_core::paths::PathPolicy;
 use genome_core::{AppError, AppResult, ErrorCode};
 use genome_storage::Db;
+use genome_tools::adapter::AdapterRegistry;
+use genome_tools::backend::{self, BackendStatus};
 use genome_tools::engine::{self, EngineInfo};
 use genome_tools::samtools::Tools;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{broadcast, RwLock};
 use tokio_util::sync::CancellationToken;
@@ -45,8 +51,12 @@ pub struct App {
     pub cfg: AppConfig,
     pub db: Db,
     pub policy: PathPolicy,
+    pub(crate) tool_lock: RwLock<()>,
     events: broadcast::Sender<Event>,
     pub engines: RwLock<EngineSet>,
+    pub dynamic_engines: RwLock<HashMap<String, EngineInfo>>,
+    pub backends: RwLock<BackendStatus>,
+    pub adapters: Arc<AdapterRegistry>,
     pub monitor: monitor::Monitor,
     pub jobs: jobs::JobRuntime,
     pub downloads: downloads::DownloadRuntime,
@@ -70,10 +80,28 @@ pub struct About {
 impl App {
     /// Initialise storage, probe engines, recover jobs and start background
     /// loops (job queue, monitor, downloads, usage statistics).
-    pub async fn start(cfg: AppConfig) -> AppResult<Arc<App>> {
-        cfg.ensure_dirs()?;
+    pub async fn start(mut cfg: AppConfig) -> AppResult<Arc<App>> {
+        std::fs::create_dir_all(&cfg.data_dir)?;
         let db = Db::open(&cfg.db_path())?;
-        let policy = match cfg.mode {
+        if cfg.mode == Mode::Desktop && std::env::var_os("GENOMEDOCK_PUBLIC_DIR").is_none() {
+            let storage: settings::StorageSettings =
+                db.with(|c| genome_storage::settings::get_or_default(c, settings::KEY_STORAGE))?;
+            let custom = storage.public_dir.trim();
+            if !custom.is_empty() {
+                let p = std::path::PathBuf::from(custom);
+                if p.is_absolute() {
+                    if let Err(e) = std::fs::create_dir_all(&p) {
+                        tracing::warn!(error = %e, "configured public_dir unavailable; falling back to default");
+                    } else {
+                        cfg.public_dir = p;
+                    }
+                } else {
+                    tracing::warn!("configured public_dir is not absolute; falling back to default");
+                }
+            }
+        }
+        cfg.ensure_dirs()?;
+        let mut policy = match cfg.mode {
             Mode::Desktop => PathPolicy::new(vec![], true),
             Mode::Server => {
                 let mut roots = cfg.allowed_roots.clone();
@@ -81,10 +109,15 @@ impl App {
                 PathPolicy::new(roots, false)
             }
         };
+        policy
+            .excluded
+            .push(genome_core::paths::canonical(&cfg.managed_engines_dir())?);
         let engines = probe_engines(&cfg).await;
+        let (backends, dynamic_engines) = probe_dynamic_and_backends(&cfg).await;
         tracing::info!(
             samtools = ?engines.samtools.version,
             aria2 = ?engines.aria2c.version,
+            java = ?backends.jvm.as_ref().and_then(|j| j.version.clone()),
             "engines probed"
         );
         let perf: settings::PerformanceSettings =
@@ -93,8 +126,12 @@ impl App {
         let usage = usage::UsageRuntime::new(&cfg)?;
         let app = Arc::new(App {
             policy,
+            tool_lock: RwLock::new(()),
             events: tx,
             engines: RwLock::new(engines),
+            dynamic_engines: RwLock::new(dynamic_engines),
+            backends: RwLock::new(backends),
+            adapters: Arc::new(AdapterRegistry::with_builtins()),
             monitor: monitor::Monitor::new(),
             jobs: jobs::JobRuntime::new(perf.cpu_jobs, perf.io_jobs),
             downloads: downloads::DownloadRuntime::default(),
@@ -103,6 +140,11 @@ impl App {
             db,
             cfg,
         });
+        app.db.call(|c| {
+            c.execute("UPDATE workflows SET state='failed', error_message='Interrupted by restart' WHERE state IN ('pending','running')",[]).map_err(genome_core::AppError::internal)?;
+            c.execute("UPDATE workflow_steps SET state='failed' WHERE state='running'",[]).map_err(genome_core::AppError::internal)?;
+            Ok(())
+        }).await?;
         jobs::recover(&app).await?;
         jobs::spawn_monitor_loop(&app);
         downloads::start(&app).await;
@@ -142,7 +184,11 @@ impl App {
 
     pub async fn reprobe_engines(&self) -> EngineSet {
         let e = probe_engines(&self.cfg).await;
+        let (b, dyn_e) = probe_dynamic_and_backends(&self.cfg).await;
         *self.engines.write().await = e.clone();
+        *self.backends.write().await = b;
+        *self.dynamic_engines.write().await = dyn_e;
+        self.emit(Event::EnginesChanged);
         e
     }
 
@@ -180,12 +226,13 @@ impl App {
 
 async fn probe_engines(cfg: &AppConfig) -> EngineSet {
     let d = &cfg.engine_dirs;
+    let md = None;
     let (samtools, bcftools, bgzip, tabix, aria2c) = tokio::join!(
-        engine::probe(engine::SAMTOOLS, d),
-        engine::probe(engine::BCFTOOLS, d),
-        engine::probe(engine::BGZIP, d),
-        engine::probe(engine::TABIX, d),
-        engine::probe(engine::ARIA2C, d),
+        engine::probe_in(engine::SAMTOOLS, "--version", md, d),
+        engine::probe_in(engine::BCFTOOLS, "--version", md, d),
+        engine::probe_in(engine::BGZIP, "--version", md, d),
+        engine::probe_in(engine::TABIX, "--version", md, d),
+        engine::probe_in(engine::ARIA2C, "--version", md, d),
     );
     EngineSet {
         samtools,
@@ -194,6 +241,45 @@ async fn probe_engines(cfg: &AppConfig) -> EngineSet {
         tabix,
         aria2c,
     }
+}
+
+pub fn total_memory_bytes() -> u64 {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_memory();
+    sys.total_memory()
+}
+
+async fn probe_dynamic_and_backends(cfg: &AppConfig) -> (BackendStatus, HashMap<String, EngineInfo>) {
+    let managed = cfg.managed_engines_dir();
+    let backends = backend::probe_backends(&managed, &cfg.engine_dirs, total_memory_bytes()).await;
+    let java_path = backends.jvm.as_ref().filter(|j| j.ok).map(|j| j.path.as_path());
+    let mut dyn_engines = HashMap::new();
+    let manifest = genome_tools::manifest::load();
+    for pkg in manifest.packages {
+        if pkg.kind == "runtime" {
+            let info = match pkg.id.as_str() {
+                "jre21" => backends.jvm.clone(),
+                "uv" => backends.python_uv.clone(),
+                _ => None,
+            };
+            if let Some(i) = info {
+                dyn_engines.insert(pkg.id, i);
+            }
+            continue;
+        }
+        let info = if let Some(jar_name) = &pkg.jar_name {
+            engine::probe_jar(&pkg.id, jar_name, Some(&managed), java_path).await
+        } else {
+            let arg = if pkg.id == engine::SEQKIT {
+                "version"
+            } else {
+                "--version"
+            };
+            engine::probe_in(&pkg.binary_name, arg, Some(&managed), &cfg.engine_dirs).await
+        };
+        dyn_engines.insert(pkg.id, info);
+    }
+    (backends, dyn_engines)
 }
 
 /// Current time as RFC 3339 (UTC, milliseconds).

@@ -37,7 +37,8 @@ export default {
     "index": "同时创建 CSI 索引",
     "indexHelp": "创建索引要求输入已按坐标排序；索引失败时不发布输出。未排序文件可取消此项。",
     "viewJob": "查看 / 取消任务",
-    "pass": "只保留 FILTER=PASS"
+    "pass": "只保留 FILTER=PASS",
+    "unindexedTip": "当前文件没有可用的 .tbi/.csi 索引，按区域查询将顺序扫描整个文件；大文件建议先转为 BGZF 并创建索引。"
 },
   app: {
     name: 'GenomeDock',
@@ -115,6 +116,7 @@ export default {
     cram_to_bam: 'CRAM → BAM', bam_to_cram: 'BAM → CRAM', to_fastq: '提取 FASTQ', bam_to_sam: 'BAM → SAM', sam_to_bam: 'SAM → BAM',
     vcf_bgzip: 'VCF → BGZF VCF', index: '生成索引', faidx: 'FASTA 索引', quickcheck: '快速检查', flagstat: 'Flagstat 统计',
     stats: '测序统计', coverage: '覆盖度', sha256: 'SHA-256 校验', reference_import: '导入参考基因组', extract: '解压',
+    tool_run: '生信插件', tool_install: '安装工具',
   },
   kindDesc: {
     vcf_stats: '使用 BCFtools 汇总 VCF 统计。', vcf_filter: '将筛选结果另存为 VCF。',
@@ -178,7 +180,15 @@ export default {
     cores: '{n} 个逻辑处理器', used: '已用', of: '共', hide: '收起', show: '展开', pid: 'PID', running: '{n} 个任务运行中',
   },
   tools: {
-    title: '工具箱', subtitle: '单独运行检查、索引与统计。注意区分：快速完整性检查 ≠ 全文件哈希 ≠ 内容级扫描。',
+    title: '工具箱', subtitle: '按需安装并管理开源生信工具、运行检查与多步流水线，无需手动配置 Linux。',
+    tabPlugins: '生信插件与商店', tabBuiltin: '内置检查与索引', tabWorkflows: '多步流水线',
+    runtimesTitle: '共享运行时与执行后端', install: '一键安装', uninstall: '卸载',
+    installStarted: '已开始下载并校验，可在任务中心查看进度。',
+    uninstallConfirm: '确定移除此托管工具？（不会影响系统 PATH 或个人数据）',
+    manualHint: '当前平台请通过 PATH 或环境变量 {env} 提供',
+    tier_native: '原生二进制', tier_jvm: 'JVM 生态', tier_python_uv: 'Python (uv)', tier_container_or_wsl: 'Docker / WSL',
+    viewReport: '查看 HTML 报告', downloadReport: '下载 HTML', sandboxed: '沙箱隔离预览',
+    wfStarted: '流水线已启动', wfHistory: '流水线记录',
     formats: '适用格式', output: '输出', resource: '资源消耗', low: '低', medium: '中', high: '高', run: '运行',
     header: '查看文件头', headerDesc: "在文件详情的“技术参数”中查看只读的 {'@'}SQ/{'@'}RG/{'@'}PG 信息。",
   },
@@ -190,7 +200,9 @@ export default {
   settings: {
     title: '系统设置', general: '常规', storage: '存储', performance: '性能', engines: '工具引擎', privacy: '隐私与统计', account: '账号安全', about: '关于与许可',
     language: '语言', theme: '主题', light: '浅色', dark: '深色', system: '跟随系统', outputDir: '默认输出目录', outputDirHint: '留空 = 与输入文件相同目录',
-    lowWater: '磁盘低水位保留 (GiB)', cpuJobs: '并行转换任务数', ioJobs: '并行轻量任务数', threads: '每个任务线程数（0 = 自动）', restartNote: '并行数修改后需重启应用生效',
+    tempDir: '临时目录（大文件中间产物）', tempDirHint: '留空 = 使用输出目录（如提取 FASTQ 的 collate 临时文件）',
+    publicDirCustom: '公共资源目录（下载与参考基因组）', publicDirHint: '留空 = 使用默认应用数据目录', publicDirRestartNote: '修改公共资源目录后需重启应用生效；已有文件不会自动迁移',
+    lowWater: '磁盘低水位保留 (GiB)', cpuJobs: '并行转换任务数', ioJobs: '并行轻量任务数', threads: '每个任务线程数（0 = 自动）', restartNote: '并行数修改后对新提交的任务立即生效',
     engine: '引擎', version: '版本', sourceKind: '来源', reprobe: '重新检测', srcBundled: '内置', srcSystem: '系统', srcOverride: '自定义',
     dataDir: '应用数据目录', publicDir: '公共资源目录', roots: '授权目录',
     password: '修改密码', oldPw: '原密码', newPw: '新密码', sessions: '登录会话', revoke: '注销',

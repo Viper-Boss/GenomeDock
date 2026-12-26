@@ -9,7 +9,7 @@
 use flate2::read::MultiGzDecoder;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -25,6 +25,7 @@ pub enum FileFormat {
     FastqGz,
     Fasta,
     FastaGz,
+    Bed,
     /// gzip container whose content is not one of the above (e.g. tar.gz)
     Gzip,
     TarGz,
@@ -48,6 +49,7 @@ impl FileFormat {
             FileFormat::FastqGz => "fastq_gz",
             FileFormat::Fasta => "fasta",
             FileFormat::FastaGz => "fasta_gz",
+            FileFormat::Bed => "bed",
             FileFormat::Gzip => "gzip",
             FileFormat::TarGz => "tar_gz",
             FileFormat::Tar => "tar",
@@ -70,6 +72,7 @@ impl FileFormat {
             "fastq_gz" => FileFormat::FastqGz,
             "fasta" => FileFormat::Fasta,
             "fasta_gz" => FileFormat::FastaGz,
+            "bed" => FileFormat::Bed,
             "gzip" => FileFormat::Gzip,
             "tar_gz" => FileFormat::TarGz,
             "tar" => FileFormat::Tar,
@@ -104,6 +107,7 @@ impl FileFormat {
                 | FileFormat::FastqGz
                 | FileFormat::Fasta
                 | FileFormat::FastaGz
+                | FileFormat::Bed
         )
     }
 
@@ -131,6 +135,8 @@ impl FileFormat {
             FileFormat::FastaGz
         } else if ends(&[".fa", ".fasta", ".fna"]) {
             FileFormat::Fasta
+        } else if ends(&[".bed", ".bed.gz"]) {
+            FileFormat::Bed
         } else if ends(&[".tar.gz", ".tgz"]) {
             FileFormat::TarGz
         } else if ends(&[".tar"]) {
@@ -229,6 +235,8 @@ pub fn detect_bytes(head: &[u8], file_name: &str) -> Detection {
             FileFormat::FastqGz
         } else if is_tar(&inner) {
             FileFormat::TarGz
+        } else if ext == FileFormat::Bed {
+            FileFormat::Bed
         } else {
             FileFormat::Gzip
         };
@@ -253,6 +261,8 @@ pub fn detect_bytes(head: &[u8], file_name: &str) -> Detection {
         d.version = sam_hd_version(head);
     } else if looks_like_fastq(head) {
         d.format = FileFormat::Fastq;
+    } else if ext == FileFormat::Bed {
+        d.format = FileFormat::Bed;
     }
 
     d.extension_mismatch = ext != FileFormat::Unknown && d.format != FileFormat::Unknown && !compatible(ext, d.format);
@@ -273,6 +283,30 @@ fn compatible(ext: FileFormat, content: FileFormat) -> bool {
             | (FileFormat::Gzip, FileFormat::Bam)
             | (FileFormat::Gzip, FileFormat::Bcf)
     )
+}
+
+/// Standard 28-byte empty BGZF EOF block defined by the SAM/BAM/BGZF specification.
+pub const BGZF_EOF_BLOCK: [u8; 28] = [
+    0x1f, 0x8b, 0x08, 0x04, 0, 0, 0, 0, 0, 0xff, 0x06, 0, 0x42, 0x43, 0x02, 0, 0x1b, 0, 0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+
+/// Fast O(1) check that a file starts with a BGZF header and ends with the
+/// standard 28-byte BGZF EOF marker (detects truncated outputs).
+pub fn has_bgzf_eof(path: &Path) -> io::Result<bool> {
+    let mut f = File::open(path)?;
+    let len = f.metadata()?.len();
+    if len < BGZF_EOF_BLOCK.len() as u64 {
+        return Ok(false);
+    }
+    let mut head = [0u8; 18];
+    f.read_exact(&mut head)?;
+    if !is_bgzf(&head) {
+        return Ok(false);
+    }
+    f.seek(SeekFrom::End(-(BGZF_EOF_BLOCK.len() as i64)))?;
+    let mut tail = [0u8; 28];
+    f.read_exact(&mut tail)?;
+    Ok(tail == BGZF_EOF_BLOCK)
 }
 
 fn is_bgzf(head: &[u8]) -> bool {
@@ -401,12 +435,21 @@ mod tests {
 
     #[test]
     fn detects_bgzf_marker() {
-        // Minimal BGZF header (EOF block from the SAM spec)
-        let eof: [u8; 28] = [
-            0x1f, 0x8b, 0x08, 0x04, 0, 0, 0, 0, 0, 0xff, 0x06, 0, 0x42, 0x43, 0x02, 0, 0x1b, 0, 0x03, 0, 0, 0, 0, 0, 0,
-            0, 0, 0,
-        ];
-        assert!(is_bgzf(&eof));
+        assert!(is_bgzf(&BGZF_EOF_BLOCK));
+        let d = tempfile::tempdir().unwrap();
+        let ok = d.path().join("ok.vcf.gz");
+        let mut data = BGZF_EOF_BLOCK.to_vec();
+        data.extend_from_slice(&BGZF_EOF_BLOCK);
+        std::fs::write(&ok, &data).unwrap();
+        assert!(has_bgzf_eof(&ok).unwrap());
+
+        let trunc = d.path().join("trunc.vcf.gz");
+        std::fs::write(&trunc, &data[..data.len() - 5]).unwrap();
+        assert!(!has_bgzf_eof(&trunc).unwrap());
+
+        let plain = d.path().join("plain.gz");
+        std::fs::write(&plain, gz(b"hello")).unwrap();
+        assert!(!has_bgzf_eof(&plain).unwrap());
     }
 
     #[test]

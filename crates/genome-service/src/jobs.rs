@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::Semaphore;
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,6 +48,12 @@ pub struct CreateJobRequest {
     pub csi: Option<bool>,
     pub client_request_id: Option<String>,
     pub vcf_options: Option<genome_tools::bcftools::VcfOptions>,
+    /// Internal: plugin tool / package id for `ToolRun` and `ToolInstall`.
+    pub tool_id: Option<String>,
+    /// Internal: secondary input file id (e.g. R2 FASTQ or BED).
+    pub second_file_id: Option<String>,
+    /// Internal: validated JSON parameters for `ToolRun`.
+    pub tool_params: Option<Value>,
     /// Internal: reference import source (set by the references service).
     #[serde(skip_deserializing)]
     pub source_path: Option<String>,
@@ -71,6 +77,9 @@ impl Default for CreateJobRequest {
             csi: None,
             client_request_id: None,
             vcf_options: None,
+            tool_id: None,
+            second_file_id: None,
+            tool_params: None,
             source_path: None,
             checksum_algo: None,
             checksum_expected: None,
@@ -78,10 +87,73 @@ impl Default for CreateJobRequest {
     }
 }
 
+struct LimitState {
+    limit: usize,
+    active: usize,
+}
+
+/// Dynamic concurrency limiter whose cap can be updated while the app runs.
+struct ConcurrencyLimit {
+    state: Mutex<LimitState>,
+    notify: Notify,
+}
+
+struct ConcurrencyPermit {
+    limiter: Arc<ConcurrencyLimit>,
+}
+
+impl Drop for ConcurrencyPermit {
+    fn drop(&mut self) {
+        {
+            let mut st = self.limiter.state.lock().unwrap_or_else(|p| p.into_inner());
+            st.active = st.active.saturating_sub(1);
+        }
+        self.limiter.notify.notify_waiters();
+    }
+}
+
+impl ConcurrencyLimit {
+    fn new(limit: usize) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(LimitState {
+                limit: limit.max(1),
+                active: 0,
+            }),
+            notify: Notify::new(),
+        })
+    }
+
+    fn set_limit(&self, limit: usize) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            st.limit = limit.max(1);
+        }
+        self.notify.notify_waiters();
+    }
+
+    async fn acquire(self: &Arc<Self>) -> ConcurrencyPermit {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                if st.active < st.limit {
+                    st.active += 1;
+                    return ConcurrencyPermit {
+                        limiter: Arc::clone(self),
+                    };
+                }
+            }
+            notified.await;
+        }
+    }
+}
+
 pub struct JobRuntime {
     cancels: Mutex<HashMap<String, CancellationToken>>,
-    cpu: Arc<Semaphore>,
-    io: Arc<Semaphore>,
+    cpu: Arc<ConcurrencyLimit>,
+    io: Arc<ConcurrencyLimit>,
     running: AtomicUsize,
 }
 
@@ -89,10 +161,15 @@ impl JobRuntime {
     pub fn new(cpu_jobs: u32, io_jobs: u32) -> Self {
         Self {
             cancels: Mutex::new(HashMap::new()),
-            cpu: Arc::new(Semaphore::new(cpu_jobs.clamp(1, 16) as usize)),
-            io: Arc::new(Semaphore::new(io_jobs.clamp(1, 16) as usize)),
+            cpu: ConcurrencyLimit::new(cpu_jobs.clamp(1, 16) as usize),
+            io: ConcurrencyLimit::new(io_jobs.clamp(1, 16) as usize),
             running: AtomicUsize::new(0),
         }
+    }
+
+    pub fn update_limits(&self, cpu_jobs: u32, io_jobs: u32) {
+        self.cpu.set_limit(cpu_jobs.clamp(1, 16) as usize);
+        self.io.set_limit(io_jobs.clamp(1, 16) as usize);
     }
 
     pub fn running(&self) -> usize {
@@ -293,6 +370,53 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
         "quickcheck_after": quickcheck_after,
     });
 
+    if req.kind == JobKind::ToolInstall {
+        let tid = req
+            .tool_id
+            .clone()
+            .ok_or_else(|| AppError::invalid("缺少工具 ID", "Missing tool ID"))?;
+        params["tool_id"] = json!(tid);
+        return Ok(Planned {
+            title: format!("安装工具 / Install tool: {tid}"),
+            input_file_id: None,
+            input_path: None,
+            output_path: None,
+            progress_kind: ProgressKind::Exact,
+            params,
+        });
+    }
+
+    if req.kind == JobKind::ToolRun {
+        let tid = req
+            .tool_id
+            .clone()
+            .ok_or_else(|| AppError::invalid("缺少工具 ID", "Missing tool ID"))?;
+        let fid = req
+            .file_id
+            .clone()
+            .ok_or_else(|| AppError::invalid("缺少输入文件", "Missing input file"))?;
+        let f = crate::files::get(app, &fid).await?;
+        let out_dir = req.output_dir.clone().unwrap_or_else(|| {
+            Path::new(&f.path)
+                .parent()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default()
+        });
+        params["tool_id"] = json!(tid);
+        params["file_id"] = json!(fid);
+        params["second_file_id"] = json!(req.second_file_id);
+        params["output_dir"] = json!(out_dir);
+        params["tool_params"] = req.tool_params.clone().unwrap_or_else(|| json!({}));
+        return Ok(Planned {
+            title: format!("{} · {}", tid, f.display_name),
+            input_file_id: Some(f.id),
+            input_path: Some(f.path),
+            output_path: Some(out_dir),
+            progress_kind: ProgressKind::Estimated,
+            params,
+        });
+    }
+
     if req.kind == JobKind::ReferenceImport {
         let rid = req
             .reference_id
@@ -303,7 +427,9 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
             .source_path
             .clone()
             .ok_or_else(|| AppError::invalid("缺少源文件", "Missing source"))?;
-        let src_size = std::fs::metadata(&src)?.len();
+        let src_path = app.policy.check_existing(Path::new(&src))?;
+        let src = src_path.to_string_lossy().to_string();
+        let src_size = std::fs::metadata(&src_path)?.len();
         if src != r.fasta_path {
             // decompression target in the references directory
             check_space(app, &app.cfg.references_dir(), src_size.saturating_mul(4)).await?;
@@ -467,7 +593,7 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
             params["vcf_options"] = json!(options);
             if req.kind == JobKind::VcfFilter {
                 let out = output_target(app, &f, req, format!("{stem}.filtered.vcf.gz")).await?;
-                if !out.to_string_lossy().ends_with(".vcf.gz") {
+                if !out.to_string_lossy().to_ascii_lowercase().ends_with(".vcf.gz") {
                     return Err(AppError::invalid(
                         "输出文件名必须以 .vcf.gz 结尾",
                         "Output must end in .vcf.gz",
@@ -485,7 +611,7 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
             }
         }
         JobKind::Sha256 => progress_kind = ProgressKind::Exact,
-        JobKind::Extract | JobKind::ReferenceImport => {
+        JobKind::Extract | JobKind::ReferenceImport | JobKind::ToolRun | JobKind::ToolInstall => {
             return Err(AppError::invalid(
                 "此任务类型不能直接创建",
                 "This job type cannot be created directly",
@@ -535,6 +661,8 @@ pub fn kind_title(k: JobKind) -> &'static str {
         JobKind::Sha256 => "SHA-256",
         JobKind::ReferenceImport => "参考导入",
         JobKind::Extract => "解压",
+        JobKind::ToolRun => "生信插件 Tool",
+        JobKind::ToolInstall => "安装工具 Install",
     }
 }
 
@@ -675,7 +803,7 @@ pub fn spawn_monitor_loop(app: &Arc<App>) {
 
 // --------------------------------------------------------------- execution
 
-enum Fail {
+pub(crate) enum Fail {
     Cancelled,
     Error(AppError),
 }
@@ -696,27 +824,50 @@ impl From<std::io::Error> for Fail {
     }
 }
 
-type FResult<T> = Result<T, Fail>;
+pub(crate) type FResult<T> = Result<T, Fail>;
 
-struct Ctx {
-    app: Arc<App>,
-    job: Job,
-    cancel: CancellationToken,
+pub(crate) struct Ctx {
+    pub(crate) app: Arc<App>,
+    pub(crate) job: Job,
+    pub(crate) cancel: CancellationToken,
     parts: Mutex<Vec<PathBuf>>,
+    part_dirs: Mutex<Vec<PathBuf>>,
     commands: Mutex<Vec<String>>,
 }
 
 impl Ctx {
-    fn param_str(&self, k: &str) -> Option<String> {
+    pub(crate) fn param_str(&self, k: &str) -> Option<String> {
         self.job.params.get(k).and_then(Value::as_str).map(String::from)
     }
 
-    fn threads(&self) -> u32 {
+    pub(crate) fn threads(&self) -> u32 {
         self.job.params.get("threads").and_then(Value::as_u64).unwrap_or(1) as u32
     }
 
-    fn flag(&self, k: &str) -> bool {
+    pub(crate) fn flag(&self, k: &str) -> bool {
         self.job.params.get(k).and_then(Value::as_bool).unwrap_or(false)
+    }
+
+    pub(crate) fn track_dir(&self, d: &Path) {
+        self.part_dirs
+            .lock()
+            .unwrap_or_else(|x| x.into_inner())
+            .push(d.to_path_buf());
+    }
+
+    pub(crate) async fn update_exact_progress(&self, fraction: Option<f64>, bytes_written: u64) {
+        let id = self.job.id.clone();
+        if let Ok(Some(j)) = self
+            .app
+            .db
+            .call(move |c| {
+                store::update_progress(c, &id, None, ProgressKind::Exact, fraction, Some(bytes_written))?;
+                store::get(c, &id)
+            })
+            .await
+        {
+            self.app.emit(Event::JobUpdated(j));
+        }
     }
 
     fn part_for(&self, out: &Path) -> PathBuf {
@@ -738,7 +889,7 @@ impl Ctx {
         p
     }
 
-    async fn stage(&self, stage: &str, kind: ProgressKind, value: Option<f64>) {
+    pub(crate) async fn stage(&self, stage: &str, kind: ProgressKind, value: Option<f64>) {
         let (id, st) = (self.job.id.clone(), stage.to_string());
         if let Ok(Some(j)) = self
             .app
@@ -754,7 +905,7 @@ impl Ctx {
         }
     }
 
-    async fn set_state(&self, to: JobState, code: &str) -> AppResult<()> {
+    pub(crate) async fn set_state(&self, to: JobState, code: &str) -> AppResult<()> {
         let (id, code) = (self.job.id.clone(), code.to_string());
         let j = self
             .app
@@ -767,7 +918,7 @@ impl Ctx {
 
     /// Run tools with progress estimation from the input read position
     /// and the size of the files being written.
-    async fn run_tools(
+    pub(crate) async fn run_tools(
         &self,
         cmds: Vec<ToolCommand>,
         stage: &str,
@@ -820,8 +971,7 @@ impl Ctx {
                     }
                     let first = pids.lock().unwrap_or_else(|x| x.into_inner()).first().copied();
                     let fraction = match (first, &progress_input) {
-                        (Some(pid), Some(inp)) if input_size > 0 => crate::monitor::input_position(pid, inp)
-                            .map(|pos| (pos as f64 / input_size as f64).min(0.99)),
+                        (Some(pid), Some(inp)) if input_size > 0 => app.monitor.input_progress(pid, inp, input_size),
                         _ => None,
                     };
                     let written: u64 = watch
@@ -858,24 +1008,12 @@ impl Ctx {
         self.app.monitor.unregister_job(&self.job.id);
         match res {
             Ok(out) => {
-                if !out.stderr_tail.is_empty() {
-                    let (id, tail) = (self.job.id.clone(), out.stderr_tail.clone());
-                    let _ = self
-                        .app
-                        .db
-                        .call(move |c| store::add_event(c, &id, None, None, "tool_stderr", Some(json!(tail))))
-                        .await;
-                }
                 if out.success() {
                     Ok(out)
                 } else {
-                    Err(Fail::Error(AppError::new(ErrorCode::EngineFailed).with_detail(
-                        format!(
-                        "exit code {}: {}",
-                        out.code,
-                        out.stderr_tail.iter().rev().take(5).rev().cloned().collect::<Vec<_>>().join(" | ")
-                    ),
-                    )))
+                    Err(Fail::Error(
+                        AppError::new(ErrorCode::EngineFailed).with_detail(format!("exit code {}", out.code)),
+                    ))
                 }
             }
             Err(RunError::Cancelled { .. }) => Err(Fail::Cancelled),
@@ -885,7 +1023,7 @@ impl Ctx {
         }
     }
 
-    fn check_cancel(&self) -> FResult<()> {
+    pub(crate) fn check_cancel(&self) -> FResult<()> {
         if self.cancel.is_cancelled() {
             Err(Fail::Cancelled)
         } else {
@@ -895,7 +1033,7 @@ impl Ctx {
 }
 
 /// Move `part` to `final_path` without ever overwriting an existing file.
-fn finalize(part: &Path, final_path: &Path) -> AppResult<()> {
+pub(crate) fn finalize(part: &Path, final_path: &Path) -> AppResult<()> {
     if final_path.exists() {
         return Err(AppError::new(ErrorCode::OutputExists).with_detail(redact_path(final_path)));
     }
@@ -929,7 +1067,7 @@ async fn run(app: Arc<App>, id: String) -> AppResult<()> {
         app.jobs.io.clone()
     };
     let permit = tokio::select! {
-        p = sem.acquire_owned() => p.ok(),
+        p = sem.acquire() => Some(p),
         _ = token.cancelled() => None,
     };
     let job = get(&app, &id).await?;
@@ -958,16 +1096,22 @@ async fn run(app: Arc<App>, id: String) -> AppResult<()> {
         job,
         cancel: token,
         parts: Mutex::new(vec![]),
+        part_dirs: Mutex::new(vec![]),
         commands: Mutex::new(vec![]),
     };
     let result = execute(&ctx).await;
     app.jobs.running.fetch_sub(1, Ordering::Relaxed);
     drop(permit);
 
-    // Remove this job's temporary files (never anything else).
+    // Remove this job's temporary files and directories (never anything else).
     for p in ctx.parts.lock().unwrap_or_else(|x| x.into_inner()).iter() {
         if p.exists() {
             let _ = std::fs::remove_file(p);
+        }
+    }
+    for d in ctx.part_dirs.lock().unwrap_or_else(|x| x.into_inner()).iter() {
+        if d.is_dir() {
+            let _ = std::fs::remove_dir_all(d);
         }
     }
     let jid = id.clone();
@@ -1061,9 +1205,11 @@ async fn execute_vcf(ctx: &Ctx, f: &FileRecord) -> FResult<Value> {
             .ok_or_else(|| AppError::internal("VCF output"))?,
     );
     app.policy.check_new_file(&out)?;
+    let indexed =
+        f.format == FileFormat::VcfGz && f.bgzf && crate::files::find_index(&input, FileFormat::VcfGz).is_some();
     let part = ctx.part_keep_ext(&out);
     ctx.run_tools(
-        vec![options.filter(&engine, &input, &part, ctx.threads())],
+        vec![options.filter(&engine, &input, &part, ctx.threads(), indexed)],
         "filtering",
         Some(input),
         vec![part.clone()],
@@ -1071,18 +1217,15 @@ async fn execute_vcf(ctx: &Ctx, f: &FileRecord) -> FResult<Value> {
     .await?;
     ctx.check_cancel()?;
     ctx.set_state(JobState::Verifying, "verifying").await?;
-    // Read the complete temporary output before publishing it; header-only checks
-    // cannot detect truncated BGZF data at the end of a large VCF.
-    let verify = ctx
-        .run_tools(
-            vec![bcftools::stats(&engine, &part)],
-            "verifying",
-            Some(part.clone()),
-            vec![],
-        )
+    // O(1) BGZF EOF check catches truncated writes without rescanning the whole file.
+    let eof_ok = genome_core::format::has_bgzf_eof(&part).map_err(AppError::from)?;
+    if !eof_ok {
+        return Err(Fail::Error(
+            AppError::new(ErrorCode::EngineFailed).with_detail("Truncated or invalid BGZF VCF output"),
+        ));
+    }
+    ctx.run_tools(vec![bcftools::view_header(&engine, &part)], "verifying", None, vec![])
         .await?;
-    let summary = bcftools::parse_stats(&verify.stdout_text())
-        .ok_or_else(|| AppError::new(ErrorCode::EngineFailed).with_detail("Invalid filtered VCF"))?;
     let index = if ctx.flag("create_index") {
         let idx = app
             .policy
@@ -1111,7 +1254,7 @@ async fn execute_vcf(ctx: &Ctx, f: &FileRecord) -> FResult<Value> {
     let record = crate::files::register(app, &out.to_string_lossy(), false).await?;
     app.emit(Event::FilesChanged);
     Ok(
-        json!({"output": redact_path(&out), "file_id": record.id, "summary": summary, "index": index.map(|(_, p)| redact_path(&p))}),
+        json!({"output": redact_path(&out), "file_id": record.id, "verified": true, "index": index.map(|(_, p)| redact_path(&p))}),
     )
 }
 
@@ -1120,6 +1263,12 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
     let kind = ctx.job.kind;
     if kind == JobKind::ReferenceImport {
         return reference_import(ctx).await;
+    }
+    if kind == JobKind::ToolInstall {
+        return crate::tools::execute_install(ctx).await;
+    }
+    if kind == JobKind::ToolRun {
+        return crate::tools::execute_run(ctx).await;
     }
     let file_id = ctx
         .param_str("file_id")
@@ -1181,15 +1330,57 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
                     finalize(&part, &idx)?;
                 }
                 FileFormat::VcfGz => {
-                    let cmd = tools
-                        .tabix_vcf(&input)
-                        .ok_or_else(|| AppError::new(ErrorCode::EngineNotFound).with_detail("tabix"))?;
-                    ctx.run_tools(vec![cmd], "indexing", Some(input.clone()), vec![])
+                    let bcftools_path = crate::vcf::engine(app).await.ok();
+                    if let Some(bcftools_path) = bcftools_path {
+                        let part = ctx.part_for(&idx);
+                        ctx.run_tools(
+                            vec![genome_tools::bcftools::index_tbi(&bcftools_path, &input, &part)],
+                            "indexing",
+                            Some(input.clone()),
+                            vec![part.clone()],
+                        )
                         .await?;
+                        finalize(&part, &idx)?;
+                    } else {
+                        let cmd = tools
+                            .tabix_vcf(&input)
+                            .ok_or_else(|| AppError::new(ErrorCode::EngineNotFound).with_detail("tabix"))?;
+                        // `plan()` rejected any pre-existing index, so removing it on failure is safe.
+                        let res = ctx.run_tools(vec![cmd], "indexing", Some(input.clone()), vec![]).await;
+                        if res.is_err() && idx.exists() {
+                            let _ = std::fs::remove_file(&idx);
+                        }
+                        res?;
+                    }
                 }
                 _ => {
-                    ctx.run_tools(vec![tools.faidx(&input)], "indexing", Some(input.clone()), vec![])
-                        .await?;
+                    let fai_part = ctx.part_for(&idx);
+                    let gzi_pair = if f.format == FileFormat::FastaGz {
+                        let gzi = PathBuf::from(format!("{}.gzi", input.to_string_lossy()));
+                        let gzi_part = ctx.part_for(&gzi);
+                        Some((gzi_part, gzi))
+                    } else {
+                        None
+                    };
+                    let mut watch = vec![fai_part.clone()];
+                    if let Some((gp, _)) = &gzi_pair {
+                        watch.push(gp.clone());
+                    }
+                    ctx.run_tools(
+                        vec![tools.faidx_to(&input, &fai_part, gzi_pair.as_ref().map(|(gp, _)| gp.as_path()))],
+                        "indexing",
+                        Some(input.clone()),
+                        watch,
+                    )
+                    .await?;
+                    ctx.check_cancel()?;
+                    finalize(&fai_part, &idx)?;
+                    if let Some((gp, gzi)) = &gzi_pair {
+                        if let Err(e) = finalize(gp, gzi) {
+                            let _ = std::fs::remove_file(&idx);
+                            return Err(e.into());
+                        }
+                    }
                 }
             }
             let (fid, ip) = (f.id.clone(), idx.to_string_lossy().to_string());
@@ -1290,7 +1481,16 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
                 other: parts[2].clone(),
                 singleton: parts[3].clone(),
             };
-            let dir = outs[0].parent().unwrap_or(Path::new(".")).to_path_buf();
+            let storage: StorageSettings = app.get_setting(KEY_STORAGE).await?;
+            let dir = if !storage.temp_dir.trim().is_empty() {
+                let p = app.policy.check_existing(Path::new(storage.temp_dir.trim()))?;
+                if !p.is_dir() {
+                    return Err(AppError::invalid("临时目录不是文件夹", "Temporary directory is not a folder").into());
+                }
+                p
+            } else {
+                outs[0].parent().unwrap_or(Path::new(".")).to_path_buf()
+            };
             let short = ctx.job.id.get(..8).unwrap_or(&ctx.job.id).to_string();
             let tmp_prefix = dir.join(format!(".{short}.collate"));
             let out = ctx
@@ -1346,9 +1546,27 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
             finalize(&part, &out)?;
             let mut result = json!({"output": redact_path(&out)});
             if ctx.flag("create_index") {
-                if let Some(cmd) = tools.tabix_vcf(&out) {
-                    ctx.run_tools(vec![cmd], "indexing", None, vec![]).await?;
-                    result["index"] = json!(format!("{}.tbi", redact_path(&out)));
+                let idx = PathBuf::from(format!("{}.tbi", out.to_string_lossy()));
+                let bcftools_path = crate::vcf::engine(app).await.ok();
+                if let Some(bcftools_path) = bcftools_path {
+                    let ipart = ctx.part_for(&idx);
+                    ctx.run_tools(
+                        vec![genome_tools::bcftools::index_tbi(&bcftools_path, &out, &ipart)],
+                        "indexing",
+                        None,
+                        vec![ipart.clone()],
+                    )
+                    .await?;
+                    finalize(&ipart, &idx)?;
+                    result["index"] = json!(redact_path(&idx));
+                } else if let Some(cmd) = tools.tabix_vcf(&out) {
+                    let existed = idx.exists();
+                    let res = ctx.run_tools(vec![cmd], "indexing", None, vec![]).await;
+                    if res.is_err() && !existed && idx.exists() {
+                        let _ = std::fs::remove_file(&idx);
+                    }
+                    res?;
+                    result["index"] = json!(redact_path(&idx));
                 }
             }
             if let Ok(rec) = crate::files::register(app, &out.to_string_lossy(), false).await {
@@ -1445,9 +1663,12 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
                 json!({"sha256": hex, "note_zh": "全文件哈希，不等于生物学数据有效性", "note_en": "Whole-file hash; not a check of biological validity"}),
             )
         }
-        JobKind::ReferenceImport | JobKind::Extract | JobKind::VcfStats | JobKind::VcfFilter => {
-            Err(AppError::internal("unreachable").into())
-        }
+        JobKind::ReferenceImport
+        | JobKind::Extract
+        | JobKind::VcfStats
+        | JobKind::VcfFilter
+        | JobKind::ToolRun
+        | JobKind::ToolInstall => Err(AppError::internal("unreachable").into()),
     }
 }
 
@@ -1593,7 +1814,16 @@ async fn reference_import(ctx: &Ctx) -> FResult<Value> {
         let fai = PathBuf::from(format!("{}.fai", fasta.to_string_lossy()));
         if !fai.exists() {
             let tools = app.tools().await?;
-            ctx.run_tools(vec![tools.faidx(&fasta)], "faidx", Some(fasta.clone()), vec![fai.clone()]).await?;
+            let fai_part = ctx.part_for(&fai);
+            ctx.run_tools(
+                vec![tools.faidx_to(&fasta, &fai_part, None)],
+                "faidx",
+                Some(fasta.clone()),
+                vec![fai_part.clone()],
+            )
+            .await?;
+            ctx.check_cancel()?;
+            finalize(&fai_part, &fai)?;
         }
         // 4. per-contig MD5 (SAM M5 definition)
         ctx.stage("computing_md5", ProgressKind::Exact, Some(0.0)).await;
@@ -1639,4 +1869,31 @@ pub async fn list(app: &App, group: &str, page: u32, page_size: u32) -> AppResul
 pub async fn events(app: &App, id: &str) -> AppResult<Vec<genome_core::model::JobEvent>> {
     let id = id.to_string();
     app.db.call(move |c| store::events(c, &id)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn concurrency_limit_updates_live() {
+        let lim = ConcurrencyLimit::new(1);
+        let p1 = lim.acquire().await;
+        let lim2 = lim.clone();
+        let waiter = tokio::spawn(async move { lim2.acquire().await });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(!waiter.is_finished());
+
+        lim.set_limit(2);
+        let p2 = tokio::time::timeout(Duration::from_secs(2), waiter)
+            .await
+            .expect("waiter should wake after raising limit")
+            .unwrap();
+        drop(p1);
+        drop(p2);
+
+        // Lowering limit still allows acquiring a single permit.
+        lim.set_limit(1);
+        let _p3 = lim.acquire().await;
+    }
 }

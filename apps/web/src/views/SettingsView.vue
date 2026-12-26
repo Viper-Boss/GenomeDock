@@ -29,7 +29,7 @@ const onboarding = ref<any>(null)
 const sessions = ref<any[]>([])
 const pw = ref({ old: '', new1: '', new2: '' })
 const pwError = ref('')
-const picking = ref(false)
+const picking = ref<'output' | 'temp' | 'public' | null>(null)
 
 onMounted(async () => {
   try {
@@ -115,7 +115,16 @@ async function setLang(l: 'zh-CN' | 'en') {
     <section v-else-if="tab === 'storage' && storage" class="card stack narrow">
       <div class="field">
         <label>{{ t('settings.outputDir') }}</label>
-        <div class="row"><input v-model="storage.output_dir" class="input" style="flex: 1" :placeholder="t('settings.outputDirHint')" /><button class="btn icon-only" @click="picking = true"><FolderOpen :size="16" /></button></div>
+        <div class="row"><input v-model="storage.output_dir" class="input" style="flex: 1" :placeholder="t('settings.outputDirHint')" /><button class="btn icon-only" @click="picking = 'output'"><FolderOpen :size="16" /></button></div>
+      </div>
+      <div class="field">
+        <label>{{ t('settings.tempDir') }}</label>
+        <div class="row"><input v-model="storage.temp_dir" class="input" style="flex: 1" :placeholder="t('settings.tempDirHint')" /><button class="btn icon-only" @click="picking = 'temp'"><FolderOpen :size="16" /></button></div>
+      </div>
+      <div v-if="onboarding?.mode === 'desktop'" class="field">
+        <label>{{ t('settings.publicDirCustom') }}</label>
+        <div class="row"><input v-model="storage.public_dir" class="input" style="flex: 1" :placeholder="t('settings.publicDirHint')" /><button class="btn icon-only" @click="picking = 'public'"><FolderOpen :size="16" /></button></div>
+        <span class="hint">{{ t('settings.publicDirRestartNote') }}</span>
       </div>
       <div class="field"><label>{{ t('settings.lowWater') }}</label><input v-model.number="lowWaterGb" type="number" min="0" step="1" class="input" /></div>
       <dl v-if="onboarding" class="kv small">
@@ -124,7 +133,7 @@ async function setLang(l: 'zh-CN' | 'en') {
         <template v-if="onboarding.mode === 'server'"><dt>{{ t('settings.roots') }}</dt><dd class="mono">{{ onboarding.allowed_roots.join(', ') || '—' }}</dd></template>
       </dl>
       <div class="row"><span class="spacer" /><button class="btn primary" @click="save('storage', storage)">{{ t('common.save') }}</button></div>
-      <PathPicker v-if="picking" mode="dir" @pick="(p) => storage && (storage.output_dir = p[0] ?? storage.output_dir)" @close="picking = false" />
+      <PathPicker v-if="picking" mode="dir" @pick="(p) => { if (!storage || !p[0]) return; if (picking === 'output') storage.output_dir = p[0]; else if (picking === 'temp') storage.temp_dir = p[0]; else if (picking === 'public') storage.public_dir = p[0] }" @close="picking = null" />
     </section>
 
     <section v-else-if="tab === 'performance' && perf" class="card stack narrow">

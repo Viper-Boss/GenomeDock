@@ -41,7 +41,8 @@ const en: Shape<typeof zh> = {
     "index": "Also create a CSI index",
     "indexHelp": "Indexing requires coordinate-sorted input. An index failure prevents publication. Disable this option for unsorted files.",
     "viewJob": "View / cancel task",
-    "pass": "Keep only FILTER=PASS"
+    "pass": "Keep only FILTER=PASS",
+    "unindexedTip": "No .tbi/.csi index found for this file, so region queries scan the whole file. For large files, compress as BGZF and create an index first."
 },
   app: {
     name: 'GenomeDock',
@@ -119,6 +120,7 @@ const en: Shape<typeof zh> = {
     cram_to_bam: 'CRAM → BAM', bam_to_cram: 'BAM → CRAM', to_fastq: 'Extract FASTQ', bam_to_sam: 'BAM → SAM', sam_to_bam: 'SAM → BAM',
     vcf_bgzip: 'VCF → BGZF VCF', index: 'Create index', faidx: 'FASTA index', quickcheck: 'Quickcheck', flagstat: 'Flagstat',
     stats: 'Sequencing stats', coverage: 'Coverage', sha256: 'SHA-256', reference_import: 'Import reference', extract: 'Extract',
+    tool_run: 'Tool plugin', tool_install: 'Install tool',
   },
   kindDesc: {
     vcf_stats: 'Summarize a VCF using BCFtools.', vcf_filter: 'Save a filtered VCF copy.',
@@ -182,7 +184,15 @@ const en: Shape<typeof zh> = {
     cores: '{n} logical processors', used: 'used', of: 'of', hide: 'Collapse', show: 'Expand', pid: 'PID', running: '{n} job(s) running',
   },
   tools: {
-    title: 'Toolbox', subtitle: 'Run checks, indexing and statistics. Quick integrity check ≠ whole-file hash ≠ content-level scan.',
+    title: 'Toolbox', subtitle: 'Install open-source bioinformatics tools on demand, run checks and chain multi-step workflows without configuring Linux.',
+    tabPlugins: 'Plugins & Store', tabBuiltin: 'Built-in Tools', tabWorkflows: 'Workflows',
+    runtimesTitle: 'Shared Runtimes & Backends', install: 'Install', uninstall: 'Uninstall',
+    installStarted: 'Download and verification started; follow progress in Jobs.',
+    uninstallConfirm: 'Remove this managed tool? System PATH and personal files are unaffected.',
+    manualHint: 'On this platform, provide via PATH or {env}',
+    tier_native: 'Native', tier_jvm: 'JVM', tier_python_uv: 'Python (uv)', tier_container_or_wsl: 'Docker / WSL',
+    viewReport: 'View HTML report', downloadReport: 'Download HTML', sandboxed: 'Sandboxed preview',
+    wfStarted: 'Workflow started', wfHistory: 'Workflow history',
     formats: 'Formats', output: 'Output', resource: 'Cost', low: 'Low', medium: 'Medium', high: 'High', run: 'Run',
     header: 'Header viewer', headerDesc: "Read-only {'@'}SQ/{'@'}RG/{'@'}PG information is in the file details → Technical tab.",
   },
@@ -194,7 +204,9 @@ const en: Shape<typeof zh> = {
   settings: {
     title: 'Settings', general: 'General', storage: 'Storage', performance: 'Performance', engines: 'Engines', privacy: 'Privacy & stats', account: 'Account', about: 'About & license',
     language: 'Language', theme: 'Theme', light: 'Light', dark: 'Dark', system: 'System', outputDir: 'Default output folder', outputDirHint: 'Empty = same folder as the input',
-    lowWater: 'Keep free on disk (GiB)', cpuJobs: 'Parallel conversions', ioJobs: 'Parallel light jobs', threads: 'Threads per job (0 = auto)', restartNote: 'Parallelism changes apply after a restart',
+    tempDir: 'Temporary folder (scratch files)', tempDirHint: 'Empty = use output folder (e.g. collate temp files for FASTQ extraction)',
+    publicDirCustom: 'Public resources folder (downloads & references)', publicDirHint: 'Empty = use default app data folder', publicDirRestartNote: 'Changes apply after a restart; existing files are not moved automatically',
+    lowWater: 'Keep free on disk (GiB)', cpuJobs: 'Parallel conversions', ioJobs: 'Parallel light jobs', threads: 'Threads per job (0 = auto)', restartNote: 'Parallelism changes apply immediately to new jobs',
     engine: 'Engine', version: 'Version', sourceKind: 'Source', reprobe: 'Re-detect', srcBundled: 'Bundled', srcSystem: 'System PATH', srcOverride: 'Custom',
     dataDir: 'App data folder', publicDir: 'Public resources folder', roots: 'Authorized folders',
     password: 'Change password', oldPw: 'Current password', newPw: 'New password', sessions: 'Sessions', revoke: 'Revoke',

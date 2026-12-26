@@ -203,13 +203,38 @@ pub fn router(state: ApiState) -> Router {
         .route("/jobs/{id}/events", get(h::job_events))
         .route("/jobs/{id}/cancel", post(h::cancel_job))
         .route("/jobs/{id}/retry", post(h::retry_job))
+        .route("/jobs/{id}/reports", get(h::job_reports))
+        .route("/reports/{id}/content", get(h::report_content))
+        .route("/tools/catalog", get(h::tools_catalog))
+        .route("/tools/{id}/install", post(h::install_tool).delete(h::uninstall_tool))
+        .route("/tools/{id}/run", post(h::run_tool))
+        .route("/workflows/templates", get(h::workflow_templates))
+        .route("/workflows", get(h::list_workflows).post(h::start_workflow))
+        .route("/workflows/{id}", get(h::get_workflow))
+        .route("/workflows/{id}/cancel", post(h::cancel_workflow))
+        .route("/workflows/{id}/resume", post(h::resume_workflow))
         .route("/downloads", get(h::list_downloads).post(h::add_download))
         .route("/downloads/upload-quota/today", get(h::quota_today))
         .route("/downloads/{id}", delete(h::remove_download))
         .route("/downloads/{id}/pause", post(h::pause_download))
         .route("/downloads/{id}/resume", post(h::resume_download))
         .route("/downloads/thunder-link", post(h::thunder_link))
-        .route("/settings/{key}", get(h::get_settings).put(h::put_settings))
+        .route(
+            "/settings/general",
+            get(h::get_settings_general).put(h::put_settings_general),
+        )
+        .route(
+            "/settings/performance",
+            get(h::get_settings_performance).put(h::put_settings_performance),
+        )
+        .route(
+            "/settings/downloads",
+            get(h::get_settings_downloads).put(h::put_settings_downloads),
+        )
+        .route(
+            "/settings/storage",
+            get(h::get_settings_storage).put(h::put_settings_storage),
+        )
         .route("/engines", get(h::engines))
         .route("/engines/reprobe", post(h::reprobe))
         .route("/monitor", get(h::monitor))

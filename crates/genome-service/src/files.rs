@@ -40,11 +40,16 @@ pub struct FilePage {
 pub fn find_index(path: &Path, format: FileFormat) -> Option<PathBuf> {
     let s = path.to_string_lossy();
     let cands: Vec<String> = match format {
-        FileFormat::Bam => vec![
-            format!("{s}.bai"),
-            format!("{s}.csi"),
-            s.trim_end_matches(".bam").to_string() + ".bai",
-        ],
+        FileFormat::Bam => {
+            let mut v = vec![format!("{s}.bai"), format!("{s}.csi")];
+            if let Some(stem) = s.len().checked_sub(4).and_then(|i| {
+                let (prefix, suffix) = s.split_at_checked(i)?;
+                suffix.eq_ignore_ascii_case(".bam").then_some(prefix)
+            }) {
+                v.push(format!("{stem}.bai"));
+            }
+            v
+        }
         FileFormat::Cram => vec![format!("{s}.crai")],
         FileFormat::VcfGz => vec![format!("{s}.tbi"), format!("{s}.csi")],
         FileFormat::Bcf => vec![format!("{s}.csi")],
@@ -399,4 +404,28 @@ pub async fn discover(app: &App, dir: &str, max_depth: usize) -> AppResult<Vec<D
     })
     .await
     .map_err(AppError::internal)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_index_strips_single_bam_suffix_case_insensitively() {
+        let d = tempfile::tempdir().unwrap();
+        let bam_upper = d.path().join("sample.BAM");
+        std::fs::write(&bam_upper, b"").unwrap();
+        let bai_upper = d.path().join("sample.bai");
+        std::fs::write(&bai_upper, b"").unwrap();
+        assert_eq!(find_index(&bam_upper, FileFormat::Bam), Some(bai_upper));
+
+        let double = d.path().join("weird.bam.bam");
+        std::fs::write(&double, b"").unwrap();
+        let wrong_bai = d.path().join("weird.bai");
+        std::fs::write(&wrong_bai, b"").unwrap();
+        assert_eq!(find_index(&double, FileFormat::Bam), None);
+        let right_bai = d.path().join("weird.bam.bai");
+        std::fs::write(&right_bai, b"").unwrap();
+        assert_eq!(find_index(&double, FileFormat::Bam), Some(right_bai));
+    }
 }

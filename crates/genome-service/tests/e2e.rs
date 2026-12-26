@@ -82,6 +82,7 @@ async fn cram_workflow_end_to_end() {
     std::fs::write(&bad_fa, fasta(&bad)).unwrap();
     std::fs::write(outside.join("secret.cram"), b"CRAM\x03\x01").unwrap();
 
+    let before = <sha2::Sha256 as sha2::Digest>::digest(std::fs::read(&cram).unwrap());
     // --- start the service (server mode, only `mydata` authorised) -------
     let cfg = AppConfig {
         mode: Mode::Server,
@@ -291,6 +292,7 @@ async fn cram_workflow_end_to_end() {
     use sha2::Digest;
     let expect = hex::encode(sha2::Sha256::digest(std::fs::read(&cram).unwrap()));
     assert_eq!(sh.result.unwrap()["sha256"], expect);
+    assert_eq!(hex::encode(before), expect);
 
     // cancel before start is honoured; removing the registration keeps the file
     files::remove(&app, &f.id).await.unwrap();
@@ -349,4 +351,87 @@ async fn installer_optout_marker() {
     let app = start(cfg).await;
     assert_eq!(usage::status(&app).await.unwrap().enabled, Some(false));
     app.stop().await;
+}
+
+#[tokio::test]
+async fn local_seqkit_stats() {
+    use genome_service::tools;
+    if genome_tools::engine::locate("seqkit", &engine_dirs()).is_none() {
+        assert!(std::env::var_os("REQUIRE_SEQKIT").is_none(), "SeqKit required");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let cfg = AppConfig {
+        mode: Mode::Server,
+        data_dir: tmp.path().join("appdata"),
+        public_dir: tmp.path().join("public"),
+        engine_dirs: engine_dirs(),
+        allowed_roots: vec![data.clone()],
+        allow_private_downloads: false,
+        platform_label: "test".into(),
+        usage_optout_markers: vec![],
+    };
+    let app = App::start(cfg).await.unwrap();
+
+    assert!(app.policy.check_existing(&app.cfg.managed_engines_dir()).is_err());
+    let path = data.join("synthetic.fastq");
+    let content = b"@synthetic\nACGTACGT\n+\nIIIIIIII\n";
+    std::fs::write(&path, content).unwrap();
+    let file = files::register(&app, &path.to_string_lossy(), false).await.unwrap();
+    let job = tools::run(
+        &app,
+        "seqkit_stats",
+        tools::RunToolRequest {
+            file_id: file.id,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let j = wait_job(&app, &job.id).await;
+    assert_eq!(j.state, JobState::Completed, "{:?}", j.error_message);
+    let result = j.result.unwrap();
+    assert_eq!(result["parsed"]["rows"][0]["num_seqs"].as_f64(), Some(1.0));
+    assert!(!result.to_string().contains("synthetic.fastq"));
+    assert_eq!(std::fs::read(path).unwrap(), content);
+    assert_eq!(std::fs::read_dir(&data).unwrap().count(), 1);
+
+    if genome_tools::engine::locate("fastp", &engine_dirs()).is_some() {
+        let raw =
+            b"@synthetic\nACGTACGTACGTACGTACGTACGTACGTACGTACGTACGT\n+\nIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII\n";
+        let path = data.join("qc.fastq");
+        std::fs::write(&path, raw).unwrap();
+        let record = files::register(&app, &path.to_string_lossy(), false).await.unwrap();
+        let run = || {
+            tools::run(
+                &app,
+                "fastp_qc",
+                tools::RunToolRequest {
+                    file_id: record.id.clone(),
+                    ..Default::default()
+                },
+            )
+        };
+        let first = run().await.unwrap();
+        let j = wait_job(&app, &first.id).await;
+        assert_eq!(j.state, JobState::Completed, "{:?}", j.error_message);
+        let res = j.result.unwrap();
+        let rid = res["report_ids"][0].as_str().unwrap();
+        let (_, bytes) = genome_service::reports::read_content(&app, rid).await.unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains("fastp"));
+        assert_eq!(res["parsed"]["summary"]["before_filtering"]["total_reads"], 1);
+        let again = run().await.unwrap();
+        assert_eq!(wait_job(&app, &again.id).await.state, JobState::Failed);
+        assert_eq!(std::fs::read(path).unwrap(), raw);
+        assert!(!std::fs::read_dir(&data).unwrap().any(|p| p
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".part")));
+    } else {
+        assert!(std::env::var_os("REQUIRE_FASTP").is_none());
+    }
+    app.shutdown.cancel();
 }

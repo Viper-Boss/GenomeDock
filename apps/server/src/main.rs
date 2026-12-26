@@ -188,7 +188,7 @@ fn set_password(
     let db = genome_storage::Db::open(&data_dir.join("genomedock.db")).map_err(|e| e.to_string())?;
     db.with(|c| genome_storage::auth::set_admin(c, &username, &hash))
         .map_err(|e| e.to_string())?;
-    println!("admin account '{username}' saved; existing sessions were signed out");
+    println!("admin account saved; existing sessions were signed out");
     Ok(())
 }
 

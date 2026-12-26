@@ -98,6 +98,27 @@ impl Monitor {
             .collect()
     }
 
+    /// Cumulative bytes read by a tracked process from the latest monitor sample.
+    pub fn process_total_read_bytes(&self, pid: u32) -> Option<u64> {
+        let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let b = st.sys.process(Pid::from_u32(pid))?.disk_usage().total_read_bytes;
+        (b > 0).then_some(b)
+    }
+
+    /// Best-effort streaming input progress (0.0–0.99).
+    /// Uses exact fd offset on Linux (`/proc/<pid>/fdinfo`) and falls back to
+    /// cumulative process read bytes on Windows / macOS.
+    pub fn input_progress(&self, pid: u32, input: &Path, input_size: u64) -> Option<f64> {
+        if input_size == 0 {
+            return None;
+        }
+        if let Some(pos) = input_position(pid, input) {
+            return Some((pos as f64 / input_size as f64).min(0.99));
+        }
+        let read = self.process_total_read_bytes(pid).or_else(|| process_read_bytes(pid))?;
+        estimate_fraction(read, input_size)
+    }
+
     /// Take one sample (call roughly once per second).
     pub fn sample(&self, active_jobs: usize) -> MonitorSample {
         let jobs: Vec<(String, Vec<u32>)> = self
@@ -167,6 +188,14 @@ impl Monitor {
     }
 }
 
+/// Convert cumulative bytes read vs. input file size into an estimated fraction.
+pub fn estimate_fraction(read_bytes: u64, input_size: u64) -> Option<f64> {
+    if read_bytes == 0 || input_size == 0 {
+        return None;
+    }
+    Some((read_bytes as f64 / input_size as f64).min(0.99))
+}
+
 /// Byte offset a process has reached in `input` (Linux: /proc fdinfo).
 /// Used for an *estimated* progress of streaming conversions.
 pub fn input_position(pid: u32, input: &Path) -> Option<u64> {
@@ -229,6 +258,15 @@ mod tests {
         assert_eq!(m.history().len(), 1);
         m.unregister_job("j");
         assert!(m.sample(0).processes.is_empty());
+    }
+
+    #[test]
+    fn estimate_fraction_handles_bounds() {
+        assert_eq!(estimate_fraction(0, 100), None);
+        assert_eq!(estimate_fraction(50, 0), None);
+        assert_eq!(estimate_fraction(0, 0), None);
+        assert_eq!(estimate_fraction(25, 100), Some(0.25));
+        assert_eq!(estimate_fraction(150, 100), Some(0.99));
     }
 
     #[cfg(target_os = "linux")]

@@ -1,0 +1,213 @@
+{
+  "schema": 1,
+  "note": "Versioned releases with SHA-256 only. Empty artifacts require local provisioning.",
+  "packages": [
+    {
+      "id": "jre21",
+      "name": "Temurin JRE 21",
+      "kind": "runtime",
+      "tier": "jvm",
+      "version": "21.0.13.1+2",
+      "license": "GPL-2.0-with-classpath-exception",
+      "homepage": "https://adoptium.net/temurin/releases/",
+      "description_zh": "共享 Java 运行时（Eclipse Temurin 21 JRE），供 SnpEff、GATK4、Picard 等 JVM 工具使用，无需自行配置 JDK 或环境变量。",
+      "description_en": "Shared Java runtime (Eclipse Temurin 21 JRE) for JVM tools such as SnpEff, GATK4 and Picard.",
+      "requires_runtime": null,
+      "docker_image": null,
+      "binary_name": "java",
+      "jar_name": null,
+      "artifacts": {
+        "windows-x64": {
+          "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_windows_hotspot_21.0.13.1_2.zip",
+          "archive": "zip",
+          "checksum_algo": "sha256",
+          "checksum": "e15ee1e54a5a3b38027a09cedfa87bc3348d7dd3ce50866dd3d9671d7fffc6c1",
+          "size_mb": 48
+        },
+        "linux-x64": {
+          "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz",
+          "archive": "tar_gz",
+          "checksum_algo": "sha256",
+          "checksum": "18f44fab9065217f3ba61d0eef8a7b5f3c3713aa7293001b0d4ac10ede3850f0",
+          "size_mb": 50
+        },
+        "linux-arm64": {
+          "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_aarch64_linux_hotspot_21.0.13.1_2.tar.gz",
+          "archive": "tar_gz",
+          "checksum_algo": "sha256",
+          "checksum": "52bc58323d9266538a6361a3cf8365fc1186dd9510d7f33f623681c4aabb7e72",
+          "size_mb": 49
+        },
+        "macos-arm64": {
+          "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_aarch64_mac_hotspot_21.0.13.1_2.tar.gz",
+          "archive": "tar_gz",
+          "checksum_algo": "sha256",
+          "checksum": "848feb1906c7de79de4f8391636042193fbd46eff86e26299506c4656f62c260",
+          "size_mb": 46
+        }
+      }
+    },
+    {
+      "id": "uv",
+      "name": "uv (Python Runtime Manager)",
+      "kind": "runtime",
+      "tier": "python_uv",
+      "version": "0.14.0",
+      "license": "MIT / Apache-2.0",
+      "homepage": "https://github.com/astral-sh/uv",
+      "description_zh": "单文件 Python 环境管理器，用于在不安装 Conda/WSL 的情况下为 MultiQC、NanoPlot 等工具创建隔离环境。",
+      "description_en": "Single-binary Python environment manager for isolated tool environments (MultiQC, NanoPlot, etc.) without Conda or WSL.",
+      "requires_runtime": null,
+      "docker_image": null,
+      "binary_name": "uv",
+      "jar_name": null,
+      "artifacts": {
+        "windows-x64": {
+          "url": "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-pc-windows-msvc.zip",
+          "archive": "zip",
+          "checksum_algo": "sha256",
+          "checksum": "4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f",
+          "size_mb": 15
+        },
+        "linux-x64": {
+          "url": "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-musl.tar.gz",
+          "archive": "tar_gz",
+          "checksum_algo": "sha256",
+          "checksum": "faea6f7a44be208b108a0356a889cad02491e558920276c8622cf8c9d2caca08",
+          "size_mb": 18
+        },
+        "linux-arm64": {
+          "url": "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-aarch64-unknown-linux-musl.tar.gz",
+          "archive": "tar_gz",
+          "checksum_algo": "sha256",
+          "checksum": "b2e6fd5c9810c7a510850c23d53b673c46c38cbdf88c20c20a4e2f2fcc6c699c",
+          "size_mb": 17
+        },
+        "macos-arm64": {
+          "url": "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-aarch64-apple-darwin.tar.gz",
+          "archive": "tar_gz",
+          "checksum_algo": "sha256",
+          "checksum": "9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1",
+          "size_mb": 14
+        }
+      }
+    },
+    {
+      "id": "seqkit",
+      "name": "SeqKit",
+      "kind": "tool",
+      "tier": "native",
+      "version": "2.14.0",
+      "license": "MIT",
+      "homepage": "https://github.com/shenwei356/seqkit",
+      "description_zh": "超快的 FASTA/FASTQ 统计与处理工具，Windows 原生单文件运行。",
+      "description_en": "Fast cross-platform toolkit for FASTA/FASTQ statistics and manipulation.",
+      "requires_runtime": null,
+      "docker_image": null,
+      "binary_name": "seqkit",
+      "jar_name": null,
+      "artifacts": {
+        "windows-x64": {
+          "url": "https://github.com/shenwei356/seqkit/releases/download/v2.14.0/seqkit_windows_amd64.exe.tar.gz",
+          "archive": "tar_gz",
+          "checksum_algo": "sha256",
+          "checksum": "f4501cff43292059d8a49b93289a365cd433626cac6d5a704541f080ad56773f",
+          "size_mb": 9
+        },
+        "linux-x64": {
+          "url": "https://github.com/shenwei356/seqkit/releases/download/v2.14.0/seqkit_linux_amd64.tar.gz",
+          "archive": "tar_gz",
+          "checksum_algo": "sha256",
+          "checksum": "3d664ffb48438d1fbd3f3cfc060c71d00368a26435f1c876944aea7fcdff86b5",
+          "size_mb": 9
+        },
+        "linux-arm64": {
+          "url": "https://github.com/shenwei356/seqkit/releases/download/v2.14.0/seqkit_linux_arm64.tar.gz",
+          "archive": "tar_gz",
+          "checksum_algo": "sha256",
+          "checksum": "f0f68f3b595c9fa2ef7185a93a6f16a83d7411f9027318e8987031b8646d56bf",
+          "size_mb": 8
+        },
+        "macos-arm64": {
+          "url": "https://github.com/shenwei356/seqkit/releases/download/v2.14.0/seqkit_darwin_arm64.tar.gz",
+          "archive": "tar_gz",
+          "checksum_algo": "sha256",
+          "checksum": "7b3a6a7c9be07a06c5b308d1aad769c09762b36b387690eed8b91b00d01503b7",
+          "size_mb": 8
+        }
+      }
+    },
+    {
+      "id": "plink2",
+      "name": "PLINK 2",
+      "kind": "tool",
+      "tier": "native",
+      "version": "20261208",
+      "license": "GPL-3.0",
+      "homepage": "https://www.cog-genomics.org/plink/2.0/",
+      "description_zh": "将个人 WGS VCF 转换为 23andMe / BED / PGEN 格式及基因型筛选，Windows 原生运行。",
+      "description_en": "Convert VCF to 23andMe, BED/PGEN or filtered VCF with native Windows support.",
+      "requires_runtime": null,
+      "docker_image": null,
+      "binary_name": "plink2",
+      "jar_name": null,
+      "artifacts": {}
+    },
+    {
+      "id": "fastp",
+      "name": "fastp",
+      "kind": "tool",
+      "tier": "native",
+      "version": "1.4.0",
+      "license": "MIT",
+      "homepage": "https://github.com/OpenGene/fastp",
+      "description_zh": "FASTQ 一体化质控与过滤，自动生成可交互 HTML 报告。Windows 可用内置脚本静态编译、PATH 或 Docker/WSL。",
+      "description_en": "All-in-one FASTQ preprocessing and QC with interactive HTML report.",
+      "requires_runtime": null,
+      "docker_image": null,
+      "binary_name": "fastp",
+      "jar_name": null,
+      "artifacts": {}
+    },
+    {
+      "id": "mosdepth",
+      "name": "mosdepth",
+      "kind": "tool",
+      "tier": "native",
+      "version": "0.3.15",
+      "license": "MIT",
+      "homepage": "https://github.com/brentp/mosdepth",
+      "description_zh": "比 samtools coverage 快一个数量级的 BAM/CRAM 窗口与 BED 区域覆盖度统计。",
+      "description_en": "Fast BAM/CRAM depth calculation across chromosomes, windows or BED targets.",
+      "requires_runtime": null,
+      "docker_image": null,
+      "binary_name": "mosdepth",
+      "jar_name": null,
+      "artifacts": {
+        "linux-x64": {
+          "url": "https://github.com/brentp/mosdepth/releases/download/v0.3.15/mosdepth",
+          "archive": "raw",
+          "checksum_algo": "sha256",
+          "checksum": "8abd890f5ceeddebc10315cfdef5b909713be4fb67610b7d089f4dc25cf0cde2",
+          "size_mb": 19
+        }
+      }
+    },
+    {
+      "id": "snpeff",
+      "name": "SnpEff",
+      "kind": "tool",
+      "tier": "jvm",
+      "version": "5.2",
+      "license": "MIT",
+      "homepage": "https://pcingola.github.io/SnpEff/",
+      "description_zh": "本地离线 VCF 变异功能注释并生成 HTML 摘要报告（自动使用托管的 JRE 21）。",
+      "description_en": "Local offline VCF variant effect annotation with HTML summary report (uses managed JRE 21).",
+      "requires_runtime": "jre21",
+      "docker_image": null,
+      "binary_name": "snpeff",
+      "jar_name": "snpEff.jar",
+      "artifacts": {}
+    }
+  ]
+}

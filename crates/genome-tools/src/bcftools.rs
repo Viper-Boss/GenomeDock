@@ -63,10 +63,12 @@ impl VcfOptions {
         Ok(())
     }
 
-    fn apply(&self, mut cmd: ToolCommand) -> ToolCommand {
+    fn apply(&self, mut cmd: ToolCommand, indexed: bool) -> ToolCommand {
         if !self.region.trim().is_empty() {
-            // Streaming targets also work on plain or unindexed VCF files.
-            cmd = cmd.args(["--targets", self.region.trim()]);
+            // Use indexed random-access (--regions) when a .tbi/.csi index is
+            // present; fall back to streaming --targets for unindexed/plain VCFs.
+            let flag = if indexed { "--regions" } else { "--targets" };
+            cmd = cmd.args([flag, self.region.trim()]);
         }
         let mut expressions = Vec::new();
         if !self.variant_id.trim().is_empty() {
@@ -89,28 +91,40 @@ impl VcfOptions {
         cmd
     }
 
-    pub fn query(&self, engine: &Path, input: &Path) -> ToolCommand {
-        self.apply(ToolCommand::new(engine).args([
-            "query",
-            "--allow-undef-tags",
-            "--format",
-            "%CHROM\t%POS\t%ID\t%REF\t%ALT\t%QUAL\t%FILTER\t%INFO/DP\n",
-        ]))
+    pub fn query(&self, engine: &Path, input: &Path, indexed: bool) -> ToolCommand {
+        self.apply(
+            ToolCommand::new(engine).args([
+                "query",
+                "--allow-undef-tags",
+                "--format",
+                "%CHROM\t%POS\t%ID\t%REF\t%ALT\t%QUAL\t%FILTER\t%INFO/DP\n",
+            ]),
+            indexed,
+        )
         .arg(input)
     }
 
-    pub fn filter(&self, engine: &Path, input: &Path, output: &Path, threads: u32) -> ToolCommand {
-        self.apply(ToolCommand::new(engine).args([
-            "view",
-            "--no-version",
-            "--output-type",
-            "z",
-            "--threads",
-            &threads.saturating_sub(1).to_string(),
-        ]))
+    pub fn filter(&self, engine: &Path, input: &Path, output: &Path, threads: u32, indexed: bool) -> ToolCommand {
+        self.apply(
+            ToolCommand::new(engine).args([
+                "view",
+                "--no-version",
+                "--output-type",
+                "z",
+                "--threads",
+                &threads.saturating_sub(1).to_string(),
+            ]),
+            indexed,
+        )
         .arg(input)
         .stdout_to(output)
     }
+}
+
+pub fn view_header(engine: &Path, input: &Path) -> ToolCommand {
+    ToolCommand::new(engine)
+        .args(["view", "--header-only", "--no-version"])
+        .arg(input)
 }
 
 pub fn stats(engine: &Path, input: &Path) -> ToolCommand {
@@ -120,6 +134,13 @@ pub fn stats(engine: &Path, input: &Path) -> ToolCommand {
 pub fn index(engine: &Path, input: &Path, output: &Path) -> ToolCommand {
     ToolCommand::new(engine)
         .args(["index", "--csi", "--output"])
+        .arg(output)
+        .arg(input)
+}
+
+pub fn index_tbi(engine: &Path, input: &Path, output: &Path) -> ToolCommand {
+    ToolCommand::new(engine)
+        .args(["index", "--tbi", "--output"])
         .arg(output)
         .arg(input)
 }
@@ -214,6 +235,37 @@ mod tests {
         }
         .validate()
         .is_ok());
+    }
+
+    #[test]
+    fn uses_regions_when_indexed_and_targets_otherwise() {
+        let opts = VcfOptions {
+            region: "chr1:10-20".into(),
+            ..Default::default()
+        };
+        let q_idx = opts.query(Path::new("bcftools"), Path::new("a.vcf.gz"), true);
+        assert!(q_idx.args.iter().any(|a| a == "--regions"));
+        assert!(!q_idx.args.iter().any(|a| a == "--targets"));
+
+        let q_plain = opts.query(Path::new("bcftools"), Path::new("a.vcf"), false);
+        assert!(q_plain.args.iter().any(|a| a == "--targets"));
+        assert!(!q_plain.args.iter().any(|a| a == "--regions"));
+
+        let f_idx = opts.filter(
+            Path::new("bcftools"),
+            Path::new("a.vcf.gz"),
+            Path::new("out.vcf.gz"),
+            2,
+            true,
+        );
+        assert!(f_idx.args.iter().any(|a| a == "--regions"));
+
+        let tbi = index_tbi(Path::new("bcftools"), Path::new("a.vcf.gz"), Path::new(".part.tbi"));
+        assert!(tbi.args.iter().any(|a| a == "--tbi"));
+        assert!(tbi.args.iter().any(|a| a == "--output"));
+
+        let hdr = view_header(Path::new("bcftools"), Path::new("a.vcf.gz"));
+        assert!(hdr.args.iter().any(|a| a == "--header-only"));
     }
 
     #[test]

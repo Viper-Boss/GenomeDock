@@ -6,6 +6,9 @@ on:
     branches: [main, "claude/**"]
   pull_request:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -21,10 +24,13 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Install engines for integration tests
-        run: sudo apt-get update && sudo apt-get install -y bcftools samtools tabix aria2
+        run: sudo apt-get update && sudo apt-get install -y bcftools samtools tabix aria2 seqkit fastp
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+        env:
+          REQUIRE_SEQKIT: "1"
+          REQUIRE_FASTP: "1"
 
   web:
     name: Web UI (typecheck, tests, build)
