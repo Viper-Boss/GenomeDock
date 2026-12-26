@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Versioned, local-only ClinVar VCF index. No sample fields and no inference.
+pub(crate) mod batch;
+pub(crate) mod update;
 use crate::{
     jobs::{Ctx, FResult, Fail},
     App,
@@ -101,18 +103,18 @@ fn query(db: &Connection, q: Lookup) -> AppResult<Vec<Value>> {
             "Check position and REF/ALT bases",
         ));
     }
-    let mut stmt = db
-        .prepare(
-            "SELECT variation,classification,review,conflicts,condition
-         FROM evidence WHERE chrom=? AND pos=? AND ref=? AND alt=? LIMIT 51",
-        )
-        .map_err(AppError::internal)?;
-    let args = params![
-        chrom(&q.chrom),
+    evidence(
+        db,
+        &q.chrom,
         q.pos,
-        q.reference.to_ascii_uppercase(),
-        q.alternate.to_ascii_uppercase()
-    ];
+        &q.reference.to_ascii_uppercase(),
+        &q.alternate.to_ascii_uppercase(),
+    )
+}
+
+fn evidence(db: &Connection, chr: &str, pos: u32, reference: &str, alternate: &str) -> AppResult<Vec<Value>> {
+    let mut stmt=db.prepare_cached("SELECT variation,classification,review,conflicts,condition FROM evidence WHERE chrom=? AND pos=? AND ref=? AND alt=? LIMIT 51").map_err(AppError::internal)?;
+    let args = params![chrom(chr), pos, reference, alternate];
     let rows = stmt
         .query_map(args, |r| {
             let field = |i| r.get::<_, Option<String>>(i);
@@ -176,7 +178,7 @@ fn build(source: &Path, tmp: &Path, sha: &str, cancel: &CancellationToken, done:
     };
     let mut input = BufReader::with_capacity(128 * 1024, input);
     let mut db = Connection::open(tmp).map_err(AppError::internal)?;
-    // Only build a disposable copy, never open an existing release for writes.
+    // Disable journaling only on the disposable copy used for initial indexing.
     db.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA max_page_count=2097152;
         CREATE TABLE meta(data TEXT);
         CREATE TABLE evidence(chrom TEXT,pos INTEGER,ref TEXT,alt TEXT,variation INTEGER,classification TEXT,review TEXT,conflicts TEXT,condition TEXT);
@@ -298,6 +300,10 @@ fn build(source: &Path, tmp: &Path, sha: &str, cancel: &CancellationToken, done:
 }
 
 pub(crate) async fn import(ctx: &Ctx, path: PathBuf, sha: String) -> FResult<Value> {
+    index(ctx, path, sha, None).await
+}
+
+async fn index(ctx: &Ctx, path: PathBuf, sha: String, source: Option<update::Release>) -> FResult<Value> {
     let base = ctx.app.cfg.private_dir();
     let dest = path_for(&base, &sha)?;
     if dest.exists() {
@@ -310,7 +316,10 @@ pub(crate) async fn import(ctx: &Ctx, path: PathBuf, sha: String) -> FResult<Val
     ctx.stage("ClinVar SQLite", ProgressKind::Exact, Some(0.)).await;
     let mut h = tokio::task::spawn_blocking(move || -> AppResult<_> {
         let tmp = tempfile::Builder::new().suffix(".part").tempfile_in(base)?;
-        let meta = build(&path, tmp.path(), &sha, &token, progress)?;
+        let mut meta = build(&path, tmp.path(), &sha, &token, progress)?;
+        if let Some(release) = source {
+            meta = release.certify(tmp.path(), &sha)?;
+        }
         tmp.as_file().sync_all()?;
         Ok((tmp, meta))
     });

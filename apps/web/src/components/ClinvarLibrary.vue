@@ -3,7 +3,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { Database, Search, Trash2 } from 'lucide-vue-next'
+import { Database, Download, Search, Trash2 } from 'lucide-vue-next'
 import { api, requestId } from '../api/client'
 import type { Job } from '../api/types'
 import { useApp } from '../stores/app'
@@ -22,6 +22,17 @@ const releases = ref<Release[]>([])
 const selected = ref('')
 const db = computed(() => releases.value.find(x => x.sha256 === selected.value))
 const picking = ref(false)
+const updateAssembly = ref('GRCh38')
+async function update() {
+  if (pending.value || app.usage?.offline !== false) return
+  pending.value = true
+  try {
+    const job = await api.post<Job>('/api/v1/jobs', {
+      kind:'clinvar_update', clinvar_assembly:updateAssembly.value, client_request_id:requestId(),
+    })
+    await router.push('/jobs?id=' + job.id)
+  } catch (e) { app.fail(e) } finally { pending.value = false }
+}
 const checksum = ref('')
 const path = ref('')
 const pending = ref(false)
@@ -86,11 +97,24 @@ const show = (value: string | null) => value?.replaceAll('_', ' ') || l('未知'
       <span class="tag gray">{{ l('研究预览','Research preview') }}</span>
     </div>
     <div class="small muted">{{ l('按原始 VCF 坐标和等位基因精确检索公开记录。没有匹配不代表正常，风险或携带状态需专业确认。','Look up public records by exact VCF coordinates and alleles. No match is inconclusive. Risk or carrier findings require professional confirmation.') }}</div>
-    <details :open="!releases.length">
+    <div class="update stack">
+      <div class="row wrap">
+        <label class="row">{{ l('公开数据库','Public release') }}
+          <select v-model="updateAssembly" class="select" :disabled="pending">
+            <option>GRCh38</option><option>GRCh37</option>
+          </select>
+        </label>
+        <button class="btn primary" :disabled="pending || app.usage?.offline !== false" @click="update"><Download :size="16" />{{ l('一键下载 / 更新','Download / update') }}</button>
+        <button class="btn" @click="router.push('/vcf')">{{ l('批量注释 VCF','Annotate VCF') }}</button>
+      </div>
+      <span class="small muted">{{ l('仅点击后连接 NCBI。先核对版本，更新时下载约 200 MB 并在本地建库，保留旧版。不会发送个人文件或查询内容。','Connects to NCBI only on request. Checks the release, downloads about 200 MB if needed and builds a new local index. Older versions stay available. No personal files or queries are sent.') }}</span>
+      <span v-if="app.usage?.offline" class="small" role="status">{{ l('完全离线模式已阻止下载，仍可导入本地文件或查询已有版本。','Offline mode blocks downloads. Local imports and queries remain available.') }}</span>
+    </div>
+    <details :open="!!app.usage?.offline && !releases.length">
       <summary>{{ l('导入公开数据库版本','Import a public release') }}</summary>
       <form class="stack" @submit.prevent="build">
         <div class="small">{{ l('从 NCBI 获取 GRCh37 或 GRCh38 的 clinvar.vcf.gz 和 .md5，选取无样本列的本地文件，粘贴校验码。请勿选择个人 VCF。','Obtain clinvar.vcf.gz and .md5 for GRCh37 or GRCh38 from NCBI. Choose a local sites-only file and enter the digest. Do not use personal VCFs.') }}</div>
-        <code class="small">https://ftp.ncbi.nlm.nih.gov/pub/clinvar/vcf_GRCh38/</code>
+        <code class="small">https://ftp.ncbi.nlm.nih.gov/pub/clinvar/vcf_{{ updateAssembly }}/</code>
         <div class="row wrap">
           <button class="btn" type="button" @click="picking = true">{{ path.split(/[\\/]/).pop() || l('选择文件','Choose file') }}</button>
           <input v-model.trim="checksum" class="input flex" required pattern="([0-9a-fA-F]{32}|[0-9a-fA-F]{64})" aria-label="MD5 / SHA-256" placeholder="MD5 / SHA-256" />
@@ -139,6 +163,9 @@ const show = (value: string | null) => value?.replaceAll('_', ' ') || l('未知'
 .fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,130px),1fr)); gap:12px; align-items:end }
 label { display:grid; gap:6px; min-width:0; font-size:13px }
 .input,.select { width:100%; min-width:0 }
+.update { padding:14px; border:1px solid var(--border); border-radius:12px }
+.update label { display:flex; align-items:center; gap:12px; white-space:nowrap }
+.update .select { width:auto }
 summary { cursor:pointer; font-weight:600 }
 details form { margin-top:12px }
 </style>

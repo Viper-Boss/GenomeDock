@@ -142,16 +142,36 @@ async function retry() {
             <button v-for="rep in reports" :key="rep.id" class="btn sm primary" @click="openReport = rep"><FileText :size="14" />{{ t('tools.viewReport') }}: {{ rep.title }}</button>
           </div>
           <div v-if="job.result?.checkpoint" class="small muted">{{ locale === 'en' ? 'Verified segments reused' : '已复用校验通过的分段' }} {{ job.result.checkpoint.reused }} / {{ job.result.checkpoint.total }}</div>
+          <div v-if="job.kind==='clinvar_update' && job.result" class="notice stack small">
+            <b>{{ job.result.assembly }} · {{ job.result.date }} · {{ job.result.records.toLocaleString() }}</b>
+            <span>{{ job.result.unchanged ? (locale === 'en' ? 'Already up to date' : '本地已是最新版本') : (locale === 'en' ? 'Verified and indexed' : '校验和建库已完成') }}</span>
+            <button class="btn sm" @click="router.push('/tools?tab=research')">{{ locale === 'en' ? 'Open ClinVar' : '查看数据库' }}</button>
+          </div>
+          <div v-if="job.kind==='clinvar_annotate' && job.result?.counts" class="notice stack small">
+            <b>ClinVar · {{ job.result.database.assembly }} · {{ job.result.database.date }}</b>
+            <span>{{ locale === 'en' ? 'Records' : '记录数' }} {{ job.result.counts.records }} · ALT {{ job.result.counts.alleles }}</span>
+            <span>{{ locale === 'en' ? 'Matched' : '匹配' }} {{ job.result.counts.matched }} ({{ locale === 'en' ? 'including conflicts' : '其中冲突' }} {{ job.result.counts.conflicts }}) · {{ locale === 'en' ? 'No match' : '未命中' }} {{ job.result.counts.unmatched }} · {{ locale === 'en' ? 'Unsupported' : '不支持' }} {{ job.result.counts.unsupported }}</span>
+            <span>{{ locale === 'en' ? 'Site matches only. No personal findings.' : '仅统计位点证据，不代表个人携带情况。' }}</span>
+            <button v-if="job.result.output_file_id" class="btn sm" @click="router.push('/files?open='+job.result.output_file_id)">{{ locale === 'en' ? 'View output file' : '查看注释文件' }}</button>
+          </div>
           <QualitySummary :job="job" />
           <dl class="kv">
             <dt>ID</dt><dd class="mono small">{{ job.id }}</dd>
             <dt>{{ t('jobs.stage') }}</dt><dd>{{ job.stage ?? '—' }}</dd>
             <dt>{{ t('jobs.input') }}</dt><dd>{{ job.input_file_id ?? '—' }}</dd>
             <dt>{{ t('jobs.output') }}</dt><dd>{{ job.result?.output_file_id ?? (job.output_redacted ? '•••' : '—') }}</dd>
-            <dt>{{ t('jobs.written') }}</dt><dd class="num">{{ bytes(job.bytes_written) }}</dd>
+            <template v-if="job.kind === 'clinvar_annotate' && job.result?.bytes">
+              <dt>{{ t('jobs.written') }}</dt><dd class="num">{{ bytes(job.result.bytes) }}</dd>
+            </template>
+            <template v-else-if="job.kind.startsWith('clinvar_')">
+              <dt>{{ locale === 'en' ? 'Processed' : '已处理' }}</dt><dd class="num">{{ bytes(job.bytes_written) }}</dd>
+            </template>
+            <template v-else>
+              <dt>{{ t('jobs.written') }}</dt><dd class="num">{{ bytes(job.bytes_written) }}</dd>
+            </template>
             <dt>{{ t('jobs.created') }}</dt><dd>{{ dateTime(job.created_at, locale) }}</dd>
             <dt>{{ t('jobs.elapsed') }}</dt><dd class="num">{{ elapsed(job.started_at, job.finished_at) }}</dd>
-            <dt>{{ t('jobs.tools') }}</dt><dd class="small">{{ job.kind === 'clinvar_import' ? 'SQLite · ClinVar' : job.result?.tool_id || (job.kind==='vcf_stats'||job.kind==='vcf_filter' ? 'bcftools' : job.kind==='sha256' ? 'SHA-256' : 'samtools') }}
+            <dt>{{ t('jobs.tools') }}</dt><dd class="small">{{ job.kind.startsWith('clinvar_') ? 'SQLite · ClinVar' : job.result?.tool_id || (job.kind==='vcf_stats'||job.kind==='vcf_filter' ? 'bcftools' : job.kind==='sha256' ? 'SHA-256' : 'samtools') }}
               {{ job.result?.tool_id ? job.result.engine_version : job.kind.startsWith('vcf_') ? job.tool_versions?.bcftools?.version : job.tool_versions?.samtools?.version }}</dd>
           </dl>
           <div v-if="job.error_message" class="notice err small"><b>{{ job.error_code }}</b>&nbsp;{{ job.error_message }}</div>

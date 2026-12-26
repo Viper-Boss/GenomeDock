@@ -86,6 +86,24 @@ pub fn identify(seqs: &[SequenceLine]) -> Vec<Evidence> {
         .collect()
 }
 
+/// Known primary chromosome lengths for detecting contradictory VCF declarations.
+/// Length alone never establishes assembly identity.
+pub fn primary_length(assembly: &str, name: &str) -> Option<u64> {
+    let d = match assembly {
+        "GRCh37" => &LIBRARY[0],
+        "GRCh38" => &LIBRARY[1],
+        _ => return None,
+    };
+    let n = name.strip_prefix("chr").unwrap_or(name);
+    if !matches!(n, "X" | "Y" | "M" | "MT") && !matches!(n.parse::<u8>(), Ok(1..=22)) {
+        return None;
+    }
+    d.rows
+        .get(name)
+        .or_else(|| alias_name(name).and_then(|x| d.rows.get(x.as_str())))
+        .map(|x| x.0)
+}
+
 #[test]
 fn complete_dictionary_required() {
     for (idx, d) in LIBRARY.iter().enumerate() {

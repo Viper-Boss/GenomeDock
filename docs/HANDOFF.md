@@ -14,7 +14,7 @@
   - [v0.1.0](https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.0)：首个公开版本。
   - [v0.1.1](https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.1)：加入区块链赞助地址。
   - v0.1.2 和 v0.1.3 已发布，Windows 安装包仍未做代码签名。
-- **状态**：#24 已合并。后续增量详见 [验证矩阵](INCREMENTAL.md)，发布前需复核安装版和 NAS。
+- **状态**：#24 和 #26 已合并。ClinVar 批量注释与按需更新属于未发布的研究预览。后续增量详见 [验证矩阵](INCREMENTAL.md)，发布前需复核安装版和 NAS。
 
 ---
 

@@ -45,6 +45,8 @@ pub struct CreateJobRequest {
     pub output_dir: Option<String>,
     pub output_name: Option<String>,
     pub threads: Option<u32>,
+    pub clinvar_assembly: Option<String>,
+    pub clinvar_sha256: Option<String>,
     pub clinvar_path: Option<String>,
     pub clinvar_checksum: Option<String>,
     pub resumable: bool,
@@ -79,6 +81,8 @@ impl Default for CreateJobRequest {
             output_dir: None,
             output_name: None,
             threads: None,
+            clinvar_assembly: None,
+            clinvar_sha256: None,
             clinvar_path: None,
             clinvar_checksum: None,
             resumable: false,
@@ -347,13 +351,15 @@ fn estimate_output(kind: JobKind, input: &FileRecord) -> u64 {
         (JobKind::SamToBam, _) => 0.5,
         (JobKind::VcfBgzip, FileFormat::Vcf) => 0.5,
         (JobKind::VcfBgzip, _) => 1.3,
+        (JobKind::ClinvarAnnotate, FileFormat::VcfGz) => 12.0,
+        (JobKind::ClinvarAnnotate, _) => 3.0,
         (JobKind::VcfFilter, _) => 1.5,
         _ => 0.05,
     };
     (s * factor) as u64
 }
 
-async fn check_space(app: &App, dir: &Path, needed: u64) -> AppResult<()> {
+pub(crate) async fn check_space(app: &App, dir: &Path, needed: u64) -> AppResult<()> {
     let storage: StorageSettings = app.get_setting(KEY_STORAGE).await?;
     if let Some((_, avail)) = crate::volume_space(dir) {
         if avail < needed.saturating_add(storage.low_water_bytes) {
@@ -381,6 +387,20 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
         "quickcheck_after": quickcheck_after,
     });
 
+    if req.kind == JobKind::ClinvarUpdate {
+        let _permit = app.online().await?;
+        let assembly = req.clinvar_assembly.as_deref().unwrap_or_default();
+        crate::clinvar::update::endpoint(assembly)?;
+        params["clinvar_assembly"] = json!(assembly);
+        return Ok(Planned {
+            title: format!("ClinVar · {assembly} · 下载更新 / Update"),
+            input_file_id: None,
+            input_path: None,
+            output_path: None,
+            params,
+            progress_kind: ProgressKind::Exact,
+        });
+    }
     if req.kind == JobKind::ClinvarImport {
         let path = app
             .policy
@@ -623,6 +643,23 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
                 ));
             }
         }
+        JobKind::ClinvarAnnotate => {
+            require_format(&f, &[Vcf, VcfGz])?;
+            app.policy.check_existing(Path::new(&f.path))?;
+            let sha = req.clinvar_sha256.as_deref().unwrap_or_default();
+            let assembly = req.clinvar_assembly.as_deref().unwrap_or_default();
+            crate::clinvar::batch::validate(&app.cfg.private_dir(), sha, assembly)?;
+            params["clinvar_sha256"] = json!(sha);
+            params["clinvar_assembly"] = json!(assembly);
+            progress_kind = ProgressKind::Exact;
+            if let Some(name) = &req.output_name {
+                genome_core::paths::validate_file_name(name)?;
+                if !name.to_ascii_lowercase().ends_with(".vcf") {
+                    return Err(AppError::invalid("请使用 .vcf 作为文件后缀", "Expected .vcf output"));
+                }
+            }
+            output = Some(output_target(app, &f, req, format!("{stem}.clinvar.{}.vcf", &sha[..8])).await?);
+        }
         JobKind::VcfStats | JobKind::VcfFilter => {
             require_format(&f, &[Vcf, VcfGz])?;
             app.policy.check_existing(Path::new(&f.path))?;
@@ -651,7 +688,8 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
             }
         }
         JobKind::Sha256 => progress_kind = ProgressKind::Exact,
-        JobKind::ClinvarImport
+        JobKind::ClinvarUpdate
+        | JobKind::ClinvarImport
         | JobKind::Extract
         | JobKind::ReferenceImport
         | JobKind::ToolRun
@@ -719,6 +757,8 @@ pub fn kind_title(k: JobKind) -> &'static str {
         JobKind::Stats => "测序统计 Stats",
         JobKind::Coverage => "覆盖度 Coverage",
         JobKind::Sha256 => "SHA-256",
+        JobKind::ClinvarUpdate => "ClinVar 数据库更新 / Update",
+        JobKind::ClinvarAnnotate => "ClinVar 批量注释 / Annotate VCF",
         JobKind::ClinvarImport => "ClinVar",
         JobKind::ReferenceImport => "参考导入",
         JobKind::Extract => "解压",
@@ -1341,6 +1381,9 @@ async fn execute_vcf(ctx: &Ctx, f: &FileRecord) -> FResult<Value> {
 async fn execute(ctx: &Ctx) -> FResult<Value> {
     let app = &ctx.app;
     let kind = ctx.job.kind;
+    if kind == JobKind::ClinvarUpdate {
+        return crate::clinvar::update::execute(ctx).await;
+    }
     if kind == JobKind::ClinvarImport {
         let path = app.policy.check_existing(Path::new(
             &ctx.param_str("source_path").ok_or_else(AppError::not_found)?,
@@ -1372,6 +1415,12 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
         .ok_or_else(|| AppError::invalid("缺少文件", "missing file"))?;
     let f = crate::files::get(app, &file_id).await?;
     let input = app.policy.check_existing(Path::new(&f.path))?;
+    if kind == JobKind::ClinvarAnnotate {
+        let output = app.policy.check_new_file(Path::new(
+            ctx.job.output_path.as_deref().ok_or_else(AppError::not_found)?,
+        ))?;
+        return crate::clinvar::batch::execute(ctx, input, output).await;
+    }
     if matches!(kind, JobKind::VcfStats | JobKind::VcfFilter) {
         return execute_vcf(ctx, &f).await;
     }
@@ -1804,6 +1853,8 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
         | JobKind::VcfStats
         | JobKind::VcfFilter
         | JobKind::ToolRun
+        | JobKind::ClinvarUpdate
+        | JobKind::ClinvarAnnotate
         | JobKind::ClinvarImport
         | JobKind::ToolInstall => Err(AppError::internal("unreachable").into()),
     }
