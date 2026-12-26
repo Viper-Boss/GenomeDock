@@ -330,6 +330,11 @@ async fn cram_workflow_end_to_end() {
             first.error_message,
             first.stage
         );
+        let identity = std::fs::read(root.join("source.json")).unwrap();
+        std::fs::write(root.join("source.json"), "changed").unwrap();
+        let stale = jobs::retry(&app, &first.id).await.unwrap();
+        assert_eq!(wait_job(&app, &stale.id).await.error_code.as_deref(), Some("CONFLICT"));
+        std::fs::write(root.join("source.json"), identity).unwrap();
         std::fs::write(root.join("1.sha256"), "corrupt").unwrap();
         std::fs::remove_file(blocker).unwrap();
         let resumed = jobs::retry(&app, &first.id).await.unwrap();

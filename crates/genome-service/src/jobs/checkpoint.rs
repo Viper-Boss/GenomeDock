@@ -142,12 +142,20 @@ pub(super) async fn convert(ctx: &Ctx, tools: &Tools, input: &Path, reference: &
     let header = genome_core::header::SamHeader::parse(&h.stdout_text());
     let rid = ctx.param_str("reference_id").ok_or_else(conflict)?;
     let reference_rows = crate::references::contigs(&ctx.app, &rid).await?;
+    // A registered FASTA can have been replaced since verification.
+    let fasta = reference.clone();
+    let cancel = ctx.cancel.clone();
+    let fresh = tokio::task::spawn_blocking(move || {
+        genome_core::fasta::digest_fasta(std::io::BufReader::new(File::open(fasta)?), |_| !cancel.is_cancelled())
+    })
+    .await
+    .map_err(AppError::internal)??;
+    ctx.check_cancel()?;
+    if fresh != reference_rows {
+        return Err(AppError::new(ErrorCode::ReferenceMismatch).into());
+    }
     let report = genome_core::reference::match_contigs(&header.sequences, &reference_rows);
-    if !(if decode {
-        report.allows_cram_decode()
-    } else {
-        report.allows_cram_encode()
-    }) {
+    if (decode && !report.allows_cram_decode()) || (!decode && !report.allows_cram_encode()) {
         return Err(AppError::new(ErrorCode::ReferenceMismatch).into());
     }
     let chunks = groups(&header)?;
@@ -220,7 +228,19 @@ pub(super) async fn convert(ctx: &Ctx, tools: &Tools, input: &Path, reference: &
         .iter()
         .try_fold(0u64, |sum, p| fs::metadata(p).map(|m| sum.saturating_add(m.len())))?;
     check_space(&ctx.app, part.parent().ok_or_else(conflict)?, joined_size).await?;
-    let cmd = tools.sam().args(["cat", "--no-PG", "-o"]).arg(part).args(&parts);
+    // Avoid command-line length limits on deep Windows paths.
+    let list = temp.path().join("segments.list");
+    let mut files = String::new();
+    for file in &parts {
+        let name = file
+            .to_str()
+            .filter(|s| !s.contains(['\n', '\r']))
+            .ok_or_else(conflict)?;
+        files.push_str(name);
+        files.push('\n');
+    }
+    save(&list, files.as_bytes())?;
+    let cmd = tools.sam().args(["cat", "--no-PG", "-o"]).arg(part).arg("-b").arg(list);
     ctx.run_tools(vec![cmd], "checkpoint_join", None, vec![part.into()])
         .await?;
     cp.records = count(ctx, tools, input, &reference).await?;

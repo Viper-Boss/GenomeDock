@@ -796,6 +796,10 @@ pub async fn retry(app: &Arc<App>, id: &str) -> AppResult<Job> {
     let mut req: CreateJobRequest = serde_json::from_value(job.params["request"].clone()).unwrap_or_default();
     req.client_request_id = None;
     req.checkpoint_id = job.params["checkpoint_id"].as_str().map(String::from);
+    if req.checkpoint_id.is_some() {
+        req.reference_id = job.params["reference_id"].as_str().map(String::from);
+        req.threads = job.params["threads"].as_u64().and_then(|v| u32::try_from(v).ok());
+    }
     if job.kind == JobKind::ReferenceImport {
         req.source_path = job.params["source_path"].as_str().map(String::from);
         req.checksum_algo = job.params["checksum_algo"].as_str().map(String::from);
