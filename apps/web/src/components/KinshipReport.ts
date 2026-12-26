@@ -49,7 +49,14 @@ export function summary(r: Comparison, en: boolean, finished: Date) {
   if (
     !['GRCh37', 'GRCh38', 'sandbox'].includes(r.assembly) ||
     (r.model &&
-      (r.model.expected !== r.chromosomes || r.model.complete > (r.third ? r.trio_comparable : r.comparable))) ||
+      ((r.model.multiple_per_chromosome
+        ? r.model.expected <= r.chromosomes
+        : r.model.expected !== r.chromosomes) ||
+        r.model.complete > (r.third ? r.trio_comparable : r.comparable) ||
+        r.comparable > r.model.expected ||
+        r.per_chromosome.some(
+          (chr) => chr.comparable > (r.model!.multiple_per_chromosome ? r.model!.expected : 1),
+        ))) ||
     r.chromosomes > 22 ||
     r.chromosomes < 1 ||
     r.represented > r.chromosomes ||

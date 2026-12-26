@@ -32,6 +32,7 @@ const trio = {
 }
 const panel = { ...template, id: 'a'.repeat(64), sha256: 'a'.repeat(64), builtin: false }
 const model: Model = {
+  multiple_per_chromosome: false,
   ...panel,
   status: 'ok',
   expected: 2,
@@ -59,6 +60,32 @@ const panelData = {
   ibs1: 2,
   ibs2: 0,
   per_chromosome: ['chr1', 'chr2'].map((chrom) => ({ ...pairs, chrom, ibs0: 0, ibs1: 1, ibs2: 0, comparable: 1 })),
+}
+const expanded = {
+  ...panel,
+  builtin: true,
+  id: 'b'.repeat(64),
+  sha256: 'b'.repeat(64),
+  release: 'Expanded demo',
+  assembly: 'GRCh38' as const,
+  population: 'EAS',
+  markers: panel.markers.map((m) => ({ ...m, chromosome: 1 })),
+}
+const expandedModel: Model = {
+  ...model,
+  ...expanded,
+  multiple_per_chromosome: true,
+  log10_cpi: null,
+  status: 'individual_only',
+  rows: model.rows.map((r) => ({ ...r, chrom: 'chr1' })),
+}
+const expandedData = {
+  ...panelData,
+  assembly: expanded.assembly,
+  model: expandedModel,
+  chromosomes: 1,
+  represented: 1,
+  per_chromosome: [{ ...panelData.per_chromosome[0], ibs1: 2, comparable: 2 }],
 }
 let app: ReturnType<typeof createApp>, host: HTMLDivElement
 const el = (id: string) => host.querySelector<HTMLInputElement>('#kin-' + id)!
@@ -209,26 +236,29 @@ it('renders two PDF pages for a full 22-autosome trio without exposing private i
     )
   try {
     for (const english of [true, false])
-      for (const enabled of [true, false]) {
+      for (const mode of ['single', 'multi', 'none']) {
+        const enabled = mode !== 'none'
         fake.fillText.mockClear()
         const data = summary(
-          enabled
-            ? panelData
-            : {
-                ...trio,
-                chromosomes: 22,
-                per_chromosome: [
-                  ...trio.per_chromosome,
-                  ...Array.from({ length: 21 }, (_, index) => ({
-                    chrom: String(index + 2),
-                    comparable: 0,
-                    ibs0: 0,
-                    trio_comparable: 0,
-                    mendel_errors: 0,
-                    known_ibs0: 0,
-                  })),
-                ],
-              },
+          mode === 'multi'
+            ? expandedData
+            : enabled
+              ? panelData
+              : {
+                  ...trio,
+                  chromosomes: 22,
+                  per_chromosome: [
+                    ...trio.per_chromosome,
+                    ...Array.from({ length: 21 }, (_, index) => ({
+                      chrom: String(index + 2),
+                      comparable: 0,
+                      ibs0: 0,
+                      trio_comparable: 0,
+                      mendel_errors: 0,
+                      known_ibs0: 0,
+                    })),
+                  ],
+                },
           english,
           new Date(),
         )
@@ -249,7 +279,11 @@ it('renders two PDF pages for a full 22-autosome trio without exposing private i
         const page = fake.fillText.mock.calls.map((c) => c[0]).join(' ')
         expect(page.includes('Panel SHA-256')).toBe(enabled)
         if (enabled) {
-          expect(page).toContain('log10(CPI)')
+          if (mode === 'multi') {
+            expect(page).not.toContain('log10(CPI)')
+            expect(page).toContain(english ? 'Independence is unverified' : '独立性未经验证')
+            expect(page).not.toContain(expanded.population)
+          } else expect(page).toContain('log10(CPI)')
           expect(page).not.toContain('A/B IBS0')
           expect(page).not.toContain(panel.markers[0].rsid)
           expect(page).not.toContain(panel.population)
@@ -327,6 +361,10 @@ it('requires explicit license confirmation before storing a local panel and conf
   expect(mocks.post).toHaveBeenCalledTimes(1)
   mocks.post.mockResolvedValueOnce(panel)
   await click('licensed', 'import')
+  await vi.waitFor(() => expect(el('panel').querySelector('option[value="' + panel.id + '"]')).toBeTruthy())
+  expect(el('panel').value).toBe('')
+  change('panel', panel.id)
+  await nextTick()
   await vi.waitFor(() => expect(el('remove')).toBeTruthy())
   expect(mocks.post).toHaveBeenLastCalledWith('/api/v1/frequencies', {
     action: 'import',
@@ -339,4 +377,92 @@ it('requires explicit license confirmation before storing a local panel and conf
   expect(mocks.post).toHaveBeenLastCalledWith('/api/v1/frequencies', { action: 'delete', id: panel.id })
   expect(el('panel').value).toBe('')
   expect(el('run').disabled).toBe(true)
+})
+
+it('filters release, build and cohort without automatic selection and limits expanded panels to individual PI', async () => {
+  const original = { ...panel, builtin: true, release: 'GD21', population: 'CHB', assembly: 'GRCh38' }
+  const other = { ...expanded, id: 'c'.repeat(64), sha256: 'c'.repeat(64), assembly: 'GRCh37' }
+  mocks.post.mockResolvedValueOnce([original, expanded, other])
+  await click('model')
+  const ids = () => [...el('panel').querySelectorAll('option')].map((opt) => opt.value)
+  await vi.waitFor(() => expect(ids()).toHaveLength(4))
+  change('version-filter', expanded.release)
+  await nextTick()
+  expect(ids()).toEqual(['', expanded.id, other.id])
+  change('build-filter', expanded.assembly)
+  await nextTick()
+  expect(ids()).toEqual(['', expanded.id])
+  expect(el('panel').value).toBe('')
+  change('panel', expanded.id)
+  await nextTick()
+  expect(host.textContent).toMatch(/超组|Superpopulations/)
+  await click('consent-a', 'consent-b', 'adult', 'purpose', 'population-consent', 'model-consent')
+  mocks.post.mockResolvedValueOnce(expandedData)
+  await click('run')
+  await vi.waitFor(() => expect(el('index')).toBeTruthy())
+  expect(el('index').textContent).not.toContain('log10(CPI)')
+  expect(el('index').textContent).toContain(expanded.markers[0].rsid)
+  expect(el('index').textContent).toMatch(/独立性未经验证|Independence is unverified/)
+  change('group-filter', 'cohort')
+  await nextTick()
+  expect(el('index')).toBeNull()
+  expect(ids()).toEqual([''])
+  expect(el('run').disabled).toBe(true)
+  expect(el('model-consent').checked).toBe(false)
+  change('version-filter', '')
+  await nextTick()
+  expect(ids()).toEqual(['', original.id])
+  expect(el('panel').value).toBe('')
+})
+it('rejects combined output or duplicate loci on a repeated chromosome and keeps imports limited to one marker per chromosome', () => {
+  for (const wrong of [
+    { ...expandedModel, log10_cpi: Math.log10(4) },
+    { ...expandedModel, status: 'ok' as const, log10_cpi: Math.log10(4) },
+    { ...expandedModel, multiple_per_chromosome: false },
+    { ...expandedModel, rows: expandedModel.rows.map((row) => ({ ...row, pos: 101 })) },
+  ]) {
+    expect(() => summary({ ...expandedData, model: wrong }, true, new Date())).toThrow()
+  }
+  const withheld = summary(
+    { ...expandedData, model: { ...expandedModel, status: 'missing', complete: 1, rows: [] } },
+    true,
+    new Date(),
+  )
+  expect(withheld.model?.metrics).toHaveLength(0)
+  expect(withheld.model?.rows).toHaveLength(0)
+  expect(() => parsePanel(JSON.stringify({ ...template, markers: expanded.markers }))).toThrow()
+})
+
+it('accepts 128 preselected markers without any log calculation and rejects larger panels', () => {
+  const full = (n: number) => {
+    const source = { ...expandedData.left, records: n, eligible: n }
+    return {
+      ...expandedData,
+      left: source,
+      right: source,
+      comparable: n,
+      ibs1: n,
+      per_chromosome: [{ ...expandedData.per_chromosome[0], comparable: n, ibs1: n }],
+      model: {
+        ...expandedModel,
+        complete: n,
+        expected: n,
+        rows: Array.from({ length: n }, (_, i) => ({
+          ...expandedModel.rows[0],
+          rsid: 'rs' + (i + 1),
+          pos: i + 1,
+        })),
+      },
+    }
+  }
+  const log = vi.spyOn(Math, 'log10')
+  try {
+    const report = summary(full(128), true, new Date())
+    expect(report.model?.rows).toHaveLength(128)
+    expect(report.model?.metrics).toHaveLength(0)
+    expect(() => summary(full(129), true, new Date())).toThrow()
+    expect(log).not.toHaveBeenCalled()
+  } finally {
+    log.mockRestore()
+  }
 })

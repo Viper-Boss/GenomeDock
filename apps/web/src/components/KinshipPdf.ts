@@ -101,8 +101,8 @@ export async function pdf(r: Summary) {
   await finish(1)
   start()
   let y = 136
-  // In panel mode one marker represents each chromosome. Including a row
-  // per chromosome would reveal per-marker results despite omitting PI.
+  // A chromosome may have just one marker. Omit chromosome rows for
+  // every panel so the PDF never discloses an individual marker result.
   for (const row of r.model ? [] : [r.cols, ...r.chromRows]) {
     const width = 515 / row.length
     if (row === r.cols) rect(40, y, 515, 18, pale)

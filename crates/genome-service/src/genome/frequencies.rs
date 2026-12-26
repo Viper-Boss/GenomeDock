@@ -56,16 +56,16 @@ fn text(s: &str) -> bool {
     !s.trim().is_empty()&&s.len()<=160&&!s.chars().any(|c|c.is_control()||matches!(c,'\u{00ad}'|'\u{061c}'|'\u{200b}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}'))
 }
 impl Input {
-    fn check(&mut self) -> AppResult<()> {
+    fn check(&mut self, builtin: bool) -> AppResult<()> {
         if !matches!(self.assembly.as_str(), "sandbox" | "GRCh37" | "GRCh38")
             || ![&self.population, &self.release, &self.source].iter().all(|s| text(s))
-            || !(1..=22).contains(&self.markers.len())
+            || !(1..=if builtin { 128 } else { 22 }).contains(&self.markers.len())
         {
             return Err(invalid());
         }
-        self.markers.sort_by_key(|m| m.chromosome);
+        self.markers.sort_by_key(|m| (m.chromosome, m.pos));
         let mut ids = HashSet::new();
-        let mut last = 0;
+        let mut last = (0, 0);
         for m in &self.markers {
             let Some(rs) = m.rsid.strip_prefix("rs") else {
                 return Err(invalid());
@@ -80,7 +80,9 @@ impl Input {
                 || rs.starts_with('0')
                 || !rs.bytes().all(|b| b.is_ascii_digit())
                 || !ids.insert(rs)
-                || m.chromosome <= last
+                || m.chromosome == 0
+                || (!builtin && m.chromosome == last.0)
+                || (m.chromosome, m.pos) == last
                 || m.chromosome > 22
                 || !(1..=limit).contains(&m.pos)
                 || !base(&m.reference)
@@ -92,12 +94,12 @@ impl Input {
             {
                 return Err(invalid());
             }
-            last = m.chromosome;
+            last = (m.chromosome, m.pos);
         }
         Ok(())
     }
     fn encode(mut self, builtin: bool) -> AppResult<(String, Panel)> {
-        self.check()?;
+        self.check(builtin)?;
         let data = serde_json::to_string(&self).map_err(AppError::internal)?;
         let id = hex::encode(Sha256::digest(data.as_bytes()));
         let Self {
@@ -122,13 +124,84 @@ impl Input {
         ))
     }
 }
-fn builtins() -> AppResult<Vec<Panel>> {
-    let input: Vec<Input> =
+#[derive(Deserialize)]
+struct Snapshot {
+    codes: Vec<String>,
+    an: Vec<u32>,
+    additional: String,
+    markers: Vec<Observation>,
+}
+
+#[derive(Deserialize)]
+struct Observation {
+    rsid: String,
+    chromosome: u8,
+    grch37: u64,
+    grch38: u64,
+    reference: String,
+    alt: String,
+    ac: Vec<u32>,
+}
+
+fn expand_snapshot() -> AppResult<Vec<Panel>> {
+    let data: Snapshot = serde_json::from_str(include_str!("frequencies/phase3.json")).map_err(AppError::internal)?;
+    let legacy: Vec<Input> =
         serde_json::from_str(include_str!("frequencies/panels.json")).map_err(AppError::internal)?;
-    input
-        .into_iter()
-        .map(|data| data.encode(true).map(|(_, panel)| panel))
-        .collect()
+    let original: HashSet<_> = legacy
+        .first()
+        .ok_or_else(invalid)?
+        .markers
+        .iter()
+        .map(|m| m.rsid.as_str())
+        .collect();
+    if data.codes.len() != 31
+        || data.an.len() != 31
+        || data.markers.len() != 110
+        || data.markers.iter().any(|m| m.ac.len() != 31)
+    {
+        return Err(invalid());
+    }
+    let mut panels = Vec::new();
+    for size in [21, 22, 110] {
+        for assembly in ["GRCh38", "GRCh37"] {
+            for (i, code) in data.codes.iter().enumerate() {
+                let markers: Vec<_> = data
+                    .markers
+                    .iter()
+                    .filter(|m| {
+                        size == 110 || original.contains(m.rsid.as_str()) || (size == 22 && m.rsid == data.additional)
+                    })
+                    .map(|m| Marker {
+                        rsid: m.rsid.clone(),
+                        chromosome: m.chromosome,
+                        pos: if assembly == "GRCh37" { m.grch37 } else { m.grch38 },
+                        reference: m.reference.clone(),
+                        alt: m.alt.clone(),
+                        ac: m.ac[i],
+                        an: data.an[i],
+                    })
+                    .collect();
+                if markers.len() != size {
+                    return Err(invalid());
+                }
+                let input=Input{assembly:assembly.into(),population:code.clone(),
+                    release:format!("1000G Phase 3 · GD{size} v1"),
+                    source:format!("1000 Genomes Project (2015), doi:10.1038/nature15393 · Ensembl REST 1000GENOMES:phase_3:{code}"),
+                    markers};
+                panels.push(input.encode(true)?.1);
+            }
+        }
+    }
+    Ok(panels)
+}
+
+fn builtins() -> AppResult<&'static [Panel]> {
+    static PANELS: std::sync::OnceLock<Vec<Panel>> = std::sync::OnceLock::new();
+    if let Some(panels) = PANELS.get() {
+        return Ok(panels);
+    }
+    let _ = PANELS.set(expand_snapshot()?);
+    PANELS.get().map(Vec::as_slice).ok_or_else(invalid)
 }
 fn decode(id: &str, data: &str) -> AppResult<Panel> {
     let input: Input = serde_json::from_str(data).map_err(|_| invalid())?;
@@ -139,8 +212,8 @@ fn decode(id: &str, data: &str) -> AppResult<Panel> {
     Ok(panel)
 }
 pub(super) async fn get(app: &App, id: &str) -> AppResult<Panel> {
-    if let Some(p) = builtins()?.into_iter().find(|p| p.id == id) {
-        return Ok(p);
+    if let Some(p) = builtins()?.iter().find(|p| p.id == id) {
+        return Ok(p.clone());
     }
     let id = id.to_owned();
     app.db
@@ -157,7 +230,7 @@ pub(super) async fn get(app: &App, id: &str) -> AppResult<Panel> {
 fn dispatch(db: &Connection, q: Request) -> AppResult<Value> {
     match q {
         Request::List => {
-            let mut panels = builtins()?;
+            let mut panels = builtins()?.to_vec();
             let mut stmt = db
                 .prepare("SELECT id,data FROM population_panels ORDER BY imported_at,id")
                 .map_err(AppError::internal)?;
@@ -175,7 +248,7 @@ fn dispatch(db: &Connection, q: Request) -> AppResult<Value> {
                 return Err(AppError::new(ErrorCode::Forbidden));
             }
             let (data, panel) = panel.encode(false)?;
-            if let Some(existing) = builtins()?.into_iter().find(|x| x.id == panel.id) {
+            if let Some(existing) = builtins()?.iter().find(|x| x.id == panel.id) {
                 return Ok(json!(existing));
             }
             let full: bool = db
@@ -225,7 +298,18 @@ mod tests {
     }
     #[test]
     fn public_snapshot_has_matching_counts_and_distinct_origins() {
-        let panels = builtins().unwrap();
+        let panels: Vec<_> = builtins()
+            .unwrap()
+            .iter()
+            .filter(|p| {
+                p.markers.len() == 21
+                    && p.population != "EUR"
+                    && p.population != "EAS"
+                    && p.population != "SAS"
+                    && p.population != "AFR"
+                    && p.population != "AMR"
+            })
+            .collect();
         assert_eq!(panels.len(), 52);
         let ids: HashSet<_> = panels.iter().map(|p| p.id.clone()).collect();
         assert_eq!(ids.len(), panels.len());
@@ -250,6 +334,64 @@ mod tests {
                 assert_eq!(
                     (&x.rsid, x.chromosome, &x.reference, &x.alt, x.ac, x.an),
                     (&y.rsid, y.chromosome, &y.reference, &y.alt, y.ac, y.an)
+                );
+            }
+        }
+    }
+    #[test]
+    fn expanded_snapshots_preserve_legacy_ids_and_aggregate_counts() {
+        let all = builtins().unwrap();
+        assert_eq!(all.len(), 186);
+        assert_eq!(all.iter().map(|p| &p.id).collect::<HashSet<_>>().len(), 186);
+        let legacy: Vec<Input> = serde_json::from_str(include_str!("frequencies/panels.json")).unwrap();
+        for old in legacy {
+            let (_, p) = old.encode(true).unwrap();
+            assert!(all.iter().any(|q| q.id == p.id));
+        }
+        for (pair, n) in all.chunks(62).zip([21, 22, 110]) {
+            for (a, b) in pair[..31].iter().zip(&pair[31..]) {
+                assert_eq!(a.markers.len(), n);
+                assert_eq!(b.markers.len(), n);
+                assert_eq!(a.population, b.population);
+                for (x, y) in a.markers.iter().zip(&b.markers) {
+                    assert_eq!(
+                        (&x.rsid, x.chromosome, &x.reference, &x.alt, x.ac, x.an),
+                        (&y.rsid, y.chromosome, &y.reference, &y.alt, y.ac, y.an)
+                    );
+                }
+            }
+            for group in pair.chunks(31) {
+                for (i, m) in group[0].markers.iter().enumerate() {
+                    assert_eq!(group[..26].iter().map(|p| p.markers[i].an).sum::<u32>(), 5008);
+                    for (j, members) in [
+                        "ACB ASW ESN GWD LWK MSL YRI",
+                        "CLM MXL PEL PUR",
+                        "CDX CHB CHS JPT KHV",
+                        "CEU FIN GBR IBS TSI",
+                        "BEB GIH ITU PJL STU",
+                    ]
+                    .iter()
+                    .enumerate()
+                    {
+                        let sum = members
+                            .split_whitespace()
+                            .map(|name| &group.iter().find(|p| p.population == name).unwrap().markers[i])
+                            .fold((0, 0), |(ac, an), x| {
+                                assert_eq!(x.rsid, m.rsid);
+                                (ac + x.ac, an + x.an)
+                            });
+                        let pooled = &group[26 + j].markers[i];
+                        assert_eq!(sum, (pooled.ac, pooled.an));
+                    }
+                }
+                assert_eq!(
+                    group[0]
+                        .markers
+                        .iter()
+                        .map(|m| m.chromosome)
+                        .collect::<HashSet<_>>()
+                        .len(),
+                    n.min(22)
                 );
             }
         }
@@ -289,7 +431,7 @@ mod tests {
             assert_eq!(a, import(x.clone(), true)?);
             x.release = "2".into();
             assert_ne!(a["id"], import(x, true)?["id"]);
-            assert_eq!(dispatch(db, Request::List)?.as_array().unwrap().len(), 54);
+            assert_eq!(dispatch(db, Request::List)?.as_array().unwrap().len(), 188);
             assert!(dispatch(
                 db,
                 Request::Delete {
@@ -303,7 +445,7 @@ mod tests {
                     id: a["id"].as_str().unwrap().to_owned(),
                 },
             )?;
-            assert_eq!(dispatch(db, Request::List)?.as_array().unwrap().len(), 53);
+            assert_eq!(dispatch(db, Request::List)?.as_array().unwrap().len(), 187);
             Ok(())
         })
         .unwrap()

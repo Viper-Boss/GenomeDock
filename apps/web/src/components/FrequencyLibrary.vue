@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, ApiError } from '../api/client'
-import { samplingLabel } from './FrequencyLabels'
-import { parsePanel, template, type Panel, type PanelInput } from './KinshipModel'
+import { isPooled, samplingLabel } from './FrequencyLabels'
+import { sharesChromosome, parsePanel, template, type Panel, type PanelInput } from './KinshipModel'
 
 defineProps<{ disabled: boolean }>()
 const emit = defineEmits<{ select: [panel: Panel | undefined] }>()
@@ -13,6 +13,33 @@ const l = (zh: string, en: string) => (locale.value === 'en' ? en : zh)
 const panels = ref<Panel[]>([])
 const selected = ref('')
 const current = computed(() => panels.value.find((p) => p.id === selected.value))
+const build = ref(''),
+  version = ref(''),
+  group = ref('')
+const versions = computed(() => [...new Set(panels.value.filter((p) => p.builtin).map((p) => p.release))].sort())
+function panelGroup(p: Panel) {
+  return !p.builtin ? 'custom' : isPooled(p.population) ? 'pooled' : 'cohort'
+}
+const filtered = computed(() =>
+  panels.value.filter(
+    (p) =>
+      (!build.value || p.assembly === build.value) &&
+      (!version.value || (p.builtin && p.release === version.value)) &&
+      (!group.value || panelGroup(p) === group.value),
+  ),
+)
+function resetFilters() {
+  build.value = ''
+  version.value = ''
+  group.value = ''
+  choose('')
+}
+const sampleSize = computed(() => {
+  const n = current.value?.markers.map((m) => m.an / 2) ?? []
+  const min = Math.min(...n),
+    max = Math.max(...n)
+  return min === max ? String(min) : min + '–' + max
+})
 const uploading = ref(false),
   busy = ref(false),
   removing = ref(false),
@@ -20,13 +47,16 @@ const uploading = ref(false),
 const candidate = ref<PanelInput>()
 const error = ref('')
 const route = '/api/v1/frequencies'
-let alive = true
-onBeforeUnmount(() => {
-  alive = false
-})
+const imported = ref(false)
 function choose(id: string) {
   removing.value = false
+  imported.value = false
   selected.value = id
+  if (id) {
+    uploading.value = false
+    candidate.value = undefined
+    licensed.value = false
+  }
   emit('select', current.value)
 }
 async function change(action: 'import' | 'list' | 'delete') {
@@ -50,7 +80,8 @@ async function change(action: 'import' | 'list' | 'delete') {
       candidate.value = undefined
       licensed.value = false
       uploading.value = false
-      if (alive) choose(result.id)
+      resetFilters()
+      imported.value = true
     } else {
       await api.post(route, { action, id: target!.id })
       panels.value = panels.value.filter((p) => p.id !== target!.id)
@@ -109,8 +140,44 @@ function sample() {
 <template>
   <fieldset class="stack library" :disabled="busy || disabled" :aria-busy="busy">
     <legend>{{ l('本地人群频率库', 'Local population frequencies') }}</legend>
+    <div class="filters">
+      <label class="field"
+        >{{ l('参考版本', 'Assembly') }}
+        <select class="select" id="kin-build-filter" v-model="build" @change="choose('')">
+          <option value="">{{ l('全部', 'All') }}</option>
+          <option>GRCh37</option>
+          <option>GRCh38</option>
+          <option value="sandbox">{{ l('合成练习', 'Synthetic') }}</option>
+        </select>
+      </label>
+      <label class="field"
+        >{{ l('内置版本', 'Built-in release') }}
+        <select class="select" id="kin-version-filter" v-model="version" @change="choose('')">
+          <option value="">{{ l('不限版本', 'Any version') }}</option>
+          <option v-for="v in versions" :key="v" :value="v">{{ v.replace('1000G Phase 3 · ', '') }}</option>
+        </select>
+      </label>
+      <label class="field"
+        >{{ l('样本范围', 'Cohort type') }}
+        <select class="select" id="kin-group-filter" v-model="group" @change="choose('')">
+          <option value="">{{ l('全部', 'All') }}</option>
+          <option value="cohort">{{ l('单个人群', 'Single cohort') }}</option>
+          <option value="pooled">{{ l('人群超组', 'Superpopulation') }}</option>
+          <option value="custom">{{ l('本地导入', 'Imported') }}</option>
+        </select>
+      </label>
+    </div>
+    <div role="status" class="row wrap small" v-if="imported">
+      {{ l('已保存。请手动选择要使用的频率库。', 'Saved. Select a panel explicitly to use it.') }}
+    </div>
+    <div class="row wrap small" v-if="!busy && !filtered.length">
+      {{ l('没有匹配项。', 'No matching panels.') }}
+      <button v-if="build || version || group" class="btn sm" @click="resetFilters">
+        {{ l('重置筛选', 'Reset filters') }}
+      </button>
+    </div>
     <label class="field"
-      >{{ l('选择预先确定的位点组合', 'Select a predefined marker panel') }}
+      >{{ l('选择人群与位点组合', 'Select a population panel') }} · {{ filtered.length }}
       <select
         id="kin-panel"
         class="select"
@@ -120,16 +187,32 @@ function sample() {
         <option value="">
           {{ l('请选择与参考及人群匹配的频率库', 'Choose a matching build and population') }}
         </option>
-        <option v-for="p in panels" :key="p.id" :value="p.id">
+        <option v-for="p in filtered" :key="p.id" :value="p.id">
           {{ p.assembly }} · {{ p.builtin ? samplingLabel(p.population, locale === 'en') : p.population }} ·
           {{ p.release }} · {{ p.sha256.slice(0, 8) }}
         </option>
       </select>
     </label>
     <template v-if="current">
+      <div v-if="sharesChromosome(current)" class="notice">
+        {{
+          l(
+            '同一染色体含多个标记，独立性未经验证。只显示单个位点 PI，不合并 CPI。',
+            'Multiple markers share a chromosome. Independence is unverified. Only individual PI values are available. No CPI.',
+          )
+        }}
+      </div>
+      <div v-if="current.builtin && isPooled(current.population)" class="notice warn">
+        {{
+          l(
+            '人群超组合并多个采样群体，可能掩盖群体间频率差异。不能据此判断个人祖源。',
+            'Superpopulations pool multiple cohorts and can obscure frequency differences. They cannot identify a person’s ancestry.',
+          )
+        }}
+      </div>
       <div v-if="current.builtin" class="small">
-        <b>{{ samplingLabel(current.population, locale === 'en') }}</b> · {{ current.markers[0].an / 2 }}
-        {{ l('人', 'participants') }}
+        <b>{{ samplingLabel(current.population, locale === 'en') }}</b> · {{ sampleSize }}
+        {{ l('人 / 位点', 'participants per marker') }}
         <p>
           {{
             l(
@@ -249,6 +332,11 @@ function sample() {
 legend {
   font-weight: 600;
 }
+.filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+  gap: 8px;
+}
 .field {
   display: grid;
   gap: 5px;
@@ -268,6 +356,7 @@ summary {
 }
 .scroll {
   overflow: auto;
+  max-height: 22rem;
 }
 td,
 th {

@@ -259,6 +259,50 @@ async fn offline_synthetic_trio() {
                 .await
                 .unwrap();
             let (assembly, chromosomes) = dictionary(&contigs).unwrap();
+            // Run real BCFtools against adjacent and separated targets on
+            // the same autosome. Reusing the generated panel in memory keeps
+            // this fixture independent of the public built-in catalog.
+            let mut expanded = bad.clone();
+            expanded.builtin = true;
+            expanded.markers[1] = expanded.markers[0].clone();
+            expanded.markers[1].rsid = "rs1002".into();
+            let paths = files_hash.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>();
+            for (extra, n, status, pairs, trios) in [
+                (2, 2, "individual_only", 2, 0),
+                (2, 3, "incompatible", 2, 2),
+                (4, 3, "missing", 2, 1),
+                (5, 2, "missing", 1, 0),
+                (6, 2, "missing", 1, 0),
+            ] {
+                expanded.markers[1].pos = extra;
+                model::verify(&app, &expanded, assembly, &dir.join("reference.fa"), &chromosomes)
+                    .await
+                    .unwrap();
+                let map = expanded.markers.iter().map(|m| (m.pos, m)).collect();
+                let mut stats = [Stats::default(), Stats::default(), Stats::default()];
+                let mut evidence = model::Evidence::default();
+                let counts = scan(
+                    &engine,
+                    &paths[..n],
+                    chromosomes[0],
+                    &mut stats,
+                    Some(&map),
+                    &mut evidence,
+                )
+                .await
+                .unwrap();
+                assert_eq!((counts.comparable, counts.trio_comparable), (pairs, trios));
+                let result = evidence.report(&expanded, n == 3);
+                assert_eq!(result["status"], status);
+                assert!(result["log10_cpi"].is_null());
+                if status == "individual_only" {
+                    assert_eq!(result["rows"][0]["pos"], 2);
+                    assert_eq!(result["rows"][1]["pos"], 3);
+                    assert_eq!(result["rows"][0]["pi"], 2.0 / 3.0);
+                } else {
+                    assert_eq!(result["rows"], json!([]));
+                }
+            }
             bad.markers[0].reference = "C".into();
             assert!(
                 model::verify(&app, &bad, assembly, &dir.join("reference.fa"), &chromosomes)
@@ -273,6 +317,7 @@ async fn offline_synthetic_trio() {
             .await
             .unwrap();
         let result = &report["model"];
+        assert_eq!(result["multiple_per_chromosome"], false);
         assert_eq!(result["status"], status);
         if status == "ok" {
             assert_eq!(report["trio_comparable"], 2);
