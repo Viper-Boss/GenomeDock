@@ -53,6 +53,12 @@ GenomeDock 把 **Samtools / HTSlib** 这些专业工具做成了一个图形界�
 
 ## 本地工作台 · 开发分支
 
+新版工作台按导入、参考核对、转换与分析引导新用户，已登记文件则显示下一步建议。按 Ctrl+K 搜索本地文件、最近任务及功能。支持浅色、深色和窄屏。[界面与验证记录](docs/INCREMENTAL.md#工作台与研究工具更新)
+
+| 浅色 | 深色 |
+| --- | --- |
+| ![新工作台](docs/media/incremental/day41.png) | ![夜间工作台](docs/media/incremental/night41.png) |
+
 [变异工作台](docs/USER_GUIDE.md#变异归一化与参考版本转换)新增实验预览。使用本地参考左对齐插缺，可选拆分多等位位点及复合替换。准备另一份参考和匹配的 chain 后，可转换 VCF 坐标并逐条复核拒绝原因。GRCh37 与 GRCh38 之间可按方向下载 Ensembl 主染色体映射。BAM / CRAM 请使用[跨参考重新比对](docs/USER_GUIDE.md#跨参考重新比对)，恢复短读段后用 Minimap2 生成新的 BAM。可选保存断点，重试时复用已校验的分段。系统按可用资源调整线程和内存预算，任务中心可对比前后比对率并导出汇总。
 
 The VCF workbench now previews local normalization, optional allele splitting and Picard liftover with separate rejected records. Choose a local chain or explicitly fetch a pinned Ensembl GRCh37 ↔ GRCh38 primary chromosome mapping. In Convert, preview local BAM/CRAM short-read realignment with Minimap2. Both workflows require verified references. Realignment sizes workers and buffers automatically. Opt in to local checkpoints to reuse verified batches on retry and open Jobs to compare and export mapping statistics.
@@ -240,7 +246,7 @@ Search local GTF annotations, inspect transcripts and exons in IGV.js, browse a 
 
 ### 染色体概览与个人变异汇总
 
-在[个人变异档案](docs/USER_GUIDE.md#个人变异档案与收藏)中分样本筛选变异、收藏基因和编写本地笔记。质控概览新增交互式环形图。[个人位点分析](docs/USER_GUIDE.md#个人遗传特征位点)涵盖 ABO、发色、瞳色、发质、耳垢类型、成年乳糖酶活性、身高、肤色和酒精代谢。可单独授权[研究估计](docs/TRAIT_MODELS.md)，或从一个已授权档案生成九项综合 PDF，合计 24 个不同位点。可查看[四位点身高差值与三位点皮肤明度](docs/POLYGENIC.md)。另有[东亚身高多基因研究评分](docs/HEIGHT_PGS.md)，支持 GRCh37 的 955,806 个非零权重位点和 GRCh38 的独立 251 位点模型。缺少合格分型时仅显示覆盖和范围，不换算厘米。瞳色提供 EUREYE 欧洲队列对照和[中国实测研究与本地校准工具](docs/IRIS_CN.md)，尚无内置中国实测校准曲线。[亲子比对](docs/USER_GUIDE.md#亲子比对与本地-pdf)支持双人或三人统计和本地 PDF。可选用[人群频率库](docs/USER_GUIDE.md#亲权指数与频率库)查看逐位点亲权指数。GD21 和 GD22 提供累计指数，GD110 另列预选 GD22 子集的累计指数，不累乘全部 110 项。可查询[26 个队列的真实分相汇总](docs/PHASED.md)，使用四项计数均为正的位点对研究[双位点连锁与重组](docs/FREQUENCIES.md#双位点连锁研究)，或在有获授权且完整的自备汇总表和对应图谱时使用[GD110 全面板联合模型](docs/FREQUENCIES.md#gd110-全面板联合模型)分析 88 组相邻位点。均为研究预览，不能确认或排除亲子关系，不能用于医疗或司法鉴定。
+在[个人变异档案](docs/USER_GUIDE.md#个人变异档案与收藏)中分样本筛选变异、收藏基因和编写本地笔记。质控概览新增交互式环形图。[个人位点分析](docs/USER_GUIDE.md#个人遗传特征位点)涵盖 ABO、发色、瞳色、发质、耳垢类型、成年乳糖酶活性、身高、肤色和酒精代谢。可单独授权[研究估计](docs/TRAIT_MODELS.md)，或从一个已授权档案生成九项综合 PDF，合计 24 个不同位点。可查看[四位点身高差值与三位点皮肤明度](docs/POLYGENIC.md)。另有[东亚身高多基因研究评分](docs/HEIGHT_PGS.md)，支持 GRCh37 的 955,806 个非零权重位点和 GRCh38 的独立 251 位点模型。缺少合格分型时仅显示覆盖和范围，不换算厘米。完整评分可用[经授权的实测汇总表进行本地成年身高校准](docs/HEIGHT_PGS.md#本地成年身高校准)，未内置人口换算系数。瞳色提供 EUREYE 欧洲队列对照和[中国实测研究与本地校准工具](docs/IRIS_CN.md)，尚无内置中国实测校准曲线。[亲子比对](docs/USER_GUIDE.md#亲子比对与本地-pdf)支持双人或三人统计和本地 PDF。可选用[人群频率库](docs/USER_GUIDE.md#亲权指数与频率库)查看逐位点亲权指数。GD21 和 GD22 提供累计指数，GD110 另列预选 GD22 子集的累计指数，不累乘全部 110 项。可查询[26 个队列的真实分相汇总](docs/PHASED.md)，使用四项计数均为正的位点对研究[双位点连锁与重组](docs/FREQUENCIES.md#双位点连锁研究)，或在有图谱和完整授权资料时，选择严格模式或仅限内置表的[零计数敏感性分析](docs/PHASED.md#零计数敏感性分析)，使用[GD110 全面板联合模型](docs/FREQUENCIES.md#gd110-全面板联合模型)分析 88 组相邻位点。均为研究预览，不能确认或排除亲子关系，不能用于医疗或司法鉴定。
 
 Research preview. Explore indexed variants by profile, keep local notes, inspect chromosome rings and learn about inherited traits. Consent-gated pair and trio summaries support PDF export. No parentage determination or personal trait prediction.
 

@@ -238,3 +238,5 @@ pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build
 #38 已合并为 e2ddbe0。前后端一同更新，无数据库迁移。验证两份实际压缩包时把 GD_TEST_RECOMBINATION 指向含 plink.GRCh37.map.zip 和 plink.GRCh38.map.zip 的测试目录。不要提交压缩包、参考序列、个体档案、汇总输入或用户报告。地图请求与样本请求分离，离线只读本地投影。九项 PDF 新增 polygenic 显式授权。眼睛颜色本地分段对照独立于欧洲表。[操作](USER_GUIDE.md) · [联合模型](FREQUENCIES.md) · [评分](POLYGENIC.md) · [验证](INCREMENTAL.md)。
 
 合并 #39 到 d89129b 后，加入[分相快照](PHASED.md)、[中国瞳色研究与本地校准](IRIS_CN.md)和[独立身高模型](HEIGHT_PGS.md)。不需要数据库迁移。不随安装包分发权重。维护者更换数据前须复核参考方向、模型许可、摘要与三份说明中的验收条件。
+
+合并 #40 到 c48b2ad 后，本轮升级工作台、导航、搜索与移动端，加入内置 GD110 零计数敏感性研究和独立的本地成年身高校准。前后端需同步更新，无数据库迁移。正式版本仍为 0.1.3。参见[验收记录](INCREMENTAL.md#工作台与研究工具更新)。
