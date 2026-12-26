@@ -240,6 +240,10 @@ Search local GTF annotations, inspect transcripts and exons in IGV.js, browse a 
 
 ### 染色体概览与个人变异汇总
 
+在[个人变异档案](docs/USER_GUIDE.md#个人变异档案与收藏)中分样本筛选变异、收藏基因和编写本地笔记。质控概览新增交互式环形图。「遗传特征」提供血型、发色、眼睛颜色和发质科普。[亲子比对](docs/USER_GUIDE.md#亲子比对与本地-pdf)支持经授权的双人位点共享统计、三人遗传一致性检查和本地 PDF 导出。均为研究预览，不能确认或排除亲子关系，不能预测个人特征或用于司法鉴定。
+
+Research preview. Explore indexed variants by profile, keep local notes, inspect chromosome rings and learn about inherited traits. Consent-gated pair and trio summaries support PDF export. No parentage determination or personal trait prediction.
+
 从「一键分析与质控」展开[染色体概览](docs/USER_GUIDE.md#染色体概览与个人变异汇总)，查看平均深度、覆盖广度和可选 VCF 记录密度，按需扫描局部低覆盖区。进入浏览器后，可为匹配的参考一键安装经校验的 GENCODE 推荐版。搜索基因可查看转录本，选择单样本 VCF 后可按完整基因跨度汇总符合条件的变异。仅供研究。
 
 Development preview. Install pinned GENCODE CHR annotations, inspect gene details and summarize single-sample VCF calls locally. Open the chromosome map from a completed QC report to scan local windows. [Synthetic examples and limitations](docs/INCREMENTAL.md).

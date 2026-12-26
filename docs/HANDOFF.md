@@ -212,3 +212,7 @@ pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build
 | #5 | 发布 v0.1.1 |
 
 更完整的变更见 [CHANGELOG.md](../CHANGELOG.md)。构建和发布**不需要任何 Secret**；只有将来启用签名时才需要配置 SignPath 的两项（见 5.1）。
+
+## 本地研究预览
+
+#33 合并到 c0a39cf，main 的 CI、代码扫描和 Packages 已通过。后续档案迁移 003 会更新本地数据库，试用前备份应用数据，旧版不读取较新 schema。不要把用户数据库或报告放入仓库。个人档案与亲子比对独立授权。测试时用合成样本并安装 samtools、BCFtools。参阅[验证矩阵](INCREMENTAL.md)和[研究边界](USER_GUIDE.md#亲子比对与本地-pdf)。未做真实人群验证，禁止从共享计数推断身份或亲子概率。
