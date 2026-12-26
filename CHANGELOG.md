@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Preview local BAM/CRAM short-read realignment with Minimap2 2.31 and samtools. Verify source M5 and primary counts, sort and validate a new BAM, and publish its CSI alongside it.
+- Add explicit GRCh37 ↔ GRCh38 Ensembl chain downloads for VCF liftover. Check fixed SHA-256 digests, direction and primary sequence identities. Reuse verified files offline.
+
 - Normalize sequence VCFs with BCFtools. Optionally split multiallelic sites or atomize complex substitutions. Verify reference digests, REF, sorting and CSI.
 - Add local Picard 3.5.0 VCF liftover with source and target FASTA checks, an explicit chain, rejected records and count reconciliation. Both workflows are experimental.
 
