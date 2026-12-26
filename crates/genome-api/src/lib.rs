@@ -204,6 +204,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/jobs/{id}/events", get(h::job_events))
         .route("/jobs/{id}/cancel", post(h::cancel_job))
         .route("/jobs/{id}/retry", post(h::retry_job))
+        .route("/jobs/{id}/checkpoint", delete(h::discard_checkpoint))
         .route("/jobs/{id}/reports", get(h::job_reports))
         .route("/reports/{id}/content", get(h::report_content))
         .route("/tools/catalog", get(h::tools_catalog))

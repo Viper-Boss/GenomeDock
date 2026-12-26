@@ -58,7 +58,9 @@ async fn cram_workflow_end_to_end() {
         .unwrap();
     let md5s: Vec<String> = digests.iter().map(|d| d.md5.clone()).collect();
     let sam = tmp.path().join("s.sam");
-    std::fs::write(&sam, paired_sam(&contigs, &md5s, 300, &mut rng)).unwrap();
+    let mut reads = paired_sam(&contigs, &md5s, 300, &mut rng);
+    reads.push_str("unaligned\t4\t*\t0\t0\t*\t*\t0\t0\tACGT\tIIII\n");
+    std::fs::write(&sam, reads).unwrap();
     let tools = Tools {
         samtools: samtools.clone(),
         bgzip: None,
@@ -262,6 +264,83 @@ async fn cram_workflow_end_to_end() {
         .into_iter()
         .find(|x| x.display_name == "WGS_30x_sample.bam")
         .expect("output registered");
+    // Simulate a failed publish, then resume and repair just one corrupted part.
+    for (source, kind, name, index) in [
+        (&f, JobKind::CramToBam, "segments.bam", "segments.bam.bai"),
+        (&bam_rec, JobKind::BamToCram, "segments.cram", "segments.cram.crai"),
+    ] {
+        let blocker = data.join(index);
+        if kind == JobKind::CramToBam {
+            let cancel = jobs::create(
+                &app,
+                CreateJobRequest {
+                    kind,
+                    file_id: Some(source.id.clone()),
+                    resumable: true,
+                    output_name: Some("discard.bam".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            let session = app
+                .cfg
+                .private_dir()
+                .join(cancel.params["checkpoint_id"].as_str().unwrap());
+            assert!(jobs::discard(&app, &cancel.id).await.is_err());
+            for _ in 0..1000 {
+                if session.join("0.sha256").exists() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(3)).await;
+            }
+            jobs::cancel(&app, &cancel.id).await.unwrap();
+            assert_eq!(wait_job(&app, &cancel.id).await.state, JobState::Cancelled);
+            assert!(!data.join("discard.bam").exists());
+            assert!(session.join("0.sha256").exists());
+            jobs::discard(&app, &cancel.id).await.unwrap();
+            assert!(!session.exists());
+        }
+        std::fs::write(&blocker, b"keep").unwrap();
+        let job = jobs::create(
+            &app,
+            CreateJobRequest {
+                kind,
+                file_id: Some(source.id.clone()),
+                reference_id: Some(good_ref.id.clone()),
+                output_name: Some(name.into()),
+                resumable: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let first = wait_job(&app, &job.id).await;
+        assert_eq!(first.state, JobState::Failed);
+        assert!(!data.join(name).exists());
+        assert_eq!(std::fs::read(&blocker).unwrap(), b"keep");
+        let root = app
+            .cfg
+            .private_dir()
+            .join(first.params["checkpoint_id"].as_str().unwrap());
+        assert!(
+            root.join("1.sha256").is_file(),
+            "{:?} {:?} {:?}",
+            first.error_code,
+            first.error_message,
+            first.stage
+        );
+        std::fs::write(root.join("1.sha256"), "corrupt").unwrap();
+        std::fs::remove_file(blocker).unwrap();
+        let resumed = jobs::retry(&app, &first.id).await.unwrap();
+        let done = wait_job(&app, &resumed.id).await;
+        assert_eq!(done.state, JobState::Completed, "{:?}", done.error_message);
+        let result = done.result.unwrap();
+        assert_eq!(result["checkpoint"]["reused"], 1);
+        assert_eq!(result["checkpoint"]["records"], 1201);
+        assert!(data.join(index).exists());
+        assert!(!root.exists());
+    }
     let cov = jobs::create(
         &app,
         CreateJobRequest {

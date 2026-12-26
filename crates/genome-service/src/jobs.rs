@@ -12,9 +12,11 @@
 //!   result passed `samtools quickcheck`;
 //! * on failure or cancellation only this job's `.part` files are removed.
 
+mod checkpoint;
 use crate::events::Event;
 use crate::settings::{PerformanceSettings, StorageSettings, KEY_PERFORMANCE, KEY_STORAGE};
 use crate::App;
+pub use checkpoint::discard;
 use genome_core::format::FileFormat;
 use genome_core::model::{FileRecord, Job, JobKind, JobState, ProgressKind, QuickcheckStatus, ValidationStatus};
 use genome_core::paths::{part_path, redact_path};
@@ -43,6 +45,9 @@ pub struct CreateJobRequest {
     pub output_dir: Option<String>,
     pub output_name: Option<String>,
     pub threads: Option<u32>,
+    pub resumable: bool,
+    #[serde(skip_deserializing)]
+    pub checkpoint_id: Option<String>,
     pub create_index: Option<bool>,
     pub quickcheck_after: Option<bool>,
     pub csi: Option<bool>,
@@ -72,6 +77,8 @@ impl Default for CreateJobRequest {
             output_dir: None,
             output_name: None,
             threads: None,
+            resumable: false,
+            checkpoint_id: None,
             create_index: None,
             quickcheck_after: None,
             csi: None,
@@ -620,6 +627,22 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
         }
     }
 
+    if req.resumable {
+        if !matches!(req.kind, JobKind::CramToBam | JobKind::BamToCram)
+            || !matches!(f.format, Bam | Cram)
+            || f.sort_order.as_deref() != Some("coordinate")
+        {
+            return Err(AppError::invalid(
+                "断点模式需要按坐标排序的 BAM 或 CRAM",
+                "Checkpoints require coordinate-sorted BAM or CRAM",
+            ));
+        }
+        params["checkpoint_id"] = json!(req.checkpoint_id.clone().unwrap_or_else(genome_storage::new_id));
+        params["quickcheck_after"] = json!(true);
+        if req.checkpoint_id.is_none() {
+            check_space(app, &app.cfg.private_dir(), estimate_output(req.kind, &f)).await?;
+        }
+    }
     if let Some(out) = &output {
         if req.kind.produces_output() {
             check_space(
@@ -735,6 +758,7 @@ pub async fn retry(app: &Arc<App>, id: &str) -> AppResult<Job> {
     }
     let mut req: CreateJobRequest = serde_json::from_value(job.params["request"].clone()).unwrap_or_default();
     req.client_request_id = None;
+    req.checkpoint_id = job.params["checkpoint_id"].as_str().map(String::from);
     if job.kind == JobKind::ReferenceImport {
         req.source_path = job.params["source_path"].as_str().map(String::from);
         req.checksum_algo = job.params["checksum_algo"].as_str().map(String::from);
@@ -1433,8 +1457,24 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
                 JobKind::BamToSam => tools.to_sam(&input, reference.as_deref(), &part, threads),
                 _ => tools.sam_to_bam(&input, &part, threads),
             };
-            ctx.run_tools(vec![cmd], "converting", Some(input.clone()), vec![part.clone()])
-                .await?;
+            let checkpoint = if ctx.job.params["checkpoint_id"].is_string() {
+                Some(
+                    checkpoint::convert(
+                        ctx,
+                        &tools,
+                        &input,
+                        reference
+                            .as_deref()
+                            .ok_or_else(|| AppError::new(ErrorCode::ReferenceMissing))?,
+                        &part,
+                    )
+                    .await?,
+                )
+            } else {
+                ctx.run_tools(vec![cmd], "converting", Some(input.clone()), vec![part.clone()])
+                    .await?;
+                None
+            };
             ctx.check_cancel()?;
             ctx.set_state(JobState::Verifying, "verifying").await?;
             if ctx.flag("quickcheck_after") {
@@ -1483,6 +1523,10 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
                 batch.push((temp.as_path(), index.as_path()));
             }
             publish_batch(&batch)?;
+            if let Some(cp) = checkpoint {
+                result["checkpoint"] =
+                    json!({"reused":cp.reused,"total":cp.total,"records":cp.records,"cleaned":cp.clear().is_ok()});
+            }
             // Register the new output so it appears in the file list.
             // (registration also matches it against verified references)
             if let Ok(rec) = crate::files::register(app, &out.to_string_lossy(), false).await {

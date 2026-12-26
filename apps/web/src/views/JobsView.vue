@@ -86,6 +86,13 @@ async function cancel() {
     app.fail(e)
   }
 }
+async function discardCheckpoint() {
+  if (!job.value || !confirm(locale.value === 'en' ? 'Delete saved segments for this conversion and all retries?' : '清除本次转换及其重试任务共用的分段？之后需从头转换。')) return
+  try {
+    await api.del('/api/v1/jobs/' + job.value.id + '/checkpoint')
+    app.toast(locale.value === 'en' ? 'Checkpoints deleted' : '断点已清除', 'ok')
+  } catch (e) { app.fail(e) }
+}
 async function retry() {
   if (!job.value) return
   try {
@@ -130,9 +137,11 @@ async function retry() {
           <JobProgress :job="job" />
           <div class="row wrap">
             <button v-if="active" class="btn sm danger" @click="cancel"><Square :size="14" />{{ t('common.cancel') }}</button>
-            <button v-if="['failed', 'cancelled', 'interrupted'].includes(job.state)" class="btn sm" @click="retry"><RotateCcw :size="14" />{{ t('common.retry') }}</button>
+            <button v-if="['failed', 'cancelled', 'interrupted'].includes(job.state)" class="btn sm" @click="retry"><RotateCcw :size="14" />{{ job.params?.checkpoint_id ? (locale === 'en' ? 'Resume / retry' : '继续转换 / 重试') : t('common.retry') }}</button>
+            <button v-if="!active && job.params?.checkpoint_id && !job.result?.checkpoint?.cleaned" class="btn sm danger" @click="discardCheckpoint">{{ locale === 'en' ? 'Discard checkpoints' : '清除断点' }}</button>
             <button v-for="rep in reports" :key="rep.id" class="btn sm primary" @click="openReport = rep"><FileText :size="14" />{{ t('tools.viewReport') }}: {{ rep.title }}</button>
           </div>
+          <div v-if="job.result?.checkpoint" class="small muted">{{ locale === 'en' ? 'Verified segments reused' : '已复用校验通过的分段' }} {{ job.result.checkpoint.reused }} / {{ job.result.checkpoint.total }}</div>
           <QualitySummary :job="job" />
           <dl class="kv">
             <dt>ID</dt><dd class="mono small">{{ job.id }}</dd>

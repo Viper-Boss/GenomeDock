@@ -480,6 +480,11 @@ pub async fn cancel_job(State(s): State<ApiState>, Path(id): Path<String>) -> Ap
     Ok(Json(jobs::cancel(&s.app, &id).await?))
 }
 
+pub async fn discard_checkpoint(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<Value> {
+    jobs::discard(&s.app, &id).await?;
+    Ok(Json(json!({"ok":true})))
+}
+
 pub async fn retry_job(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<genome_core::model::Job> {
     Ok(Json(jobs::retry(&s.app, &id).await?))
 }
