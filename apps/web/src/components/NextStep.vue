@@ -37,12 +37,12 @@ const cram = computed(() => file.value?.format === 'cram')
         <option v-for="f in files" :key="f.id" :value="f.id">{{ f.display_name }}</option>
       </select>
       <span class="spacer"/>
-      <router-link class="btn sm" to="/files?import=1">{{ l('导入本机文件或 NAS 目录','Import files or a NAS folder') }}</router-link>
+      <router-link class="btn sm" to="/files">{{ l('全部文件','All files') }}</router-link>
     </div>
-    <p v-if="!file">{{ l('先选择数据。识别格式后再决定是否转换或质控，原件保留在原处。','Choose data to identify its format. Originals stay in place. No automatic conversion.') }}</p>
+    <p v-if="!file">{{ l('先导入本机文件或 NAS 目录。识别格式后再决定是否转换或质控，原件保留在原处。','Choose data to identify its format. Originals stay in place. No automatic conversion.') }}</p>
     <p v-else-if="!file.exists || failed" role="alert">{{ l('无法读取，请检查目录权限或重新导入。','Check folder access or import again.') }}</p>
     <template v-else>
-      <div class="row wrap small muted">
+      <div class="row wrap small muted meta">
         <b class="tag">{{ file.format.toUpperCase() }}</b>{{ bytes(file.byte_size) }}
         <span>{{ l('样本','Sample') }} · {{ samples || '—' }}</span>
         <span>{{ l('实测深度','Measured depth') }} · {{ file.computed_depth == null ? '—' : file.computed_depth.toFixed(1)+'×' }}</span>
@@ -57,13 +57,15 @@ const cram = computed(() => file.value?.format === 'cram')
           <router-link v-if="!exact" class="btn primary" to="/references">{{ l('导入参考','Import reference') }}</router-link>
           <router-link v-if="!cram || exact" class="btn" :to="{path:'/convert', query:{file:file.id,kind:cram?'cram_to_bam':'bam_to_cram'}}">{{ cram ? l('解压为 BAM','Decode to BAM') : l('压缩为 CRAM','Encode to CRAM') }}</router-link>
           <router-link v-if="!cram || exact" class="btn" :to="{path:'/convert',query:{file:file.id,kind:'to_fastq'}}">{{ l('提取 FASTQ','Extract FASTQ') }}</router-link>
+          <router-link v-if="!cram || exact" class="btn" :to="{path:'/tools',query:{file:file.id,kind:'coverage'}}">{{ l('查看覆盖度','Measure depth') }}</router-link>
           <router-link class="btn" :to="{path:'/tools',query:{file:file.id,kind:'quickcheck'}}">{{ l('检查文件完整性','Check file integrity') }}</router-link>
         </div>
         <small class="muted">{{ l('BAM 保存比对结果。提取 FASTQ 不能还原已丢失的读段、质量值或仪器信息。','BAM stores alignments. FASTQ extraction cannot recover lost reads, qualities or instrument metadata.') }}</small>
       </template>
       <div v-else>
         <router-link v-if="file.format.startsWith('vcf')" class="btn" to="/vcf">{{ l('查看变异文件','Inspect variants') }}</router-link>
-        <router-link v-else class="btn" :to="{path:'/tools',query:{file:file.id}}">{{ l('查看数据质量 · 选择 SeqKit','Review data quality · Select SeqKit') }}</router-link>
+        <router-link v-else-if="file.format.startsWith('fast')" class="btn" :to="{path:'/tools',query:{file:file.id}}">{{ l('查看数据质量 · 选择 SeqKit','Review data quality · Select SeqKit') }}</router-link>
+        <router-link v-else class="btn" :to="{path:'/files',query:{open:file.id}}">{{ l('查看文件详情','View file details') }}</router-link>
       </div>
       <details v-if="align || file.format.startsWith('vcf')" class="small muted">
         <summary>{{ l('转换参考版本 · 暂不支持','Change reference assembly · Unavailable') }}</summary>
@@ -75,5 +77,6 @@ const cram = computed(() => file.value?.format === 'cram')
 <style scoped>
 .guide { padding: 20px; overflow-wrap: anywhere; min-width: 0 }
 .guide select { max-width: min(100%, 26rem); width: auto }
+.meta {gap:10px 16px;line-height:1.6}
 .guide summary { cursor: pointer }
 </style>

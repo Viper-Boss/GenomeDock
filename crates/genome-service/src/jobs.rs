@@ -371,6 +371,7 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
     });
 
     if req.kind == JobKind::ToolInstall {
+        let _permit = app.online().await?;
         let tid = req
             .tool_id
             .clone()
@@ -932,7 +933,14 @@ impl Ctx {
                 all.push(summary);
                 all.join("\n")
             };
-            let tools = json!(self.app.engines.read().await.clone());
+            let engines = self.app.engines.read().await;
+            let tools = json!({
+                "samtools":{"version":engines.samtools.version},
+                "bcftools":{"version":engines.bcftools.version},
+                "bgzip":{"version":engines.bgzip.version},
+                "tabix":{"version":engines.tabix.version}
+            });
+            drop(engines);
             let id = self.job.id.clone();
             let _ = self
                 .app
@@ -1063,7 +1071,7 @@ pub(crate) fn publish_batch(files: &[(&Path, &Path)]) -> AppResult<()> {
 fn spawn_run(app: Arc<App>, id: String) {
     tokio::spawn(async move {
         if let Err(e) = run(app, id.clone()).await {
-            tracing::error!(job = %id, error = %e, "job runner failed");
+            tracing::error!(job = %id, code = %e.code.as_str(), "job runner failed");
         }
     });
 }
@@ -1155,10 +1163,7 @@ async fn run(app: Arc<App>, id: String) -> AppResult<()> {
         }
         Err(Fail::Error(e)) => {
             let code = e.code.as_str().to_string();
-            let msg = match &e.detail {
-                Some(d) => format!("{} / {} ({d})", e.message_zh, e.message_en),
-                None => format!("{} / {}", e.message_zh, e.message_en),
-            };
+            let msg = format!("{} / {}", e.message_zh, e.message_en);
             app.db
                 .call(move |c| {
                     store::set_error(c, &jid, &code, &msg)?;
@@ -1327,7 +1332,7 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
                 "passed": passed,
                 "note_zh": "基本结构检查，不代表整份文件完全无损",
                 "note_en": "Basic structural check only; does not prove the whole file is intact",
-                "messages": out.stderr_tail,
+                "exit_code": out.code,
             }))
         }
         JobKind::Index | JobKind::Faidx => {

@@ -215,7 +215,7 @@ const en: Shape<typeof zh> = {
     disclaimer: 'For personal data management and format processing only. No medical diagnosis or advice.',
   },
   usage: {
-    title: 'Anonymous usage statistics (NKN blockchain)', address: 'This device\'s NKN address', desc: 'On first start a random NKN identity is created locally (no personal data). It is on by default: the app checks in every 24 hours by subscribing to 3 topics on the NKN blockchain that expire after 2 / 31 / 91 days, which yields the number of users in the last 24 hours / 30 days / 90 days. You can turn it off at any time.',
+    title: 'Anonymous usage statistics (NKN blockchain)', address: 'This device\'s NKN address', desc: 'On first start a random NKN identity is created locally (no personal data). When enabled, the app checks in every 24 hours by subscribing to 3 topics on the NKN blockchain that expire after 2 / 31 / 91 days, which yields the number of users in the last 24 hours / 30 days / 90 days. You can turn it off at any time.',
     sends: 'Published: this device\'s NKN public key and the topic names. Never sent: genome data, file names, paths, hardware information.', lastSigned: 'Last check-in', nextSign: 'Next check-in',
     counts: 'On-chain counts', updated: 'Updated', enable: 'Turn on', disable: 'Turn off', notDecided: 'Not decided', error: 'Last error', refresh: 'Refresh',
     note: 'Counts come from NKN on-chain subscriptions; expiry is converted at 20 s per block and is approximate. Anyone can subscribe to public topics, so treat the numbers as indicative.',
@@ -232,7 +232,7 @@ const en: Shape<typeof zh> = {
   onboard: {
     welcome: 'Welcome to GenomeDock', privacyTitle: 'Privacy promise', p1: 'Your genome data is processed only on this device/NAS; nothing personal is uploaded.',
     p2: 'Original sequencing files are registered read-only and are never moved, modified or deleted.', p3: 'Network actions (downloading references, optional anonymous stats) are always announced.',
-    dirsTitle: 'Data folders', enginesTitle: 'Engine check', statsTitle: 'Anonymous usage statistics', statsAsk: 'Anonymous user counting is on by default and helps the author see how many people use GenomeDock. Turn it off here if you prefer; you can change it any time in Settings → Privacy & stats.',
+    dirsTitle: 'Data folders', enginesTitle: 'Engine check', statsTitle: 'Anonymous usage statistics', statsAsk: 'Choose whether to participate in NKN usage statistics. Finishing without a choice leaves statistics off. You can change this in Settings.',
     finish: 'Get started', ready: 'Ready', missing: 'Missing',
   },
   sponsor: {

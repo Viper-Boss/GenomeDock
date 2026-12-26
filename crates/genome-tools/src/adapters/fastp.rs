@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Viper-Boss and GenomeDock contributors
 
-//! fastp FASTQ QC/filtering adapter (MIT). Generates cleaned FASTQ + interactive HTML report.
+//! fastp FASTQ QC/filtering adapter (MIT). Generates cleaned FASTQ + static HTML report.
 
 use crate::adapter::{
     get_bool, get_u64, part_keep_ext, strip_genome_stem, AdapterContext, AdapterInput, ParamKind, ParamSpec,
@@ -22,8 +22,7 @@ impl ToolAdapter for FastpQc {
             tier: ToolTier::Native,
             category: "qc".into(),
             description_zh: "FASTQ 自动去接头、低质量过滤，并生成可交互单文件 HTML 质控报告。".into(),
-            description_en: "FASTQ adapter trimming, quality filtering and interactive single-file HTML QC report."
-                .into(),
+            description_en: "FASTQ adapter trimming, quality filtering and static HTML QC report.".into(),
             input_formats: vec!["fastq".into(), "fastq_gz".into()],
             second_input: Some(SecondInputSpec {
                 label_zh: "R2 配对文件（可选，双端测序）".into(),
@@ -31,7 +30,7 @@ impl ToolAdapter for FastpQc {
                 formats: vec!["fastq".into(), "fastq_gz".into()],
                 required: false,
             }),
-            output_summary_zh: "质控后 FASTQ.gz + HTML 交互质控报告 + JSON 摘要".into(),
+            output_summary_zh: "质控后 FASTQ.gz + HTML 静态质控报告 + JSON 摘要".into(),
             output_summary_en: "Cleaned FASTQ.gz + HTML QC report + JSON summary".into(),
             produces_html_report: true,
             cost: "high".into(),

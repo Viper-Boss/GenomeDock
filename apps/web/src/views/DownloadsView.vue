@@ -169,6 +169,7 @@ const mbps = (v: number) => +(v / 1024 / 1024).toFixed(2)
 
 <template>
   <div class="page">
+    <router-link v-if="app.usage?.offline" class="notice small" to="/settings?tab=privacy">{{ locale==='en' ? 'Offline · Privacy settings' : '已离线 · 隐私设置' }} →</router-link>
     <div class="cols">
       <div class="stack" style="min-width: 0">
         <section class="card">
@@ -216,7 +217,7 @@ const mbps = (v: number) => +(v / 1024 / 1024).toFixed(2)
               </div>
               <div class="da">
                 <button v-if="['active', 'waiting', 'seeding'].includes(d.status)" class="btn sm icon-only" :title="t('common.pause')" @click="act(d, 'pause')"><Pause :size="15" /></button>
-                <button v-else-if="['paused', 'error'].includes(d.status)" class="btn sm icon-only" :title="t('common.resume')" @click="act(d, 'resume')"><Play :size="15" /></button>
+                <button v-else-if="['paused', 'error'].includes(d.status)" class="btn sm icon-only" :title="t('common.resume')" :disabled="app.usage?.offline" @click="act(d, 'resume')"><Play :size="15" /></button>
                 <button class="btn sm icon-only" :title="t(isFinished(d) ? 'dl.deleteDownload' : 'dl.cancelDownload')" :aria-label="t(isFinished(d) ? 'dl.deleteDownload' : 'dl.cancelDownload')" @click="askRemove(d)"><Trash2 v-if="isFinished(d)" :size="15" /><X v-else :size="15" /></button>
               </div>
             </div>
@@ -283,8 +284,8 @@ const mbps = (v: number) => +(v / 1024 / 1024).toFixed(2)
             <input type="file" accept=".torrent,application/x-bittorrent" hidden @change="onTorrent" />
           </label>
           <div v-if="addError" class="notice err small">{{ addError }}</div>
-          <button class="btn primary block" :disabled="busy || (!link.trim() && !torrent)" @click="add"><Download :size="16" />{{ t('dl.startNow') }}</button>
-          <template v-if="thunder">
+          <button class="btn primary block" :disabled="app.usage?.offline || busy || (!link.trim() && !torrent)" @click="add"><Download :size="16" />{{ t('dl.startNow') }}</button>
+          <template v-if="thunder && !app.usage?.offline">
             <button class="btn block" :disabled="!link.trim() || link.startsWith('magnet')" @click="sendToThunder"><Zap :size="16" />{{ t('dl.thunder') }}</button>
             <span class="small faint">{{ t('dl.thunderTip') }}</span>
           </template>
@@ -306,7 +307,7 @@ const mbps = (v: number) => +(v / 1024 / 1024).toFixed(2)
             <span class="spacer" />
             <span v-if="c.local_status === 'verified'" class="tag ok">✓</span>
             <button v-else-if="c.download_id" class="btn sm" @click="router.push('/downloads')">{{ t('refs.downloading') }}</button>
-            <button v-else class="btn sm primary" @click="download(c)">{{ t('refs.download') }}</button>
+            <button v-else class="btn sm primary" :disabled="app.usage?.offline" @click="download(c)">{{ t('refs.download') }}</button>
           </div>
         </section>
       </div>

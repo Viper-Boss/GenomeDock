@@ -16,13 +16,12 @@ const router = useRouter()
 const app = useApp()
 const step = ref(0)
 const info = ref<any>(null)
-// anonymous statistics are on by default; the user may switch them off here
-const decided = ref<boolean>(true)
+const decided = ref(false)
 
 onMounted(async () => {
   try {
     info.value = await api.get('/api/v1/onboarding')
-    decided.value = info.value.usage_stats_enabled !== false
+    decided.value = !!app.usage?.decided && app.usage.enabled === true
   } catch (e) {
     app.fail(e)
   }
@@ -30,7 +29,7 @@ onMounted(async () => {
 
 async function finish() {
   try {
-    await api.post('/api/v1/onboarding', { usage_stats_enabled: decided.value, language: locale.value, theme: app.theme })
+    await api.post('/api/v1/onboarding', { usage_stats_enabled: app.usage?.offline ? false : decided.value, language: locale.value, theme: app.theme })
     app.onboardingDone = true
     router.replace('/')
   } catch (e) {

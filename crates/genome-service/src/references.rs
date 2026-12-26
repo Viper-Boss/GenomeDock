@@ -300,6 +300,7 @@ pub async fn catalog(app: &App, live: bool) -> AppResult<Vec<CatalogEntry>> {
     let downloads = app.db.call(|c| genome_storage::downloads::list(c, "all")).await?;
     let mut out = Vec::new();
     let sizes = if live {
+        let _permit = app.online().await?;
         futures_join(m.resources.iter().map(|r| r.url.clone()).collect()).await
     } else {
         vec![Err("not requested".to_string()); m.resources.len()]
@@ -326,15 +327,7 @@ pub async fn catalog(app: &App, live: bool) -> AppResult<Vec<CatalogEntry>> {
 }
 
 async fn futures_join(urls: Vec<String>) -> Vec<Result<u64, String>> {
-    let handles: Vec<_> = urls
-        .into_iter()
-        .map(|u| tokio::spawn(async move { head_size(&u).await }))
-        .collect();
-    let mut out = Vec::new();
-    for h in handles {
-        out.push(h.await.unwrap_or_else(|e| Err(e.to_string())));
-    }
-    out
+    futures_util::future::join_all(urls.iter().map(|u| head_size(u))).await
 }
 
 /// True if `path` lies inside the public resources directory (the only

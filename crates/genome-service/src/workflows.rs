@@ -202,6 +202,9 @@ pub async fn start(app: &Arc<App>, req: StartWorkflowRequest) -> AppResult<Workf
 
 pub async fn cancel(app: &App, id: &str) -> AppResult<WorkflowRecord> {
     let wf = get(app, id).await?;
+    if !matches!(wf.state, WorkflowState::Pending | WorkflowState::Running) {
+        return Err(AppError::new(ErrorCode::Conflict));
+    }
     for s in &wf.steps {
         if s.state == WorkflowState::Running {
             if let Some(jid) = &s.job_id {
@@ -229,6 +232,23 @@ pub async fn resume(app: &Arc<App>, id: &str) -> AppResult<WorkflowRecord> {
             "只有失败或已取消的流水线可以继续运行",
             "Only failed or cancelled workflows can be resumed",
         ));
+    }
+    if app
+        .workflow_tasks
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(id)
+        .is_some_and(|task| !task.is_finished())
+    {
+        return Err(AppError::new(ErrorCode::Conflict)
+            .with_messages("上次运行仍在退出，请稍后继续", "Previous runner is still stopping"));
+    }
+    for step in &wf.steps {
+        if let Some(job) = &step.job_id {
+            if !jobs::get(app, job).await?.state.is_terminal() {
+                return Err(AppError::new(ErrorCode::Conflict));
+            }
+        }
     }
     let wid = id.to_string();
     app.db.call(move |c| store::reset_workflow_for_resume(c, &wid)).await?;
@@ -284,7 +304,11 @@ async fn submit_step_job(
 }
 
 fn spawn_runner(app: Arc<App>, wf_id: String) {
-    tokio::spawn(async move {
+    let owner = app.clone();
+    let mut tasks = owner.workflow_tasks.lock().unwrap_or_else(|e| e.into_inner());
+    tasks.retain(|_, job| !job.is_finished());
+    let key = wf_id.clone();
+    let handle = tokio::spawn(async move {
         let wid = wf_id.clone();
         let _ = app
             .db
@@ -404,4 +428,5 @@ fn spawn_runner(app: Arc<App>, wf_id: String) {
             .await;
         emit_wf(&app, &wf_id).await;
     });
+    tasks.insert(key, handle);
 }

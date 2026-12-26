@@ -131,7 +131,7 @@ function closePicker() {
                 <td><FormatTag :format="f.format" /></td>
                 <td class="num">{{ bytes(f.byte_size) }}</td>
                 <td>
-                  <span v-if="f.reference_id" class="tag ok">{{ t('refs.verified') }}</span>
+                  <span v-if="f.reference_id" class="tag">{{ locale==='en' ? 'Linked' : '已关联' }}</span>
                   <span v-else-if="f.build_guess && f.build_guess.build !== 'unknown'" class="tag warn">{{ f.build_guess.build }}?</span>
                   <span v-else-if="['cram', 'bam', 'sam'].includes(f.format)" class="tag gray">{{ t('common.unknown') }}</span>
                   <span v-else class="faint">—</span>

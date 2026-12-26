@@ -104,14 +104,19 @@ async function loadWorkflows() {
   }
 }
 
-onMounted(() => {
+function loadWorkspace() {
+  if (activeTab.value === 'research') return
   loadFiles()
   loadCatalog()
   loadWorkflows()
+}
+onMounted(loadWorkspace)
+watch(() => live.enginesTick, () => { if (activeTab.value !== 'research') loadCatalog() })
+watch(() => live.workflowsTick, () => { if (activeTab.value !== 'research') loadWorkflows() })
+watch(activeTab, (v, old) => {
+  router.replace({ query: { ...route.query, tab: v } })
+  if (old === 'research') loadWorkspace()
 })
-watch(() => live.enginesTick, loadCatalog)
-watch(() => live.workflowsTick, loadWorkflows)
-watch(activeTab, (v) => router.replace({ query: { ...route.query, tab: v } }))
 
 const eligible = (tool: Tool) => files.value.filter((f) => !tool.formats.length || tool.formats.includes(f.format))
 const eligibleForFormats = (formats: string[]) => files.value.filter((f) => f.exists && formats.includes(f.format))
@@ -191,6 +196,7 @@ function tierLabel(tier: string) {
   <div class="page">
     <div class="page-head"><div><h1>{{ t('tools.title') }}</h1><p>{{ t('tools.subtitle') }}</p></div></div>
 
+    <div class="notice small" v-if="app.usage?.offline && activeTab==='plugins'">{{ isEn ? 'Offline · Installed local tools only' : '已离线，仅可运行已安装的本地工具' }}</div>
     <div class="tabs">
       <button :class="{ active: activeTab === 'plugins' }" @click="activeTab = 'plugins'">{{ t('tools.tabPlugins') }}</button>
       <button :class="{ active: activeTab === 'builtin' }" @click="activeTab = 'builtin'">{{ t('tools.tabBuiltin') }}</button>
@@ -209,7 +215,7 @@ function tierLabel(tier: string) {
         <div class="row wrap">
           <Cpu :size="18" class="icon" />
           <b>{{ t('tools.runtimesTitle') }}</b>
-          <span class="muted small">{{ catalog.platform }} · {{ catalog.managed_dir }}</span>
+          <span class="muted small">{{ catalog.platform }}</span>
           <span class="spacer" />
           <span class="tag small">JVM -Xmx {{ catalog.backends.recommended_jvm_heap_mb }} MB</span>
           <span class="tag small" :class="catalog.backends.wsl.available ? 'ok' : ''">WSL2: {{ catalog.backends.wsl.available ? t('onboard.ready') : '—' }}</span>
@@ -228,7 +234,7 @@ function tierLabel(tier: string) {
             <button
               v-if="!rt.engine?.ok && rt.available_for_platform"
               class="btn sm primary"
-              :disabled="installingId === rt.package.id"
+              :disabled="app.usage?.offline || installingId === rt.package.id"
               @click="installPkg(rt.package.id)"
             >
               <Download :size="14" />{{ t('tools.install') }}{{ rt.size_mb ? ` (${rt.size_mb} MB)` : '' }}
@@ -251,21 +257,23 @@ function tierLabel(tier: string) {
             <dd class="row wrap"><FormatTag v-for="f in item.descriptor.input_formats" :key="f" :format="f" /></dd>
             <dt>{{ t('tools.output') }}</dt>
             <dd>{{ isEn ? item.descriptor.output_summary_en : item.descriptor.output_summary_zh }}</dd>
-            <dt>License</dt>
+            <dt>{{ isEn ? 'Installation' : '安装方式' }}</dt>
+            <dd>{{ item.available_for_platform ? item.package.version + ' · SHA-256' : (isEn ? 'Local only' : '仅本地提供') }}</dd>
+            <dt>{{ isEn ? 'Licence' : '许可证' }}</dt>
             <dd>{{ item.package.license }} <span v-if="item.descriptor.produces_html_report" class="tag ok small" style="margin-left: 6px">HTML Report</span></dd>
           </dl>
           <div class="row wrap">
             <button
               v-if="item.engine?.ok"
               class="btn primary sm"
-              @click="runningTool = item"
+              :disabled="app.usage?.offline && item.package.id === 'snpeff'" @click="runningTool = item"
             >
               <Play :size="14" />{{ t('tools.run') }}
             </button>
             <button
               v-else-if="item.available_for_platform"
               class="btn primary sm"
-              :disabled="installingId === item.package.id"
+              :disabled="app.usage?.offline || installingId === item.package.id"
               @click="installPkg(item.package.id)"
             >
               <Download :size="14" />{{ t('tools.install') }}{{ item.size_mb ? ` (${item.size_mb} MB)` : '' }}
@@ -356,11 +364,15 @@ function tierLabel(tier: string) {
 </template>
 
 <style scoped>
-.tools { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
+@media (max-width:650px) {
+  .tabs {display:grid;grid-template-columns:1fr 1fr}
+  .tabs button {padding:10px 4px;white-space:normal}
+}
+.tools { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%,320px), 1fr)); gap: 16px; }
 .tool { display: flex; flex-direction: column; gap: 10px; }
 .tool p { margin: 0; flex: 1; }
 .tool.focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
-.rt-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+.rt-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%,300px), 1fr)); gap: 12px; }
 .rt-item { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; gap: 10px; }
 .wf-steps { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
 .wf-row { border-top: 1px solid var(--border); padding-top: 10px; }

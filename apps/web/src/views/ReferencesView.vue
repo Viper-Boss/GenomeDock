@@ -93,6 +93,7 @@ function closePicker() {
 
 <template>
   <div class="page">
+    <router-link v-if="app.usage?.offline" class="notice small" to="/settings?tab=privacy">{{ locale==='en' ? 'Offline · Privacy settings' : '已离线 · 隐私设置' }} →</router-link>
     <div class="page-head">
       <div><h1>{{ t('refs.title') }}</h1><p>{{ t('refs.subtitle') }}</p></div>
       <span class="spacer" />
@@ -133,7 +134,7 @@ function closePicker() {
     </section>
 
     <template v-else>
-      <div class="row"><span class="small muted">{{ t('dl.privateNote') }}</span><span class="spacer" /><button class="btn sm" :disabled="liveLoading" @click="fetchSizes">{{ t('refs.liveSize') }}</button></div>
+      <div class="row"><span class="small muted">{{ t('dl.privateNote') }}</span><span class="spacer" /><button class="btn sm" :disabled="app.usage?.offline || liveLoading" @click="fetchSizes">{{ t('refs.liveSize') }}</button></div>
       <div class="catalog">
         <article v-for="c in catalog" :key="c.id" class="card res">
           <div class="row wrap">
@@ -157,7 +158,7 @@ function closePicker() {
             <button class="btn sm ghost" @click="openExternal(c.homepage)"><ExternalLink :size="14" /></button>
             <span v-if="c.local_status === 'verified'" class="tag ok">{{ t('refs.downloaded') }}</span>
             <button v-else-if="c.download_id" class="btn sm" @click="router.push('/downloads')"><Info :size="14" />{{ t('refs.downloading') }}</button>
-            <button v-else class="btn sm primary" @click="download(c)"><Download :size="14" />{{ t('refs.download') }}</button>
+            <button v-else class="btn sm primary" :disabled="app.usage?.offline" @click="download(c)"><Download :size="14" />{{ t('refs.download') }}</button>
           </div>
         </article>
       </div>

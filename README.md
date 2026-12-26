@@ -51,6 +51,10 @@ GenomeDock 把 **Samtools / HTSlib** 这些专业工具做成了一个图形界�
   </tr>
 </table>
 
+## 本地工作台 · 开发分支
+
+首页选文件核对参考序列、实测深度和磁盘空间，再进入转换或质控。任务中心支持导出指标摘要。需要停止外联时，到设置 → 隐私与统计打开完全离线模式（预览）。查看[操作示例](docs/USER_GUIDE.md#本地工作台)和[平台验证记录](docs/INCREMENTAL.md)。这些改动尚未随 v0.1.3 发布。
+
 ## 功能
 
 | 模块 | 说明 |
@@ -62,7 +66,7 @@ GenomeDock 把 **Samtools / HTSlib** 这些专业工具做成了一个图形界�
 | 统计与校验 | quickcheck、flagstat、stats、覆盖度（实测深度，区别于文件名里的“标称 30×”）、SHA-256 |
 | 下载管理 | aria2 引擎：HTTPS/FTP/磁力/种子；**BT + 官方 Web Seed**：用的人越多越快，没人做种时自动走官方源；每日 BT 上传配额；可选交给已安装的迅雷 |
 | 资源监控 | 类似任务管理器的 CPU / 内存 / 磁盘读写实时曲线与任务进程表，**只在任务运行时出现**，结束后自动隐藏 |
-| 使用人数统计 | 通过 **NKN 区块链**匿名统计 24 小时 / 30 天 / 90 天使用人数；**默认开启**，安装程序、首次启动向导和设置页都可以一键关闭；自动发现并缓存可直连的 NKN 节点，也可以填写自己的节点 |
+| 使用人数统计 | 选择参加后显示 24 小时 / 30 天 / 90 天 NKN 订阅地址数及更新时间。完全离线时关闭统计 |
 | 界面 | 浅色 / 深色主题，简体中文 / English，桌面与手机浏览器自适应 |
 
 ## 下载安装
@@ -78,7 +82,7 @@ GenomeDock 把 **Samtools / HTSlib** 这些专业工具做成了一个图形界�
 ## 隐私与安全
 
 - 基因数据、文件名、路径从不上传；BT 只用于公开参考数据，私人文件永不做种。
-- 唯一的后台联网是匿名使用人数统计（NKN，默认开启，安装程序/安装向导/首次启动向导/设置页均可关闭）；不检查更新、不上报崩溃、无第三方统计。
+- NKN 签到由用户选择开启。下载引擎运行时也可能产生网络流量。完全离线模式会停用两者。
 - 完整说明见 [隐私政策](docs/PRIVACY.md)。
 - 桌面版 API 只监听 `127.0.0.1` 且需要随机令牌；NAS 版必须登录（Argon2id 密码、HttpOnly Cookie、CSRF 防护、登录限速）。
 - 所有外部工具以参数数组调用（不经过 shell），输出先写 `.part` 临时文件，校验通过后才原子改名，取消/失败只清理本任务的临时文件。
@@ -202,8 +206,7 @@ GenomeDock turns Samtools / HTSlib into a desktop and NAS app for your own genom
 references over HTTPS or BitTorrent with official web seeds, convert CRAM → BAM / FASTQ, build indexes and compute
 statistics — **everything runs on your own computer or NAS**. Windows installer, fnOS packages (x86 / ARM64) and Docker
 are available on the [Releases](https://github.com/Viper-Boss/GenomeDock/releases) page. The UI is available in English
-(switch in the top bar). The only background network activity is an anonymous user count on the NKN blockchain, which you
-can decline during installation or turn off at any time; see the [privacy policy](docs/PRIVACY.md).
+(switch in the top bar). The development branch adds guided conversion and QC, opt-in NKN statistics and an application-level offline preview. See the [privacy policy](docs/PRIVACY.md).
 
 <p align="center"><img src="docs/media/screenshot-sponsor-en.webp" width="800" alt="Sponsor page"></p>
 

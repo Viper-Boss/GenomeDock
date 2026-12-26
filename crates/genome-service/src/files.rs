@@ -85,7 +85,7 @@ pub async fn read_header(app: &App, path: &Path) -> AppResult<SamHeader> {
                 "无法读取文件头，文件可能已损坏或格式不受支持",
                 "Cannot read the file header; the file may be damaged",
             )
-            .with_detail(out.stderr_tail.join("\n")));
+            .with_detail(format!("exit code {}", out.code)));
     }
     Ok(SamHeader::parse(&out.stdout_text()))
 }

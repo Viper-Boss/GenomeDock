@@ -377,6 +377,7 @@ pub(crate) async fn execute_install(ctx: &Ctx) -> FResult<Value> {
         .param_str("tool_id")
         .ok_or_else(|| AppError::invalid("缺少工具 ID", "missing tool_id"))?;
     let pkg = manifest::find_package(&pkg_id).ok_or_else(AppError::not_found)?;
+    let _permit = ctx.app.online().await?;
     let _lock = ctx.app.tool_lock.write().await;
     ctx.check_cancel()?;
     pkg.artifact_for_current_platform()
@@ -409,6 +410,11 @@ pub(crate) async fn execute_run(ctx: &Ctx) -> FResult<Value> {
         .ok_or_else(|| AppError::invalid("缺少工具 ID", "missing tool_id"))?;
     let adapter = app.adapters.get(&tool_id).ok_or_else(AppError::not_found)?;
     let desc = adapter.descriptor();
+    let _external = if desc.package_id == "snpeff" {
+        Some(app.online().await?)
+    } else {
+        None
+    };
 
     let file_id = ctx
         .param_str("file_id")
@@ -504,7 +510,7 @@ pub(crate) async fn execute_run(ctx: &Ctx) -> FResult<Value> {
     ctx.set_state(genome_core::model::JobState::Verifying, "finalizing")
         .await?;
 
-    let parsed = adapter.parse_output(&out.stdout, &out.stderr_tail, &plan);
+    let parsed = adapter.parse_output(&out.stdout, &[], &plan);
     if tool_id == "seqkit_stats" && parsed["rows"].as_array().is_none_or(Vec::is_empty) {
         return Err(AppError::new(ErrorCode::EngineFailed).into());
     }

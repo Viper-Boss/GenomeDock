@@ -32,11 +32,23 @@ const metrics = computed(() => {
   }
   return []
 })
+function exportSummary() {
+  const j = props.job
+  const tool = j.result?.tool_id || (j.kind === 'vcf_stats' ? 'bcftools' : 'samtools')
+  const version = j.result?.engine_version ?? j.tool_versions?.[tool]?.version ?? null
+  const payload = { kind: j.kind, tool, version, finished: j.finished_at, metrics: Object.fromEntries(metrics.value) }
+  const a = document.createElement('a')
+  a.download = 'GenomeDock-QC.json'
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}))
+  a.click()
+  setTimeout(()=>URL.revokeObjectURL(a.href), 1000)
+}
 </script>
 <template>
   <section v-if="metrics.length" class="card stack" style="padding:16px">
     <b>{{ l('数据质量概览','Data quality') }}</b>
     <div v-for="[label,value] in metrics" :key="label" class="row small"><span>{{ label }}</span><span class="spacer"/><b class="num">{{ value }}</b></div>
     <small class="muted">{{ l('— 表示没有可用结果。平均值不能说明每个位点都可靠，缺失不代表正常。','A dash means unavailable. Averages cannot establish reliability at each site. Missing data is inconclusive.') }}</small>
+    <button class="btn sm" @click="exportSummary">{{ l('导出指标摘要 · 不含样本名','Export metrics · No sample names') }}</button>
   </section>
 </template>

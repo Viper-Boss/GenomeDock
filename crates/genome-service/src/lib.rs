@@ -51,6 +51,9 @@ pub struct App {
     pub cfg: AppConfig,
     pub db: Db,
     pub policy: PathPolicy,
+    pub(crate) workflow_tasks: std::sync::Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
+    pub(crate) network: RwLock<()>,
+    offline: std::sync::atomic::AtomicBool,
     pub(crate) tool_lock: RwLock<()>,
     events: broadcast::Sender<Event>,
     pub engines: RwLock<EngineSet>,
@@ -112,8 +115,9 @@ impl App {
         policy
             .excluded
             .push(genome_core::paths::canonical(&cfg.managed_engines_dir())?);
+        let offline: bool = db.with(|c| genome_storage::settings::get_or_default(c, "offline"))?;
         let engines = probe_engines(&cfg).await;
-        let (backends, dynamic_engines) = probe_dynamic_and_backends(&cfg).await;
+        let (backends, dynamic_engines) = probe_dynamic_and_backends(&cfg, offline).await;
         tracing::info!(
             samtools = ?engines.samtools.version,
             aria2 = ?engines.aria2c.version,
@@ -126,6 +130,9 @@ impl App {
         let usage = usage::UsageRuntime::new(&cfg)?;
         let app = Arc::new(App {
             policy,
+            workflow_tasks: Default::default(),
+            network: RwLock::new(()),
+            offline: std::sync::atomic::AtomicBool::new(offline),
             tool_lock: RwLock::new(()),
             events: tx,
             engines: RwLock::new(engines),
@@ -147,7 +154,10 @@ impl App {
         }).await?;
         jobs::recover(&app).await?;
         jobs::spawn_monitor_loop(&app);
-        downloads::start(&app).await;
+        if !offline {
+            downloads::start(&app).await;
+        }
+        downloads::spawn_sampler(&app);
         if let Err(e) = usage::apply_installer_optout(&app).await {
             tracing::warn!(error = %e.message_en, "could not apply the installer statistics choice");
         }
@@ -183,13 +193,51 @@ impl App {
     }
 
     pub async fn reprobe_engines(&self) -> EngineSet {
+        let _guard = self.network.read().await;
         let e = probe_engines(&self.cfg).await;
-        let (b, dyn_e) = probe_dynamic_and_backends(&self.cfg).await;
+        let (b, dyn_e) = probe_dynamic_and_backends(&self.cfg, self.offline()).await;
         *self.engines.write().await = e.clone();
         *self.backends.write().await = b;
         *self.dynamic_engines.write().await = dyn_e;
         self.emit(Event::EnginesChanged);
         e
+    }
+
+    pub fn offline(&self) -> bool {
+        self.offline.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    pub async fn online(&self) -> AppResult<tokio::sync::RwLockReadGuard<'_, ()>> {
+        let permit = self.network.read().await;
+        if self.offline() {
+            return Err(
+                AppError::new(ErrorCode::Forbidden).with_messages("完全离线模式已阻止联网", "Blocked by offline mode")
+            );
+        }
+        Ok(permit)
+    }
+
+    pub async fn set_offline(self: &Arc<Self>, offline: bool) -> AppResult<usage::UsageStatus> {
+        // Never report isolation while a network operation is still in flight.
+        let _exclusive = self.network.try_write().map_err(|_| {
+            AppError::new(ErrorCode::Conflict).with_messages(
+                "联网请求仍在进行，请取消安装或稍后重试",
+                "Network request in progress. Cancel installation or retry shortly.",
+            )
+        })?;
+        if self.offline() != offline {
+            if offline {
+                usage::set_enabled(self, false).await?;
+                downloads::stop(self).await;
+            }
+            self.put_setting("offline", offline).await?;
+            self.offline.store(offline, std::sync::atomic::Ordering::SeqCst);
+            if !offline {
+                downloads::start(self).await;
+            }
+        }
+        let status = usage::status(self).await?;
+        self.emit(Event::UsageStats(serde_json::json!(status)));
+        Ok(status)
     }
 
     pub async fn get_setting<T: DeserializeOwned + Default + Send + 'static>(&self, key: &'static str) -> AppResult<T> {
@@ -249,7 +297,7 @@ pub fn total_memory_bytes() -> u64 {
     sys.total_memory()
 }
 
-async fn probe_dynamic_and_backends(cfg: &AppConfig) -> (BackendStatus, HashMap<String, EngineInfo>) {
+async fn probe_dynamic_and_backends(cfg: &AppConfig, offline: bool) -> (BackendStatus, HashMap<String, EngineInfo>) {
     let managed = cfg.managed_engines_dir();
     let backends = backend::probe_backends(&managed, &cfg.engine_dirs, total_memory_bytes()).await;
     let java_path = backends.jvm.as_ref().filter(|j| j.ok).map(|j| j.path.as_path());
@@ -268,6 +316,9 @@ async fn probe_dynamic_and_backends(cfg: &AppConfig) -> (BackendStatus, HashMap<
             continue;
         }
         let info = if let Some(jar_name) = &pkg.jar_name {
+            if offline {
+                continue;
+            }
             engine::probe_jar(&pkg.id, jar_name, Some(&managed), java_path).await
         } else {
             let arg = if pkg.id == engine::SEQKIT {

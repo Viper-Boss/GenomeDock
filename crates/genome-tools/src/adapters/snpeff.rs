@@ -149,10 +149,9 @@ impl ToolAdapter for SnpeffAnnotate {
         })
     }
 
-    fn parse_output(&self, _stdout: &[u8], stderr_tail: &[String], plan: &ToolExecutionPlan) -> Value {
+    fn parse_output(&self, _stdout: &[u8], _stderr_tail: &[String], plan: &ToolExecutionPlan) -> Value {
         json!({
-            "outputs": plan.staged_outputs.iter().map(|s| s.final_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()).collect::<Vec<_>>(),
-            "messages": stderr_tail,
+            "output_count":plan.staged_outputs.len(),
         })
     }
 }

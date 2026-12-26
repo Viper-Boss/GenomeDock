@@ -83,8 +83,8 @@ impl ToolCommand {
         for a in &self.args {
             parts.push(redact_arg(&a.to_string_lossy()));
         }
-        if let Some(f) = &self.stdout_file {
-            parts.push(format!("> {}", redact_path(f)));
+        if self.stdout_file.is_some() {
+            parts.push("> [file]".into());
         }
         parts.join(" ")
     }
@@ -93,7 +93,7 @@ impl ToolCommand {
 fn redact_arg(a: &str) -> String {
     let p = Path::new(a);
     if p.is_absolute() || a.contains('/') || a.contains('\\') {
-        redact_path(p)
+        "[file]".to_owned()
     } else {
         a.to_string()
     }
@@ -579,6 +579,6 @@ mod tests {
     fn summary_redacts_paths() {
         let c =
             ToolCommand::new("/opt/x/samtools").args(["view", "-T", "/home/me/ref/GRCh38.fa", "/home/me/data/s.cram"]);
-        assert_eq!(c.summary(), "samtools view -T …/ref/GRCh38.fa …/data/s.cram");
+        assert_eq!(c.summary(), "samtools view -T [file] [file]");
     }
 }

@@ -238,6 +238,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/engines", get(h::engines))
         .route("/engines/reprobe", post(h::reprobe))
         .route("/monitor", get(h::monitor))
+        .route("/settings/offline", put(h::offline_set))
         .route("/usage-stats", get(h::usage_status).put(h::usage_set))
         .route("/usage-stats/refresh", post(h::usage_refresh))
         .route("/usage-stats/discover", post(h::usage_discover))

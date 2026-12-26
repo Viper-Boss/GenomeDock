@@ -152,6 +152,7 @@ export interface About {
 
 export interface UsageCounts { day: number | null; month: number | null; quarter: number | null }
 export interface UsageStatus {
+  offline: boolean; decided: boolean
   address: string; public_key: string; enabled: boolean | null
   last_signed_at: string | null; next_sign_at: string | null; last_error: string | null
   counts: UsageCounts | null; counts_updated_at: string | null; counts_error: string | null

@@ -144,7 +144,6 @@ pub async fn start(app: &Arc<App>) {
             }
         }
     }
-    spawn_sampler(app);
 }
 
 pub async fn stop(app: &App) {
@@ -218,6 +217,7 @@ async fn fetch_checksum(r: &manifest::Resource) -> Option<(String, String)> {
 }
 
 pub async fn add(app: &Arc<App>, req: AddRequest) -> AppResult<DownloadRecord> {
+    let _permit = app.online().await?;
     let a = engine(app).await?;
     let settings: DownloadSettings = app.get_setting(KEY_DOWNLOADS).await?;
     let quota_status = quota_today(app).await?;
@@ -379,6 +379,7 @@ pub async fn pause(app: &App, id: &str) -> AppResult<DownloadRecord> {
 }
 
 pub async fn resume(app: &Arc<App>, id: &str) -> AppResult<DownloadRecord> {
+    let _permit = app.online().await?;
     let mut rec = get_rec(app, id).await?;
     if rec.is_bt() && quota_today(app).await?.reached {
         return Err(AppError::new(ErrorCode::DownloadQuotaReached));
@@ -537,7 +538,7 @@ fn map_status(st: &Status) -> String {
     }
 }
 
-fn spawn_sampler(app: &Arc<App>) {
+pub(crate) fn spawn_sampler(app: &Arc<App>) {
     let app = app.clone();
     tokio::spawn(async move {
         loop {

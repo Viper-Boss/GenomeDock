@@ -141,22 +141,23 @@ async function retry() {
           <dl class="kv">
             <dt>ID</dt><dd class="mono small">{{ job.id }}</dd>
             <dt>{{ t('jobs.stage') }}</dt><dd>{{ job.stage ?? '—' }}</dd>
-            <dt>{{ t('jobs.input') }}</dt><dd>{{ job.input_redacted ?? '—' }}</dd>
-            <dt>{{ t('jobs.output') }}</dt><dd>{{ job.output_redacted ?? '—' }}</dd>
+            <dt>{{ t('jobs.input') }}</dt><dd>{{ job.input_file_id ?? '—' }}</dd>
+            <dt>{{ t('jobs.output') }}</dt><dd>{{ job.result?.output_file_id ?? (job.output_redacted ? '•••' : '—') }}</dd>
             <dt>{{ t('jobs.written') }}</dt><dd class="num">{{ bytes(job.bytes_written) }}</dd>
             <dt>{{ t('jobs.created') }}</dt><dd>{{ dateTime(job.created_at, locale) }}</dd>
             <dt>{{ t('jobs.elapsed') }}</dt><dd class="num">{{ elapsed(job.started_at, job.finished_at) }}</dd>
-            <dt>{{ t('jobs.tools') }}</dt><dd class="small">samtools {{ job.tool_versions?.samtools?.version ?? '—' }} <span class="faint">{{ job.tool_versions?.samtools?.detail ?? '' }}</span></dd>
+            <dt>{{ t('jobs.tools') }}</dt><dd class="small">{{ job.result?.tool_id || (job.kind==='vcf_stats'||job.kind==='vcf_filter' ? 'bcftools' : job.kind==='sha256' ? 'SHA-256' : 'samtools') }}
+              {{ job.result?.tool_id ? job.result.engine_version : job.kind.startsWith('vcf_') ? job.tool_versions?.bcftools?.version : job.tool_versions?.samtools?.version }}</dd>
           </dl>
           <div v-if="job.error_message" class="notice err small"><b>{{ job.error_code }}</b>&nbsp;{{ job.error_message }}</div>
           <template v-if="job.command_summary">
             <b>{{ t('jobs.command') }}</b>
             <pre class="code">{{ job.command_summary }}</pre>
           </template>
-          <template v-if="job.result">
-            <b>{{ t('jobs.result') }}</b>
+          <details v-if="job.result">
+            <summary>{{ t('jobs.result') }}</summary>
             <pre class="code">{{ JSON.stringify(job.result, null, 2) }}</pre>
-          </template>
+          </details>
           <b>{{ t('jobs.timeline') }}</b>
           <ol class="tl">
             <li v-for="e in timeline" :key="e.id"><span class="faint small num">{{ dateTime(e.time, locale) }}</span> <span>{{ e.new_state ? t('jobs.state.' + e.new_state) : e.message_code.replace('stage:', '▸ ') }}</span></li>

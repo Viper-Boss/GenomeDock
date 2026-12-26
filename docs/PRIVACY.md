@@ -11,9 +11,15 @@ GenomeDock 是在**你自己的电脑或 NAS 上**运行的开源软件，没有
 - GenomeDock 只在本地数据库中登记文件路径、文件头摘要（序列名/长度/M5）和任务记录，不保存序列内容。
 - 日志中的路径会脱敏；样本名（`@RG SM`）和原始命令行（`@PG CL`）不写入日志。
 
-## 2. 匿名使用人数统计（NKN，默认开启，可关闭）
+## 完全离线模式（应用层预览）
 
-用于在界面右上角显示最近 24 小时 / 30 天 / 90 天有多少人使用过 GenomeDock。
+在首次向导或设置中开启，范围为整个服务。开关持久保存。切换成功后停用 aria2、NKN 签到、节点发现和查询，禁止新下载、远程文件大小查询、迅雷交接、工具安装及 SnpEff 任务。若请求尚未结束会拒绝切换。回到联网模式需另行恢复下载或开启统计。
+
+本地服务、浏览器和已挂载的 NAS 目录仍须可用。没有系统防火墙或第三方进程强制隔离。未验证任意外部二进制、系统 DNS 或网络共享的全部行为。严格隔离场景请同时配置主机或容器网络。报告预览与页面导出仅保留静态内容，禁止脚本和外部资源。原始报告、索引、参考缓存、任务数据库与输出目录可能含路径、样本名或遗传数据。请限制本地访问权限。指标摘要不导出文件名或路径，仍应视为私人数据。
+
+## 2. 匿名使用人数统计（NKN，首次使用需选择参加）
+
+按最近 24 小时、30 天和 90 天的订阅地址计数，不等于独立用户或实时在线人数。已有明确选择的用户保留原设置。
 
 | 项目 | 说明 |
 |---|---|
@@ -40,7 +46,7 @@ GenomeDock 是在**你自己的电脑或 NAS 上**运行的开源软件，没有
 | 行为 | 连接对象 | 说明 |
 |---|---|---|
 | 下载参考基因组 / 公开资源 | 资源目录中的官方源（NCBI、1000 Genomes/EBI、UCSC 等）或你输入的地址 | 通过内置 aria2 下载；会一并下载发布方的校验文件。 |
-| 安装开源生信工具与运行时 | `tools-manifest.json` 中的官方源（GitHub Releases、Adoptium Temurin、Cog Genomics、SnpEff 等） | 仅在你点击「一键安装」时通过 HTTPS 下载，并校验上游发布的 SHA-256 / MD5 校验值；不会上传任何个人文件或路径。 |
+| 安装开源生信工具与运行时 | 清单中固定版本的 GitHub Releases | 手动点击安装后通过 HTTPS 下载并核对 SHA-256。没有强校验值的条目不提供自动安装。 |
 | BT 下载与做种 | BT 网络中的其他用户、DHT、种子里的 Tracker | 只用于**公开**参考数据。其他用户能看到你的 IP 和你在下载/做种的公开文件。每日上传配额可设为 0 关闭上传。 |
 | “实时获取大小” | 官方资源的下载地址 | 发送 HTTP HEAD 请求读取文件大小。 |
 | 交给迅雷（Windows） | 由迅雷处理 | 只把公开资源的下载链接交给你已安装的迅雷。 |
@@ -63,11 +69,13 @@ GenomeDock **不检查更新、不上报崩溃、不含广告或第三方分析 
 
 ## English summary
 
+The offline preview stops application downloads and NKN, blocks remote reference checks, package installs and SnpEff, and persists across restarts. It does not firewall other processes or NAS access. Local databases, original reports and caches may be sensitive. Static HTML previews discard scripts and network resources.
+
 GenomeDock runs entirely on your own computer or NAS. There are no accounts and no servers operated by the
 project; the maintainers never receive your data.
 
 - **Genome data** (CRAM/BAM/VCF/FASTQ/FASTA) is processed locally and is **never uploaded or shared over BitTorrent**.
-- **Anonymous usage statistics (NKN) — on by default, can be turned off.** A random NKN key pair is generated
+- **Anonymous usage statistics (NKN) — opt-in for new users.** A random NKN key pair is generated
   locally at first start. After the first-run wizard, at most once every 24 hours the app sends three zero-fee
   SUBSCRIBE transactions to public NKN RPC nodes, containing only the key's public key / NKN address, the fixed
   topic names `genomedock.usage.24h|30d|90d`, the subscription duration and a signature, and reads the subscriber
@@ -77,7 +85,7 @@ project; the maintainers never receive your data.
   `GENOMEDOCK_USAGE_STATS=off` (Docker), in the first-run wizard, or at any time in Settings → Privacy.
 - **Only when you act**: downloads of public reference data from official sources (NCBI, 1000 Genomes/EBI, UCSC)
   or a URL you enter; on-demand downloads of open-source bioinformatics tools and shared runtimes (Temurin JRE 21,
-  uv, SeqKit, PLINK 2, mosdepth, SnpEff) from their official HTTPS sources with checksum verification when published
+  uv, SeqKit, mosdepth) from pinned HTTPS releases with mandatory SHA-256 verification
   (only when you click Install); BitTorrent download/seeding of **public** data only (peers see your IP; upload quota
   can be 0); HTTP HEAD size queries when you click "fetch size"; handing a public link to Thunder; the Windows installer
   downloads WebView2 from Microsoft if it is missing.

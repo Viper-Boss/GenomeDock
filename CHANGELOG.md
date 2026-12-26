@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Add the local tools catalog, staged workflows, verified HTTPS packages and static report previews.
+- Guide local imports and conversion, require complete M5 evidence for automatic matching and roll back conflicting batches.
+- Present measured QC and export summary metrics. Add an isolated manual figure and research checklist without genetic prediction.
+- Add application-level offline controls, opt-in NKN check-ins for new users and usage cards with update status.
+
 ## 0.1.3 — 2026-10-08
 
 ### Added

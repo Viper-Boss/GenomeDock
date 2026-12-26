@@ -7,7 +7,7 @@ import {
   ArrowLeftRight, ChartColumn, ChevronRight, Database, Download, FileCode2, FileSearch, Folder, HardDrive, ListChecks, ListTree, PieChart, ShieldCheck,
 } from 'lucide-vue-next'
 import NextStep from '../components/NextStep.vue'
-import Banner from '../components/Banner.vue'
+import UsageCard from '../components/UsageCard.vue'
 import JobStateTag from '../components/JobState.vue'
 import JobProgress from '../components/JobProgress.vue'
 import FormatTag from '../components/FormatTag.vue'
@@ -58,12 +58,17 @@ const refStatus = (s: string) => ({ verified: 'ok', validating: '', pending: 'wa
 
 <template>
   <div class="page">
-    <Banner>
-      <button class="btn primary" @click="router.push('/files?import=1')"><Folder :size="16" />{{ t('banner.import') }}</button>
-      <button class="btn" @click="router.push('/references')"><Download :size="16" />{{ t('banner.downloadRef') }}</button>
-    </Banner>
-
-    <NextStep v-if="d" :files="d.recent_files" />
+    <div class="page-head row wrap">
+      <div><h1>{{ locale === 'en' ? 'My genome' : '我的基因组' }}</h1>
+      <p>{{ locale === 'en' ? 'Local workspace' : '本地工作台' }} · {{ t('dash.jobs') }} {{ d?.completed_jobs ?? '—' }}</p></div>
+      <span class="spacer"/>
+      <router-link class="btn" to="/tools">{{ t('nav.tools') }}</router-link>
+      <router-link class="btn primary" to="/files?import=1"><Folder :size="16"/>{{ t('banner.import') }}</router-link>
+    </div>
+    <div class="cols">
+      <NextStep v-if="d" :files="d.recent_files"/>
+      <UsageCard />
+    </div>
     <div class="stats">
       <button v-for="s in stats" :key="s.label" class="card stat" @click="router.push(s.to)">
         <span class="si" :class="s.cls"><component :is="s.icon" :size="24" /></span>
@@ -95,7 +100,7 @@ const refStatus = (s: string) => ({ verified: 'ok', validating: '', pending: 'wa
                   <td><FormatTag :format="f.format" /></td>
                   <td class="num">{{ bytes(f.byte_size) }}</td>
                   <td>
-                    <span v-if="f.reference_id" class="tag ok">{{ t('refs.verified') }}</span>
+                    <span v-if="f.reference_id" class="tag">{{ locale==='en' ? 'Linked' : '已关联' }}</span>
                     <span v-else-if="f.build_guess && f.build_guess.build !== 'unknown'" class="tag warn">{{ f.build_guess.build }}?</span>
                     <span v-else-if="['cram', 'bam', 'sam'].includes(f.format)" class="tag gray">{{ t('common.unknown') }}</span>
                     <span v-else class="faint">—</span>
@@ -181,6 +186,7 @@ const refStatus = (s: string) => ({ verified: 'ok', validating: '', pending: 'wa
 </template>
 
 <style scoped>
+.cols > * { min-width:0 }
 .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
 .stat { display: flex; align-items: center; gap: 14px; text-align: left; cursor: pointer; font: inherit; color: var(--text); }
 .stat:hover { border-color: var(--primary); }
