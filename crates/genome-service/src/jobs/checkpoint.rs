@@ -5,22 +5,22 @@ use super::*;
 use genome_tools::samtools::Tools;
 use std::fs::{self, File};
 
-pub(super) struct Session {
-    root: PathBuf,
+pub(crate) struct Session {
+    pub(crate) root: PathBuf,
     _lock: File,
     pub reused: usize,
     pub total: usize,
     pub records: u64,
 }
 
-fn conflict() -> AppError {
+pub(crate) fn conflict() -> AppError {
     AppError::new(ErrorCode::Conflict).with_messages(
         "断点正被使用或输入、参考、引擎已变化，请检查后清除旧断点",
         "Checkpoint busy or source, reference or engine changed. Check before discarding.",
     )
 }
 impl Session {
-    fn open(app: &App, job: &Job) -> AppResult<Self> {
+    pub(crate) fn open(app: &App, job: &Job) -> AppResult<Self> {
         let id = job.params["checkpoint_id"]
             .as_str()
             .filter(|s| s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit()))
@@ -33,8 +33,16 @@ impl Session {
             .truncate(false)
             .open(base.join(format!("{id}.lock")))?;
         lock.try_lock().map_err(|_| conflict())?;
-        fs::create_dir_all(&root)?;
-        if genome_core::paths::canonical(&root)? != root {
+        if !root.try_exists()? {
+            let builder = &mut fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(&root)?;
+        }
+        if root.is_symlink() || !root.is_dir() || genome_core::paths::canonical(&root)? != root {
             return Err(conflict());
         }
         Ok(Self {
@@ -45,7 +53,7 @@ impl Session {
             records: 0,
         })
     }
-    pub(super) fn clear(&self) -> std::io::Result<()> {
+    pub(crate) fn clear(&self) -> std::io::Result<()> {
         fs::remove_dir_all(&self.root)
     }
 }
@@ -104,7 +112,7 @@ async fn count(ctx: &Ctx, tools: &Tools, path: &Path, reference: &Path) -> FResu
     let output = ctx.run_tools(vec![cmd], "count_records", None, vec![]).await?;
     Ok(output.stdout_text().trim().parse().map_err(AppError::internal)?)
 }
-fn save(path: &Path, bytes: &[u8]) -> AppResult<()> {
+pub(crate) fn save(path: &Path, bytes: &[u8]) -> AppResult<()> {
     let mut file = tempfile::NamedTempFile::new_in(path.parent().ok_or_else(conflict)?)?;
     file.write_all(bytes)?;
     file.as_file().sync_all()?;

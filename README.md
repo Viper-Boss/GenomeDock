@@ -53,9 +53,9 @@ GenomeDock 把 **Samtools / HTSlib** 这些专业工具做成了一个图形界�
 
 ## 本地工作台 · 开发分支
 
-[变异工作台](docs/USER_GUIDE.md#变异归一化与参考版本转换)新增实验预览。使用本地参考左对齐插缺，可选拆分多等位位点及复合替换。准备另一份参考和匹配的 chain 后，可转换 VCF 坐标并逐条复核拒绝原因。GRCh37 与 GRCh38 之间可按方向下载 Ensembl 主染色体映射。BAM / CRAM 请使用[跨参考重新比对](docs/USER_GUIDE.md#跨参考重新比对)，恢复短读段后用 Minimap2 生成新的 BAM。
+[变异工作台](docs/USER_GUIDE.md#变异归一化与参考版本转换)新增实验预览。使用本地参考左对齐插缺，可选拆分多等位位点及复合替换。准备另一份参考和匹配的 chain 后，可转换 VCF 坐标并逐条复核拒绝原因。GRCh37 与 GRCh38 之间可按方向下载 Ensembl 主染色体映射。BAM / CRAM 请使用[跨参考重新比对](docs/USER_GUIDE.md#跨参考重新比对)，恢复短读段后用 Minimap2 生成新的 BAM。可选保存断点，重试时复用已校验的分段。系统按可用资源调整线程和内存预算，任务中心可对比前后比对率并导出汇总。
 
-The VCF workbench now previews local normalization, optional allele splitting and Picard liftover with separate rejected records. Choose a local chain or explicitly fetch a pinned Ensembl GRCh37 ↔ GRCh38 primary chromosome mapping. In Convert, preview local BAM/CRAM short-read realignment with Minimap2. Both workflows require verified references.
+The VCF workbench now previews local normalization, optional allele splitting and Picard liftover with separate rejected records. Choose a local chain or explicitly fetch a pinned Ensembl GRCh37 ↔ GRCh38 primary chromosome mapping. In Convert, preview local BAM/CRAM short-read realignment with Minimap2. Both workflows require verified references. Realignment sizes workers and buffers automatically. Opt in to local checkpoints to reuse verified batches on retry and open Jobs to compare and export mapping statistics.
 
 新增[离线参考版本库、分段恢复和 ClinVar 本地查询](docs/USER_GUIDE.md#离线版本与恢复)。坐标排序的 BAM 与 CRAM 可选择保留转换断点。工具箱的「研究预览」可按需从 NCBI 更新 ClinVar 或导入公开快照。进入[变异工作台](docs/USER_GUIDE.md#批量注释个人-vcf)可离线生成带逐位点证据的 VCF 副本，不推断个人携带情况。
 

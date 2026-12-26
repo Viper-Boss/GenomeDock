@@ -8,6 +8,7 @@ import JobStateTag from '../components/JobState.vue'
 import JobProgress from '../components/JobProgress.vue'
 import CopyText from '../components/CopyText.vue'
 import { diagnostics } from '../diagnostics'
+import RealignReport from '../components/RealignReport.vue'
 import QualitySummary from '../components/QualitySummary.vue'
 import ReportModal from '../components/ReportModal.vue'
 import { api } from '../api/client'
@@ -154,9 +155,13 @@ async function retry() {
             <span>{{ locale === 'en' ? 'Site matches only. No personal findings.' : '仅统计位点证据，不代表个人携带情况。' }}</span>
             <button v-if="job.result.output_file_id" class="btn sm" @click="router.push('/files?open='+job.result.output_file_id)">{{ locale === 'en' ? 'View output file' : '查看注释文件' }}</button>
           </div>
+          <div v-if="job.kind==='realign' && job.params?.checkpoint_id && !job.result?.checkpoint?.cleaned" class="notice small">
+            {{ locale === 'en' ? 'Saved alignments contain personal data. Resume re-extracts reads and checks both references, tools and each completed batch. Clear checkpoints to restart from scratch.' : '已保存的分段含个人数据。继续时会重新提取读段，核验两份参考、工具和已完成分段。清除断点后将从头处理。' }}
+          </div>
+          <RealignReport v-if="job.kind==='realign' && job.result?.quality" :result="job.result" />
           <div v-if="job.kind==='realign' && job.result" class="notice stack small">
-            <b>{{ locale === 'en' ? 'Mapped / primary reads' : '比对成功 / 主读段' }} {{ job.result.mapped_reads.toLocaleString() }} / {{ job.result.primary_reads.toLocaleString() }}</b>
-            <span>{{ locale === 'en' ? 'Unmapped' : '未比对' }} {{ job.result.unmapped_reads.toLocaleString() }} · {{ locale === 'en' ? 'Repeat QC before analysis.' : '分析前请重新质控。' }}</span>
+            <b v-if="!job.result.quality">{{ locale === 'en' ? 'Mapped / primary reads' : '比对成功 / 主读段' }} {{ job.result.mapped_reads.toLocaleString() }} / {{ job.result.primary_reads.toLocaleString() }}</b>
+            <span v-if="!job.result.quality">{{ locale === 'en' ? 'Unmapped' : '未比对' }} {{ job.result.unmapped_reads.toLocaleString() }} · {{ locale === 'en' ? 'Repeat QC before analysis.' : '分析前请重新质控。' }}</span>
             <button v-if="job.result.output_file_id" class="btn sm" @click="router.push('/files?open='+job.result.output_file_id)">{{ locale === 'en' ? 'View BAM' : '查看 BAM' }}</button>
           </div>
           <div v-if="(job.kind==='vcf_normalize' || job.kind==='vcf_liftover') && job.result" class="notice stack small">

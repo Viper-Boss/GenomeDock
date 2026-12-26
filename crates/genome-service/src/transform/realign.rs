@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Local short-read realignment. Restore reads from primary records only.
 //! Never map existing alignment coordinates or reuse the input dictionary.
+mod quality;
+mod resources;
+mod shards;
 use super::*;
 use genome_core::header::SamHeader;
 use genome_tools::samtools::{FastqOutputs, Tools};
+use quality::Quality;
+use resources::Plan;
 
 fn unsupported() -> AppError {
     AppError::invalid(
@@ -68,6 +73,10 @@ pub(crate) async fn prepare(
         .len()
         .saturating_add(dst.metadata()?.len())
         .saturating_add(128 << 20));
+    if req.resumable {
+        let extra = dst.metadata()?.len().saturating_mul(4);
+        params["staging_bytes"] = json!(params["staging_bytes"].as_u64().unwrap_or(0).saturating_add(extra));
+    }
     params["create_index"] = json!(true);
     params["quickcheck_after"] = json!(true);
     Ok(())
@@ -99,12 +108,19 @@ fn check_source(header: &SamHeader, src: &Reference) -> AppResult<()> {
     Ok(())
 }
 
-async fn recover(ctx: &Ctx, tools: &Tools, dir: &Path, reads: &Path, src: &Reference) -> FResult<(bool, u64)> {
+async fn recover(
+    ctx: &Ctx,
+    tools: &Tools,
+    dir: &Path,
+    reads: &Path,
+    src: &Reference,
+    plan: Plan,
+) -> FResult<(bool, Quality)> {
     let primary = tools.sam().args(["view", "-c", "-F", "0x900", "-T"]).arg(&src.path);
-    let n = count(ctx, primary.clone(), reads, "Primary reads").await?;
+    let before = Quality::measure(ctx, tools, reads, Some(&src.path), plan.threads).await?;
     // samtools fastq fabricates qualities if QUAL is missing. Reject these records before extraction.
-    let bad = r#"qlen < 30 || qlen > 1000 || cigar =~ "H" || !length(qual) || max(qual)>93 || !exists(avg(qual)) || seq =~ "[^ACGTN]" || (flag.paired && ((!flag.read1 && !flag.read2) || (flag.read1 && flag.read2))) || (!flag.paired && (flag.read1 || flag.read2))"#;
-    if n == 0 || count(ctx, primary.args(["-e", bad]), reads, "SEQ · QUAL · CIGAR").await? != 0 {
+    let bad = r#"length(seq) < 30 || length(seq) > 1000 || cigar =~ "H" || !length(qual) || max(qual)>93 || !exists(avg(qual)) || seq =~ "[^ACGTN]" || (flag.paired && ((!flag.read1 && !flag.read2) || (flag.read1 && flag.read2))) || (!flag.paired && (flag.read1 || flag.read2))"#;
+    if count(ctx, primary.args(["-e", bad]), reads, "SEQ · QUAL · CIGAR").await? != 0 {
         return Err(unsupported().into());
     }
     let files = FastqOutputs {
@@ -113,7 +129,33 @@ async fn recover(ctx: &Ctx, tools: &Tools, dir: &Path, reads: &Path, src: &Refer
         other: dir.join("single.fq"),
         singleton: dir.join("orphan.fq"),
     };
-    let cmds = tools.to_fastq(reads, Some(&src.path), &files, &dir.join("collate"), ctx.threads());
+    let mut cmds = tools.to_fastq(
+        reads,
+        Some(&src.path),
+        &files,
+        &dir.join("collate"),
+        (plan.threads / 2).max(1),
+    );
+    if ctx.job.params["checkpoint_id"].is_string() {
+        // Stable read order across retries, independent of input coordinate order.
+        cmds[0] = tools
+            .sam()
+            .args([
+                "sort",
+                "-n",
+                "--no-PG",
+                "-u",
+                "-O",
+                "BAM",
+                "-m",
+                &format!("{}M", plan.sort_mib),
+                "--reference",
+            ])
+            .arg(&src.path)
+            .arg("-T")
+            .arg(dir.join("names"))
+            .arg(reads);
+    }
     ctx.run_tools(
         cmds,
         "FASTQ",
@@ -128,7 +170,10 @@ async fn recover(ctx: &Ctx, tools: &Tools, dir: &Path, reads: &Path, src: &Refer
     {
         return Err(unsupported().into());
     }
-    Ok((paired, n))
+    if before.paired != if paired { before.primary } else { 0 } {
+        return Err(unsupported().into());
+    }
+    Ok((paired, before))
 }
 
 // Check minimap2's dictionary in order before adding the verified target M5s.
@@ -168,6 +213,74 @@ fn target_header(dir: &Path, h: &SamHeader, dst: &Reference, source: &SamHeader)
     Ok(())
 }
 
+struct Alignment<'a> {
+    ctx: &'a Ctx,
+    tools: &'a Tools,
+    dir: &'a Path,
+    mm: &'a EngineInfo,
+    paired: bool,
+    has_rg: bool,
+    plan: Plan,
+}
+impl Alignment<'_> {
+    async fn build_index(&self) -> FResult<()> {
+        let cmd = self.mm.command().current_dir(self.dir).args([
+            "-x",
+            "sr",
+            "-I",
+            "4G",
+            "-t",
+            &self.plan.threads.to_string(),
+            "-d",
+            "target.mmi",
+            "target_reference_id.fa",
+        ]);
+        run(self.ctx, cmd, "Minimap2 · index").await
+    }
+    async fn map(&self, shard: bool, output: &Path, stage: &str) -> FResult<()> {
+        let mut align = self.mm.command().current_dir(self.dir).args([
+            "-ax",
+            "sr",
+            "--secondary=no",
+            "-I",
+            "4G",
+            "-t",
+            &self.plan.threads.to_string(),
+            "-K",
+            &format!("{}M", self.plan.batch_mb),
+        ]);
+        if self.has_rg {
+            align = align.args(["-R", r"@RG\tID:gd"]);
+        }
+        align = match (shard, self.paired) {
+            (false, true) => align.args(["target_reference_id.fa", "r1.fq", "r2.fq"]),
+            (false, false) => align.args(["target_reference_id.fa", "single.fq"]),
+            (true, true) => align.args(["target.mmi", "chunk0.fq", "chunk1.fq"]),
+            (true, false) => align.args(["target.mmi", "chunk0.fq"]),
+        };
+        let sort = self
+            .tools
+            .sam()
+            .current_dir(self.dir)
+            .args([
+                "sort",
+                "--no-PG",
+                "-m",
+                &format!("{}M", self.plan.sort_mib),
+                "-T",
+                "sort",
+                "-o",
+            ])
+            .arg(output)
+            .arg("-");
+        self.ctx.check_cancel()?;
+        self.ctx
+            .run_tools(vec![align, sort], stage, None, vec![output.to_owned()])
+            .await?;
+        Ok(())
+    }
+}
+
 pub(crate) async fn execute(ctx: &Ctx, input: PathBuf) -> FResult<Value> {
     let app = &ctx.app;
     let _lock = app.tool_lock.read().await;
@@ -181,6 +294,15 @@ pub(crate) async fn execute(ctx: &Ctx, input: PathBuf) -> FResult<Value> {
         ctx.job.params["estimated_output_bytes"].as_u64().unwrap_or(0),
     )
     .await?;
+    let target_id = ctx.param_str("target_reference_id").ok_or_else(incompatible)?;
+    let bases = references::get(app, &target_id).await?.total_length;
+    let plan = Plan::for_job(ctx, bases).await?;
+    ctx.stage(
+        &format!("Minimap2 · {} threads · ~{} MiB", plan.threads, plan.estimated_mib),
+        ProgressKind::Unsupported,
+        None,
+    )
+    .await;
     let mut builder = tempfile::Builder::new();
     builder.prefix(".realign-part-");
     #[cfg(unix)]
@@ -220,30 +342,25 @@ pub(crate) async fn execute(ctx: &Ctx, input: PathBuf) -> FResult<Value> {
     run(ctx, tools.quickcheck(&reads), "quickcheck").await?;
     let h = crate::files::read_header(app, &reads).await?;
     check_source(&h, &src)?;
-    let (paired, n) = recover(ctx, &tools, p, &reads, &src).await?;
+    let (paired, before) = recover(ctx, &tools, p, &reads, &src, plan).await?;
+    let n = before.primary;
     fs::remove_file(&reads)?;
-    let threads = ctx.threads().to_string();
-    let mut align = mm
-        .command()
-        .current_dir(p)
-        .args(["-ax", "sr", "--secondary=no", "-I", "4G", "-t", &threads]);
-    if !h.read_groups.is_empty() {
-        align = align.args(["-R", r"@RG\tID:gd"]);
-    }
-    align = align.arg("target_reference_id.fa");
-    align = if paired {
-        align.args(["r1.fq", "r2.fq"])
-    } else {
-        align.arg("single.fq")
+    let work = Alignment {
+        ctx,
+        tools: &tools,
+        dir: p,
+        mm: &mm,
+        paired,
+        has_rg: !h.read_groups.is_empty(),
+        plan,
     };
-    let sort =
-        tools
-            .sam()
-            .current_dir(p)
-            .args(["sort", "--no-PG", "-m", "512M", "-T", "sort", "-o", "sorted.bam", "-"]);
     let sorted = p.join("sorted.bam");
-    ctx.run_tools(vec![align, sort], "Minimap2 · sr → BAM", None, vec![sorted.clone()])
-        .await?;
+    let checkpoint = if ctx.job.params["checkpoint_id"].is_string() {
+        Some(shards::resume(&work, &hash, &src, &dst, n).await?)
+    } else {
+        work.map(false, &sorted, "Minimap2 · sr → BAM").await?;
+        None
+    };
     ctx.check_cancel()?;
     let hdr = crate::files::read_header(app, &sorted).await?;
     target_header(p, &hdr, &dst, &h)?;
@@ -262,21 +379,13 @@ pub(crate) async fn execute(ctx: &Ctx, input: PathBuf) -> FResult<Value> {
     run(ctx, tools.quickcheck(&bam), "quickcheck").await?;
     let final_header = crate::files::read_header(app, &bam).await?;
     check_source(&final_header, &dst)?;
-    let result = count(
-        ctx,
-        tools.sam().args(["view", "-c", "-F", "0x900"]),
-        &bam,
-        "Verify primary reads",
-    )
-    .await?;
-    let mapped = count(
-        ctx,
-        tools.sam().args(["view", "-c", "-F", "0x904"]),
-        &bam,
-        "Mapped reads",
-    )
-    .await?;
-    if result != n || mapped == 0 || mapped > n || final_header.sort_order.as_deref() != Some("coordinate") {
+    let after = Quality::measure(ctx, &tools, &bam, None, plan.threads).await?;
+    let mapped = after.mapped;
+    if after.primary != n
+        || before.paired != after.paired
+        || mapped == 0
+        || final_header.sort_order.as_deref() != Some("coordinate")
+    {
         return Err(unsupported()
             .with_messages(
                 "读段数量不一致或未比对到目标，请检查输入和目标参考",
@@ -284,7 +393,7 @@ pub(crate) async fn execute(ctx: &Ctx, input: PathBuf) -> FResult<Value> {
             )
             .into());
     }
-    run(ctx, tools.index(&bam, &csi, true, ctx.threads()), "CSI").await?;
+    run(ctx, tools.index(&bam, &csi, true, plan.threads), "CSI").await?;
     if csi.metadata()?.len() == 0 {
         return Err(verify_error().into());
     }
@@ -293,6 +402,8 @@ pub(crate) async fn execute(ctx: &Ctx, input: PathBuf) -> FResult<Value> {
     }
     let mut record = json!({
         "tool_id": "Minimap2 · samtools",
+        "resources":plan,
+        "quality":{"before":before,"after":after},
         "minimap2": mm.version,
         "input_sha256": hash,
         "source_sha256": src.sha,
@@ -308,6 +419,10 @@ pub(crate) async fn execute(ctx: &Ctx, input: PathBuf) -> FResult<Value> {
     ctx.check_cancel()?;
     destinations(app, &out)?;
     jobs::publish_batch(&[(&csi, &idx), (&bam, &out)])?;
+    if let Some(cp) = checkpoint {
+        record["checkpoint"] =
+            json!({"total":cp.total,"reused":cp.reused,"records":cp.records,"cleaned":cp.clear().is_ok()});
+    }
     if let Ok(f) = crate::files::register(app, &out.to_string_lossy(), true).await {
         record["output_file_id"] = json!(f.id);
     }

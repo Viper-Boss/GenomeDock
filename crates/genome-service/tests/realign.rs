@@ -47,7 +47,7 @@ async fn run(app: &Arc<App>, req: &CreateJobRequest) -> Job {
 async fn realign_local() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("public");
-    let app = App::start(AppConfig {
+    let config = AppConfig {
         mode: Mode::Server,
         data_dir: tmp.path().join("db"),
         public_dir: dir.clone(),
@@ -56,9 +56,8 @@ async fn realign_local() {
         allow_private_downloads: false,
         platform_label: "test".into(),
         usage_optout_markers: vec![],
-    })
-    .await
-    .unwrap();
+    };
+    let mut app = App::start(config.clone()).await.unwrap();
     app.set_offline(true).await.unwrap();
 
     assert!(genome_service::chains::install(&app, "GRCh37_to_GRCh38").await.is_err());
@@ -79,11 +78,15 @@ async fn realign_local() {
     let q = "I".repeat(150);
     let pair=format!("p\t99\told\t101\t60\t150M\t=\t401\t450\t{}\t{q}\tRG:Z:rg\np\t147\told\t401\t60\t150M\t=\t101\t-450\t{}\t{q}\tRG:Z:rg\n",&seq[100..250],&seq[400..550]);
     let single = format!("s\t0\told\t101\t60\t150M\t*\t0\t0\t{}\t{q}\tRG:Z:rg\n", &seq[100..250]);
+    let batch = pair.clone() + &pair.replace("p\t", "r\t");
+    let unmapped = single.replace("\t0\told\t101\t60\t150M", "\t4\t*\t0\t0\t*");
     let clipped = single.replace("150M", "1H150M");
     let missing = single.replace(&q, "*");
     for (name, body, success) in [
         ("paired.bam", pair.as_str(), true),
         ("single.cram", single.as_str(), true),
+        ("resume.cram", batch.as_str(), true),
+        ("unmapped.bam", &unmapped, true),
         ("orphan.bam", &pair[..pair.find('\n').unwrap() + 1], false),
         ("missing.bam", &missing, false),
         ("clipped.bam", &clipped, false),
@@ -104,6 +107,8 @@ async fn realign_local() {
         let f = files::register(&app, &path.to_string_lossy(), false).await.unwrap();
         let req = CreateJobRequest {
             kind: JobKind::Realign,
+            resumable: name == "paired.bam" || name == "resume.cram",
+            threads: Some(2),
             file_id: Some(f.id),
             reference_id: Some(rid.clone()),
             target_reference_id: Some(target.clone()),
@@ -123,7 +128,90 @@ async fn realign_local() {
             same.target_reference_id = Some(rid.clone());
             assert!(jobs::create(&app, same).await.is_err());
         }
-        let job = run(&app, &req).await;
+        let job = if name == "resume.cram" {
+            let mut interrupted = req.clone();
+            interrupted.output_name = Some("interrupted-mid.bam".into());
+            let mid = jobs::create(&app, interrupted).await.unwrap();
+            let partial = app
+                .cfg
+                .private_dir()
+                .join(mid.params["checkpoint_id"].as_str().unwrap());
+            for _ in 0..5000 {
+                if partial.join("0.sha256").is_file() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(3)).await;
+            }
+            assert!(partial.join("0.sha256").is_file());
+            jobs::cancel(&app, &mid.id).await.unwrap();
+            let cancelled = wait(&app, mid).await;
+            assert_eq!(cancelled.state, JobState::Cancelled);
+            assert!(partial.join("0.bam").is_file());
+            assert!(!dir.join("interrupted-mid.bam").exists() && !dir.join("interrupted-mid.bam.csi").exists());
+            jobs::discard(&app, &cancelled.id).await.unwrap();
+            assert!(!partial.exists());
+
+            let first = jobs::create(&app, req.clone()).await.unwrap();
+            let root = app
+                .cfg
+                .private_dir()
+                .join(first.params["checkpoint_id"].as_str().unwrap());
+            // Introduce a conflicting index after preflight, before no-clobber publication.
+            let blocker = dir.join("resume.realigned.bam.csi");
+            for _ in 0..2000 {
+                if root.join("source.json").exists() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(4)).await;
+            }
+            fs::write(&blocker, b"preserve").unwrap();
+            let stopped = wait(&app, first).await;
+            assert_eq!(
+                stopped.state,
+                JobState::Failed,
+                "{:?} {:?}",
+                stopped.stage,
+                stopped.error_message
+            );
+            assert_eq!(fs::read(&blocker).unwrap(), b"preserve");
+            assert!(!dir.join("resume.realigned.bam").exists());
+            assert!(
+                root.join("1.sha256").is_file(),
+                "{:?} {:?}",
+                stopped.stage,
+                stopped.error_message
+            );
+            fs::remove_file(blocker).unwrap();
+            app.stop().await;
+            drop(app);
+            app = App::start(config.clone()).await.unwrap();
+            assert!(app.offline());
+            let key = root.join("source.json");
+            let original = fs::read(&key).unwrap();
+            fs::write(&key, b"stale").unwrap();
+            let retry = jobs::retry(&app, &stopped.id).await.unwrap();
+            let conflict = wait(&app, retry).await;
+            assert_eq!(conflict.error_code.as_deref(), Some("CONFLICT"));
+            fs::write(&key, original).unwrap();
+            fs::write(root.join("0.bam"), b"damaged").unwrap();
+            let retry = jobs::retry(&app, &stopped.id).await.unwrap();
+            let done = wait(&app, retry).await;
+            assert_eq!(
+                done.state,
+                JobState::Completed,
+                "{:?} {:?}",
+                done.stage,
+                done.error_message
+            );
+            let cp = &done.result.as_ref().unwrap()["checkpoint"];
+            assert_eq!(cp["reused"], 1);
+            assert_eq!(cp["total"], 2);
+            assert_eq!(cp["cleaned"], true);
+            assert!(!root.exists());
+            done
+        } else {
+            run(&app, &req).await
+        };
         assert_eq!(raw, fs::read(&path).unwrap());
         let out = path.with_extension("realigned.bam");
         assert_eq!(
@@ -138,7 +226,18 @@ async fn realign_local() {
         if success {
             assert!(jobs::create(&app, req).await.is_err());
             let result = job.result.unwrap();
-            assert_eq!(result["mapped_reads"], if name == "paired.bam" { 2 } else { 1 });
+            let n = match name {
+                "paired.bam" => 2,
+                "resume.cram" => 4,
+                _ => 1,
+            };
+            assert_eq!(result["mapped_reads"], n);
+            assert_eq!(result["quality"]["before"]["primary"], n);
+            assert_eq!(result["quality"]["after"]["mapped"], n);
+            if name == "unmapped.bam" {
+                assert_eq!(result["quality"]["before"]["mapped"], 0);
+            }
+            assert!((1..=2).contains(&result["resources"]["threads"].as_u64().unwrap()));
             let res = Command::new(&sam)
                 .args(["view", "-h"])
                 .arg(&out)
