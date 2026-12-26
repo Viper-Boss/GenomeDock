@@ -8,6 +8,7 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+rusqlite.workspace = true
 genome-core.workspace = true
 genome-storage.workspace = true
 genome-tools.workspace = true

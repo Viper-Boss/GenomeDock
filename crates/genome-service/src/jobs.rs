@@ -45,6 +45,8 @@ pub struct CreateJobRequest {
     pub output_dir: Option<String>,
     pub output_name: Option<String>,
     pub threads: Option<u32>,
+    pub clinvar_path: Option<String>,
+    pub clinvar_checksum: Option<String>,
     pub resumable: bool,
     #[serde(skip_deserializing)]
     pub checkpoint_id: Option<String>,
@@ -77,6 +79,8 @@ impl Default for CreateJobRequest {
             output_dir: None,
             output_name: None,
             threads: None,
+            clinvar_path: None,
+            clinvar_checksum: None,
             resumable: false,
             checkpoint_id: None,
             create_index: None,
@@ -377,6 +381,34 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
         "quickcheck_after": quickcheck_after,
     });
 
+    if req.kind == JobKind::ClinvarImport {
+        let path = app
+            .policy
+            .check_existing(Path::new(req.clinvar_path.as_deref().unwrap_or_default()))?;
+        let expected = req
+            .clinvar_checksum
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if !path.is_file() || !matches!(expected.len(), 32 | 64) || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(AppError::invalid(
+                "请选择 ClinVar VCF 并填写来源提供的 MD5 或 SHA-256",
+                "Select a ClinVar VCF and supply its published MD5 or SHA-256",
+            ));
+        }
+        check_space(app, &app.cfg.private_dir(), path.metadata()?.len().saturating_mul(6)).await?;
+        params["source_path"] = json!(path);
+        params["expected"] = json!(expected);
+        return Ok(Planned {
+            title: "ClinVar · 本地建库 / Local import".into(),
+            input_file_id: None,
+            input_path: Some(path.to_string_lossy().into_owned()),
+            output_path: None,
+            progress_kind: ProgressKind::Exact,
+            params,
+        });
+    }
     if req.kind == JobKind::ToolInstall {
         let _permit = app.online().await?;
         let tid = req
@@ -619,7 +651,11 @@ async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned> {
             }
         }
         JobKind::Sha256 => progress_kind = ProgressKind::Exact,
-        JobKind::Extract | JobKind::ReferenceImport | JobKind::ToolRun | JobKind::ToolInstall => {
+        JobKind::ClinvarImport
+        | JobKind::Extract
+        | JobKind::ReferenceImport
+        | JobKind::ToolRun
+        | JobKind::ToolInstall => {
             return Err(AppError::invalid(
                 "此任务类型不能直接创建",
                 "This job type cannot be created directly",
@@ -683,6 +719,7 @@ pub fn kind_title(k: JobKind) -> &'static str {
         JobKind::Stats => "测序统计 Stats",
         JobKind::Coverage => "覆盖度 Coverage",
         JobKind::Sha256 => "SHA-256",
+        JobKind::ClinvarImport => "ClinVar",
         JobKind::ReferenceImport => "参考导入",
         JobKind::Extract => "解压",
         JobKind::ToolRun => "生信插件 Tool",
@@ -1300,6 +1337,23 @@ async fn execute_vcf(ctx: &Ctx, f: &FileRecord) -> FResult<Value> {
 async fn execute(ctx: &Ctx) -> FResult<Value> {
     let app = &ctx.app;
     let kind = ctx.job.kind;
+    if kind == JobKind::ClinvarImport {
+        let path = app.policy.check_existing(Path::new(
+            &ctx.param_str("source_path").ok_or_else(AppError::not_found)?,
+        ))?;
+        ctx.stage("ClinVar SHA-256", ProgressKind::Exact, Some(0.)).await;
+        let expected = ctx.param_str("expected").ok_or_else(AppError::not_found)?;
+        let sha = hash_file(ctx, &path, HashAlgo::Sha256).await?;
+        if (if expected.len() == 32 {
+            hash_file(ctx, &path, HashAlgo::Md5).await?
+        } else {
+            sha.clone()
+        }) != expected
+        {
+            return Err(AppError::new(ErrorCode::ChecksumFailed).into());
+        }
+        return crate::clinvar::import(ctx, path, sha).await;
+    }
     if kind == JobKind::ReferenceImport {
         return reference_import(ctx).await;
     }
@@ -1746,6 +1800,7 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
         | JobKind::VcfStats
         | JobKind::VcfFilter
         | JobKind::ToolRun
+        | JobKind::ClinvarImport
         | JobKind::ToolInstall => Err(AppError::internal("unreachable").into()),
     }
 }

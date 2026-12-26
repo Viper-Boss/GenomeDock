@@ -151,7 +151,7 @@ async function retry() {
             <dt>{{ t('jobs.written') }}</dt><dd class="num">{{ bytes(job.bytes_written) }}</dd>
             <dt>{{ t('jobs.created') }}</dt><dd>{{ dateTime(job.created_at, locale) }}</dd>
             <dt>{{ t('jobs.elapsed') }}</dt><dd class="num">{{ elapsed(job.started_at, job.finished_at) }}</dd>
-            <dt>{{ t('jobs.tools') }}</dt><dd class="small">{{ job.result?.tool_id || (job.kind==='vcf_stats'||job.kind==='vcf_filter' ? 'bcftools' : job.kind==='sha256' ? 'SHA-256' : 'samtools') }}
+            <dt>{{ t('jobs.tools') }}</dt><dd class="small">{{ job.kind === 'clinvar_import' ? 'SQLite · ClinVar' : job.result?.tool_id || (job.kind==='vcf_stats'||job.kind==='vcf_filter' ? 'bcftools' : job.kind==='sha256' ? 'SHA-256' : 'samtools') }}
               {{ job.result?.tool_id ? job.result.engine_version : job.kind.startsWith('vcf_') ? job.tool_versions?.bcftools?.version : job.tool_versions?.samtools?.version }}</dd>
           </dl>
           <div v-if="job.error_message" class="notice err small"><b>{{ job.error_code }}</b>&nbsp;{{ job.error_message }}</div>

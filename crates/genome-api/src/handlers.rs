@@ -348,6 +348,20 @@ pub async fn catalog(
     Ok(Json(references::catalog(&s.app, q.live.unwrap_or(false)).await?))
 }
 
+pub async fn clinvar_list(State(s): State<ApiState>) -> ApiResult<Vec<Value>> {
+    Ok(Json(genome_service::clinvar::list(&s.app).await?))
+}
+pub async fn clinvar_query(
+    State(s): State<ApiState>,
+    Json(q): Json<genome_service::clinvar::Lookup>,
+) -> ApiResult<Vec<Value>> {
+    Ok(Json(genome_service::clinvar::lookup(&s.app, q).await?))
+}
+pub async fn clinvar_delete(State(s): State<ApiState>, Path(sha): Path<String>) -> ApiResult<Value> {
+    genome_service::clinvar::remove(&s.app, &sha)?;
+    Ok(ok())
+}
+
 pub async fn reference_versions(
     State(s): State<ApiState>,
     Path(id): Path<String>,

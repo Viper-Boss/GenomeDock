@@ -4,6 +4,7 @@
 //! GenomeDock service layer. Both the desktop (Tauri) and the NAS/server
 //! (Axum) front doors call into [`App`]; business rules live here once.
 
+pub mod clinvar;
 pub mod config;
 pub mod dashboard;
 pub mod downloads;
