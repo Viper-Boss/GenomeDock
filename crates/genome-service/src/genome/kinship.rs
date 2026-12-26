@@ -10,7 +10,11 @@ use super::{
 use genome_core::{fasta::ContigDigest, model::ValidationStatus};
 use genome_tools::runner::{hide_console, ProcessTreeGuard};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, process::Stdio, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet},
+    process::Stdio,
+    time::Duration,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     process::{Child, ChildStdout, Command},
@@ -344,10 +348,20 @@ async fn scan(
     paths: &[PathBuf],
     chr: &ContigDigest,
     stats: &mut [Stats; 3],
-    marker: Option<&frequencies::Marker>,
+    markers: Option<&BTreeMap<u64, &frequencies::Marker>>,
     evidence: &mut model::Evidence,
 ) -> AppResult<Counts> {
-    let region = marker.map_or_else(|| chr.name.clone(), |m| model::region(chr, m));
+    // Query all preselected positions for this chromosome in one call.
+    // A missing panel slice must never fall back to a whole-chromosome scan.
+    let region = match markers {
+        Some(map) if map.is_empty() => return Err(mismatch()),
+        Some(map) => map
+            .values()
+            .map(|m| model::region(chr, m))
+            .collect::<Vec<_>>()
+            .join(","),
+        None => chr.name.clone(),
+    };
     let mut streams = paths
         .iter()
         .map(|p| Stream::start(engine, p, chr, &region))
@@ -358,11 +372,12 @@ async fn scan(
     }
     let mut out = Counts::default();
     while let Some(pos) = rows.iter().flatten().map(|s| s.pos).min() {
-        if let Some(m) = marker {
-            if pos != m.pos {
-                return Err(invalid());
-            }
-            evidence.observe(m, &chr.name, &rows[..paths.len()]);
+        if let Some(map) = markers {
+            let marker = map.get(&pos).ok_or_else(invalid)?;
+            // Another stream may already be at the next marker. Its call is
+            // missing here, not a REF/ALT disagreement at this position.
+            let current = rows.map(|row| row.filter(|call| call.pos == pos));
+            evidence.observe(marker, &chr.name, &current[..paths.len()]);
         }
         if let (Some(child), Some(first)) = (rows[0], rows[1]) {
             if child.pos == pos && first.pos == pos {
@@ -425,10 +440,14 @@ async fn analyze(app: &App, ids: &[&str], reference_id: &str, panel_id: Option<&
     let mut total = Counts::default();
     let mut represented = 0;
     for chr in &autosomes {
-        let marker = panel
-            .as_ref()
-            .and_then(|p| p.markers.iter().find(|m| autosome(&chr.name) == Some(m.chromosome)));
-        let count = scan(&engine, &paths, chr, &mut stats, marker, &mut evidence).await?;
+        let markers = panel.as_ref().map(|p| {
+            p.markers
+                .iter()
+                .filter(|m| autosome(&chr.name) == Some(m.chromosome))
+                .map(|m| (m.pos, m))
+                .collect::<BTreeMap<_, _>>()
+        });
+        let count = scan(&engine, &paths, chr, &mut stats, markers.as_ref(), &mut evidence).await?;
         let mut value = json!(count);
         value["chrom"] = json!(chr.name);
         per_chromosome.push(value);

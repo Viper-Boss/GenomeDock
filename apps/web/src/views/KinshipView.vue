@@ -7,7 +7,7 @@ import { api, ApiError } from '../api/client'
 import type { FileRecord, ReferenceRecord } from '../api/types'
 import { summary, type Comparison } from '../components/KinshipReport'
 import FrequencyLibrary from '../components/FrequencyLibrary.vue'
-import type { Panel } from '../components/KinshipModel'
+import { sharesChromosome, type Panel } from '../components/KinshipModel'
 
 const { locale } = useI18n()
 const l = (zh: string, en: string) => (locale.value === 'en' ? en : zh)
@@ -21,6 +21,7 @@ const consent = ref([false, false, false]),
   purpose = ref(false)
 const modelEnabled = ref(false)
 const panel = ref<Panel>()
+const multiple = computed(() => panel.value && sharesChromosome(panel.value))
 const modelConsent = ref(false),
   populationConsent = ref(false)
 const roles = computed(() => [
@@ -165,6 +166,15 @@ async function run() {
         (data.model.sha256 !== panel.value?.sha256 ||
           data.model.assembly !== panel.value.assembly ||
           data.model.expected !== panel.value.markers.length ||
+          data.model.multiple_per_chromosome !== multiple.value ||
+          (multiple.value && !panel.value.builtin) ||
+          data.chromosomes !== new Set(panel.value.markers.map((m) => m.chromosome)).size ||
+          data.per_chromosome.some((chr) => {
+            const markers = panel.value!.markers.filter(
+              (m) => String(m.chromosome) === chr.chrom.replace(/^chr/, ''),
+            )
+            return markers.length === 0 || chr.comparable > markers.length
+          }) ||
           data.model.rows.some(
             (row) =>
               !panel.value!.markers.some(
@@ -316,12 +326,7 @@ async function download() {
           }}</small>
           <label class="check"
             ><input type="checkbox" id="kin-model" v-model="modelEnabled" :disabled="busy || saving" />
-            {{
-              l(
-                '选用人群频率库，研究亲权指数（PI / CPI）',
-                'Use a population panel to explore parentage indices (PI / CPI)',
-              )
-            }}
+            {{ l('选用人群频率库，研究亲权指数', 'Explore parentage indices with a population panel') }}
           </label>
           <template v-if="modelEnabled">
             <div class="notice warn">
@@ -391,10 +396,15 @@ async function download() {
             <label class="check"
               ><input type="checkbox" id="kin-model-consent" :disabled="!panel" v-model="modelConsent" />
               {{
-                l(
-                  '我同意使用简化模型。假设位点独立、随机婚配、替代家长无亲缘关系。未考虑突变、分型错误和人群分层。指数不能作为亲子概率。',
-                  'I agree to the simplified model assuming independent markers, random mating and an unrelated alternative parent. Mutation, calling error and population structure are unmodeled. Indices are not parentage probabilities.',
-                )
+                multiple
+                  ? l(
+                      '同意逐位点模型，假设随机婚配且替代家长无亲缘关系。未考虑突变、分型错误和人群分层。只查看单个位点 PI，不合并 CPI。',
+                      'I agree to individual-site analysis assuming random mating and an unrelated alternative parent. Mutations, call errors and population structure are unmodeled. No combined CPI.',
+                    )
+                  : l(
+                      '我同意使用简化模型。假设位点独立、随机婚配、替代家长无亲缘关系。未考虑突变、分型错误和人群分层。指数不能作为亲子概率。',
+                      'I agree to the simplified model assuming independent markers, random mating and an unrelated alternative parent. Mutation, calling error and population structure are unmodeled. Indices are not parentage probabilities.',
+                    )
               }}
             </label>
           </template>
@@ -592,6 +602,9 @@ fieldset:disabled {
 }
 fieldset:disabled label {
   cursor: default;
+}
+.model-card .scroll {
+  max-height: 24rem;
 }
 .model-card {
   padding: 14px;

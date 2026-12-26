@@ -182,3 +182,16 @@ PDF 模块按需加载，内嵌 [Noto Sans SC](https://github.com/google/fonts/t
 | [ABO](media/incremental/trait-abo.png) · [发色](media/incremental/trait-hair.png) · [眼睛颜色](media/incremental/trait-eyes.png) | 公开 GRCh38 第 9、15、16 号参考序列配合成 VCF，6 处符合输入，另 1 处 DP=5 保持未知。两套坐标的 21+7 个位点逐一核对参考碱基 | 未用真实个人样本，未做 GRCh37 全链路、临床血型或外貌推断验证 |
 
 Windows Rust 142 项，WSL Linux Rust 149 项（含真实 BCFtools、samtools），Web 40 项，格式、Clippy、类型和构建检查通过。Windows Chrome 连接本地服务，检查窄屏、浏览器外部请求拦截及输入 SHA-256 不变。未做系统级断网、Tauri 安装包、fnOS 或 Docker 验收。
+
+## 扩展频率库和个人研究模型
+
+#35 合并提交 3082cd4。以下增量未发版。参阅[频率库版本](FREQUENCIES.md)和[模型适用范围](TRAIT_MODELS.md)。
+
+| 入口 | 已验证 | 限制 |
+| --- | --- | --- |
+| [频率库](media/incremental/gd110.png) | 186 个选项、原有 52 个指纹、合并组计数、同一染色体相邻和分散标记、缺失与异常拦截。浏览器检查版本筛选和本地导入删除 | GD110 不计算 CPI。未用真实家庭验证，也未对整套 110 位点开展真实家系试验 |
+| [ABO](media/incremental/model-abo.png) | 两个版本各枚举 27 个组合。合成示例为 AB 候选 | 不含临床分型、相位解析或 RhD |
+| [发色](media/incremental/model-hair.png) | 浅深模型端点、红发队列计数、不完整和相位未知。合成例输出 4486.6 | 未验证实际发色，未做精确分类 |
+| [瞳色](media/incremental/model-eyes.png) | 729 个输入组合检查得分范围及归一化，合成示例蓝色得分约 94.6% | 仅按公开早期参数计算，部分文献示例有差异。没有本地真实人群准确率 |
+
+Windows Rust 149 项，WSL Linux 156 项，Web 44 项，另做格式、严格 Clippy、类型和构建检查。对两版参考的 110 + 13 个位点分别核对 REF。Chrome 连本机服务，开启离线模式，使用 Broad 的 GRCh38 第 5、6、9、11、14、15、16 号染色体和合成 VCF。默认只看位点，选择预测后显示结果，撤销授权即清空。检查 390px 宽度、两页合成三人 PDF、输入 SHA-256 不变和浏览器无外站请求。未运行完整 GRCh37 流程、系统级断网或安装版、Docker、fnOS 验收。

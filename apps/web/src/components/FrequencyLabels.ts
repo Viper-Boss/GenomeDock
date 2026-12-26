@@ -2,6 +2,11 @@
 // Sampling labels from IGSR Phase 3, https://www.internationalgenome.org/data-portal/population
 // These labels describe the cohorts, not the user.
 const cohorts: Record<string, [string, string]> = {
+  AFR: ['非洲 · 合并样本', 'African · pooled'],
+  AMR: ['美洲 · 合并样本', 'Admixed American · pooled'],
+  EAS: ['东亚 · 合并样本', 'East Asian · pooled'],
+  EUR: ['欧洲 · 合并样本', 'European · pooled'],
+  SAS: ['南亚 · 合并样本', 'South Asian · pooled'],
   ACB: ['巴巴多斯非洲裔', 'African Caribbean in Barbados'],
   ASW: ['美国西南部非洲裔', 'African ancestry in the southwestern US'],
   BEB: ['孟加拉国孟加拉人', 'Bengali in Bangladesh'],
@@ -28,6 +33,10 @@ const cohorts: Record<string, [string, string]> = {
   STU: ['英国斯里兰卡泰米尔裔', 'Sri Lankan Tamil in the UK'],
   TSI: ['意大利托斯卡纳', 'Toscani in Italy'],
   YRI: ['尼日利亚伊巴丹约鲁巴人', 'Yoruba in Ibadan, Nigeria'],
+}
+const pooled = new Set(['AFR', 'AMR', 'EAS', 'EUR', 'SAS'])
+export function isPooled(code: string) {
+  return pooled.has(code)
 }
 export function samplingLabel(code: string, en: boolean) {
   return Object.prototype.hasOwnProperty.call(cohorts, code) ? code + ' · ' + cohorts[code][en ? 1 : 0] : code

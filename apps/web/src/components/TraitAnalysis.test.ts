@@ -57,3 +57,43 @@ it('requires opt-in, clears earlier calls on profile change and treats missing r
     wrapper.unmount()
   }
 })
+
+it('requests estimates separately and removes results on opt-out', async () => {
+  post.mockResolvedValueOnce([{ id: 'a', alias: 'A', active: true }])
+  const wrapper = mount(TraitAnalysis, {
+    props: { topic: 'eyes', title: 'eyes' },
+    global: { plugins: [i18n], stubs: { RouterLink: true } },
+  })
+  try {
+    await wrapper.get('#trait-open').trigger('click')
+    await flushPromises()
+    await wrapper.get('#trait-profile').setValue('a')
+    expect(wrapper.get('#trait-predict').attributes('disabled')).toBeDefined()
+    await wrapper.get('#trait-consent').setValue(true)
+    expect((wrapper.get('#trait-predict').element as HTMLInputElement).checked).toBe(false)
+    await wrapper.get('#trait-predict').setValue(true)
+    const answer = {
+      topic: 'eyes',
+      assembly: 'GRCh38',
+      edition: 2,
+      rows: Array.from({ length: 6 }, (_, i) => ({ rs: 'rs' + i, status: 'called', genotype: 'G/G' })),
+      prediction: { scores: [0.48, 0.31, 0.21] },
+    }
+    post.mockResolvedValueOnce(answer)
+    await wrapper.get('#trait-run').trigger('click')
+    await flushPromises()
+    expect(post.mock.calls[post.mock.calls.length - 1][1].predict).toBe(true)
+    expect(wrapper.get('#trait-estimate').text()).toMatch(/没有明显倾向|Inconclusive/)
+    expect(wrapper.get('#trait-estimate').text()).toContain('48.0%')
+    await wrapper.get('#trait-predict').setValue(false)
+    expect(wrapper.find('#trait-result').exists()).toBe(false)
+    await wrapper.get('#trait-predict').setValue(true)
+    post.mockResolvedValueOnce({ ...answer, prediction: { scores: [0.7, 0.4, 0.3] } })
+    await wrapper.get('#trait-run').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('#trait-estimate').exists()).toBe(false)
+    expect(wrapper.find('[role=alert]').exists()).toBe(true)
+  } finally {
+    wrapper.unmount()
+  }
+})

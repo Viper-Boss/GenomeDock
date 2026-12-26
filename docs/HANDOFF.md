@@ -220,3 +220,7 @@ pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build
 ## 频率库、指数和个人位点
 
 #34 已合入 main（a89ab3c）。升级至迁移 004 前请备份数据库。内置表编译进服务，自定义表保存在 SQLite。审查时核对[计数来源](FREQUENCIES.md)、[完整面板限制](USER_GUIDE.md#亲权指数与频率库)及[合成例验证](INCREMENTAL.md)。Linux 配有 samtools 和 BCFtools 时运行真实工具测试。使用合成 VCF，勿提交本机参考序列、个人样本、报告或数据库。
+
+## 扩展人群频率和模型
+
+#35 合并到 3082cd4。本轮不升级数据库或应用版本。内置数据由 phase3.json 和原 GD21 快照构建。请保留旧指纹，单独验证新版本。更新个人模型时复核[已知限制](TRAIT_MODELS.md)及[测试范围](INCREMENTAL.md)。不得把预测接入未授权的分析、身份判定或医疗决策。

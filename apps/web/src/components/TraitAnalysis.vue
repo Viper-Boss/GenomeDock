@@ -3,6 +3,7 @@
 import { computed, ref, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Dna, ShieldCheck } from 'lucide-vue-next'
+import TraitPrediction, { validPrediction, type Prediction } from './TraitPrediction.vue'
 import { api, ApiError } from '../api/client'
 const props = defineProps<{ topic: string; title: string }>()
 const { locale } = useI18n(),
@@ -24,7 +25,8 @@ type Site = {
   summary_en: string
   source: string
 }
-type Result = { assembly: string; topic: string; edition: number; rows: Site[] }
+type Result = { assembly: string; topic: string; edition: number; rows: Site[]; prediction?: Prediction }
+const predict = ref(false)
 const opened = ref(false),
   busy = ref(false),
   id = ref(''),
@@ -49,6 +51,7 @@ function reset() {
   controller = undefined
   busy.value = false
   consent.value = false
+  predict.value = false
   error.value = ''
   result.value = undefined
 }
@@ -78,15 +81,16 @@ async function run(action: 'list' | 'traits') {
     } else {
       const r = await api.post<Result>(
         '/api/v1/profiles',
-        { action, id: id.value, consent: true, topic: props.topic },
+        { action, id: id.value, consent: true, topic: props.topic, ...(predict.value ? { predict: true } : {}) },
         controller.signal,
       )
       if (ticket !== generation) return
       if (
         r.topic !== props.topic ||
-        r.edition !== 1 ||
+        r.edition !== (predict.value ? 2 : 1) ||
+        (predict.value ? !validPrediction(props.topic, r.prediction) : r.prediction !== undefined) ||
         !['GRCh37', 'GRCh38'].includes(r.assembly) ||
-        r.rows.length !== (props.topic === 'blood' ? 3 : 2)
+        r.rows.length !== (props.topic === 'blood' ? 3 : predict.value ? 6 : 2)
       )
         throw Error()
       result.value = r
@@ -125,8 +129,8 @@ async function run(action: 'list' | 'traits') {
     <div class="muted small">
       {{
         l(
-          '按所选特征核对 2–3 个研究位点。使用已验证的 GRCh37 或 GRCh38 参考和单样本 VCF，仅在本机或 NAS 读取。',
-          'Review 2–3 research markers per trait using a verified GRCh37 or GRCh38 reference and a single-sample VCF on your device or NAS.',
+          '默认仅查看位点。可另外授权运行个人预测模型，每项核对 3 或 6 个位点。使用已验证的 GRCh37 或 GRCh38 参考和单样本 VCF，仅在本机或 NAS 读取。',
+          'Optional models use three or six markers. Review calls using a verified GRCh37 or GRCh38 reference and a single-sample VCF on your device or NAS.',
         )
       }}
     </div>
@@ -145,13 +149,7 @@ async function run(action: 'list' | 'traits') {
           <option v-for="p in profiles" :key="p.id" :value="p.id">{{ p.alias }}</option>
         </select>
         <label class="small"
-          ><input
-            id="trait-consent"
-            type="checkbox"
-            v-model="consent"
-            :disabled="!id"
-            @change="!consent && reset()"
-          />
+          ><input id="trait-consent" type="checkbox" v-model="consent" :disabled="!id" @change="!consent && reset()" />
           {{
             l(
               '我获准查看此特征的位点记录，了解结果仅供研究。',
@@ -159,6 +157,21 @@ async function run(action: 'list' | 'traits') {
             )
           }}</label
         >
+        <label class="small">
+          <input
+            id="trait-predict"
+            type="checkbox"
+            v-model="predict"
+            :disabled="!consent || busy"
+            @change="result = undefined"
+          />
+          {{
+            l(
+              '另行授权本次个人预测，了解模型可能不适用于我',
+              'I also authorize a research estimate that may not generalize to me',
+            )
+          }}
+        </label>
         <button id="trait-run" class="btn primary" :disabled="busy || !id || !consent" @click="run('traits')">
           {{ l('分析所选特征', 'Analyze trait markers') }}
         </button>
@@ -170,14 +183,12 @@ async function run(action: 'list' | 'traits') {
       </div>
       <div v-if="result" class="stack" id="trait-result">
         <div class="row wrap" role="status">
-          <b
-            >{{ result.assembly }} · {{ l('可用位点', 'Usable markers') }} {{ usable }} /
-            {{ result.rows.length }}</b
-          >
+          <b>{{ result.assembly }} · {{ l('可用位点', 'Usable markers') }} {{ usable }} / {{ result.rows.length }}</b>
           <span class="muted small"
             >{{ l('正链展示，省略相位', 'Forward strand, phase omitted') }} · v{{ result.edition }}</span
           >
         </div>
+        <TraitPrediction v-if="predict && result.prediction" :prediction="result.prediction" :topic="topic" />
         <div class="site-grid">
           <article v-for="s in result.rows" :key="s.rs" class="site">
             <div class="row wrap">
@@ -210,12 +221,12 @@ async function run(action: 'list' | 'traits') {
           {{
             topic === 'blood'
               ? l(
-                  '无法确定 ABO 或 Rh 血型，不能据此输血或配血。',
+                  '临床 ABO 和 Rh 血型须由专业检测确认，不能据此输血或配血。',
                   'Does not establish ABO or Rh type. Do not use for transfusion or matching.',
                 )
               : l(
-                  '结果受其他基因、人群背景和年龄影响，不能据此预测外貌。',
-                  'Other genes, ancestry and age matter. This does not predict appearance.',
+                  '结果受其他基因、人群背景和年龄影响，无法确定实际外貌。',
+                  'Other genes, ancestry and age matter. Actual appearance may differ.',
                 )
           }}
         </div>
