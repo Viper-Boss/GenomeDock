@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Annotate a local VCF or VCF.gz copy per ALT using a selected ClinVar snapshot. Preserve sample columns and show match, conflict, missing and unsupported counts.
+- Download dated GRCh37 or GRCh38 ClinVar releases from NCBI on request, verify before indexing and retain older versions. Offline mode blocks update requests.
+
 - Show complete and partial M5 evidence for pinned Broad assembly19 and assembly38 dictionaries.
 - Add optional verified checkpoints for coordinate-sorted BAM/CRAM conversion with explicit discard, retry and record count validation.
 - Build versioned local ClinVar indexes from checksum-verified sites-only VCF files and show exact allele evidence, conflicts and missing values.
