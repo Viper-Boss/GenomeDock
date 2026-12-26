@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Update zip and cookie, reject undecodable ZIP entry names, and require Rust 1.89 or newer for the locked ZIP dependency.
+
 - Add the local tools catalog, staged workflows, verified HTTPS packages and static report previews.
 - Guide local imports and conversion, require complete M5 evidence for automatic matching and roll back conflicting batches.
 - Present measured QC and export summary metrics. Add an isolated manual figure and research checklist without genetic prediction.

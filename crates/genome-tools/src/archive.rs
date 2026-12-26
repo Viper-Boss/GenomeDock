@@ -89,14 +89,14 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path, binary_name: &str) -> Resul
     let mut remaining = MAX_TOTAL_BYTES;
     for i in 0..zip.len() {
         let entry = zip.by_index(i).map_err(|e| format!("zip entry {i}: {e}"))?;
-        if entry.is_symlink() || entry.name().contains(['\\', ':']) {
+        if entry.is_symlink() || entry.name().map_err(|_| "invalid zip name")?.contains(['\\', ':']) {
             return Err("unsafe zip entry".into());
         }
         let Some(name_path) = entry.enclosed_name() else {
-            return Err(format!("unsafe path in zip archive: {}", entry.name()));
+            return Err("unsafe path in zip archive".into());
         };
         let Some(rel) = safe_relative(&name_path) else {
-            return Err(format!("unsafe path in zip archive: {}", entry.name()));
+            return Err("unsafe path in zip archive".into());
         };
         let out_path = dest_dir.join(&rel);
         if entry.is_dir() {

@@ -60,7 +60,7 @@
 
 ## 3. 开发与验证
 
-环境要求：Rust stable（≥ 1.85）、Node.js 22、pnpm 10。运行时需要 samtools / bgzip / tabix / aria2c，可以放在 PATH 里，也可以用 `--engine-dir` 指定目录。
+环境要求：Rust stable（zip 9.10.1 要求 ≥ 1.89，使用当前 stable）、Node.js 22、pnpm 10。运行时需要 samtools / bgzip / tabix / aria2c，可以放在 PATH 里，也可以用 `--engine-dir` 指定目录。
 
 ```bash
 # 提 PR 前必须全部通过（CI 跑的是同一套）

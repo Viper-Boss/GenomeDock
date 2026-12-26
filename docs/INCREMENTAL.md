@@ -49,3 +49,7 @@ WSL cargo test 通过，bcftools stats -s - 统计合成 VCF，测试确认 3 �
 - [refget](https://samtools.github.io/hts-specs/refget.html) 提供序列标识背景。自动关联限定已导入参考，不推定完整组装版本。
 - [Picard LiftoverVcf](https://gatk.broadinstitute.org/hc/en-us/articles/30332012241051-LiftoverVcf-Picard) 用于后续评估坐标映射、参考核验与拒绝记录。本轮没有迁移执行器。
 - [遗传检测结果的局限](https://medlineplus.gov/genetics/understanding/dtcgenetictesting/dtcresults/) 用于研究预览的说明。未上传任何基因文件。
+
+## 依赖复核
+
+移植 Dependabot #20 和 #21 的锁文件更新，cookie 0.18.4、zip 9.10.1。原 #21 在 CI 编译失败，原因是新版 zip 的条目名称读取可能返回错误。现遇到不可读名称直接拒绝解压。工作区声明的 Rust 下限同步到 1.89，实际测试用更新的 stable，并未验证最低工具链。glib 0.18.5 由 Tauri 的 Linux GTK 3 依赖链引入，未强行替换为 ABI/API 不兼容的系列。待上游依赖升级后复核。
