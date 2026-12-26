@@ -30,25 +30,35 @@ const reports = ref<JobReportRecord[]>([])
 const openReport = ref<JobReportRecord | null>(null)
 const loading = ref(true)
 
+let listRevision=0
 async function load() {
+  const generation=++listRevision
   try {
     const r = await api.get<{ items: Job[] }>(`/api/v1/jobs?group=${group.value}&page_size=100`)
+    if(generation!==listRevision)return
     list.value = r.items
     if (!selectedId.value && r.items.length) selectedId.value = r.items[0].id
   } catch (e) {
-    app.fail(e)
+    if(generation===listRevision)app.fail(e)
   } finally {
-    loading.value = false
+    if(generation===listRevision)loading.value = false
   }
 }
+watch(()=>route.query.id,id=>{ if(typeof id==='string'&&id!==selectedId.value){group.value='all';selectedId.value=id} })
+let revision=0
 async function loadEvents() {
-  if (!selectedId.value) return
+  const current=++revision
+  if(!selectedId.value){events.value=[];reports.value=[];return}
   try {
-    ;[events.value, reports.value] = await Promise.all([
-      api.get<JobEvent[]>(`/api/v1/jobs/${selectedId.value}/events`),
-      api.get<JobReportRecord[]>(`/api/v1/jobs/${selectedId.value}/reports`).catch(() => []),
+    const [nextEvents,nextReports] = await Promise.all([
+      api.get<JobEvent[]>(`/api/v1/jobs/${encodeURIComponent(selectedId.value)}/events`),
+      api.get<JobReportRecord[]>(`/api/v1/jobs/${encodeURIComponent(selectedId.value)}/reports`).catch(() => []),
     ])
+    if(current!==revision)return
+    events.value=nextEvents
+    reports.value=nextReports
   } catch {
+    if(current!==revision)return
     events.value = []
     reports.value = []
   }
@@ -56,6 +66,7 @@ async function loadEvents() {
 onMounted(load)
 watch(group, load)
 watch(selectedId, (id) => {
+  events.value=[];reports.value=[];openReport.value=null
   loadEvents()
   if (id) router.replace({ query: { id } })
 }, { immediate: true })
@@ -120,7 +131,7 @@ async function retry() {
           <table class="table">
             <thead><tr><th>{{ t('common.name') }}</th><th>{{ t('jobs.progress') }}</th><th>{{ t('common.status') }}</th><th>{{ t('jobs.elapsed') }}</th></tr></thead>
             <tbody>
-              <tr v-for="j in rows" :key="j.id" class="clickable" :class="{ selected: j.id === selectedId }" @click="selectedId = j.id">
+              <tr v-for="j in rows" :key="j.id" class="clickable" :class="{ selected: j.id === selectedId }" tabindex="0" @keydown.enter="selectedId=j.id" @click="selectedId = j.id">
                 <td><div class="ellipsis" style="max-width: 300px">{{ j.title }}</div><div class="small faint">{{ dateTime(j.created_at, locale) }} · {{ j.stage ?? '' }}</div></td>
                 <td><JobProgress :job="j" /></td>
                 <td><JobStateTag :state="j.state" /></td>

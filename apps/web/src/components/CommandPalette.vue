@@ -4,14 +4,16 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { api } from '../api/client'
-import type { FileRecord } from '../api/types'
+import { Search, FileText, ArrowUpRight, ListChecks } from 'lucide-vue-next'
+import type { FileRecord, Job } from '../api/types'
 
 const emit = defineEmits<{ close: [] }>()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const router = useRouter()
 const q = ref('')
 const idx = ref(0)
 const input = ref<HTMLInputElement>()
+const jobs = ref<Job[]>([])
 const files = ref<FileRecord[]>([])
 
 const pages = computed(() => [
@@ -25,32 +27,60 @@ const pages = computed(() => [
   { label: t('refs.importLocal'), to: '/references?import=1' },
   { label: t('nav.downloads'), to: '/downloads' },
   { label: t('nav.jobs'), to: '/jobs' },
+  { label: t('nav.explorer'), to: '/explorer', keywords: 'qc 质控 genome browser 基因浏览器' },
+  { label: t('nav.profiles'), to: '/profiles', keywords: 'gene sample 基因 变异 收藏 笔记' },
+  { label: t('nav.kinship'), to: '/kinship', keywords: 'kinship parent gd110 亲子鉴定 亲权 cpi' },
+  { label: t('nav.traits'), to: '/traits', keywords: 'traits eyes 身高 血型 瞳色 遗传 pgs height' },
+  { label: locale.value === 'en' ? 'VCF workbench' : 'VCF 工作台', to: '/vcf', keywords: 'liftover 归一化' },
+  { label: t('kinds.bam_to_cram'), to: '/convert?kind=bam_to_cram' },
   { label: t('nav.tools'), to: '/tools' },
   { label: t('nav.settings'), to: '/settings' },
   { label: t('nav.sponsor'), to: '/sponsor' },
   { label: t('usage.title'), to: '/settings?tab=privacy' },
 ])
-let timer: number | undefined
-watch(q, (v) => {
+watch(q, (v, _, cleanup) => {
   idx.value = 0
-  window.clearTimeout(timer)
-  if (!v.trim()) {
-    files.value = []
-    return
-  }
-  timer = window.setTimeout(async () => {
+  files.value = []
+  if (!v.trim()) return
+  let current = true
+  const timer = window.setTimeout(async () => {
     try {
-      const r = await api.get<{ items: FileRecord[] }>(`/api/v1/files?page_size=8&search=${encodeURIComponent(v.trim())}`)
-      files.value = r.items
+      const r = await api.get<{ items: FileRecord[] }>(
+        `/api/v1/files?page_size=8&search=${encodeURIComponent(v.trim())}`,
+      )
+      if (current) files.value = r.items
     } catch {
-      files.value = []
+      /* Page navigation remains available offline. */
     }
   }, 180)
+  cleanup(() => {
+    current = false
+    window.clearTimeout(timer)
+  })
 })
 const results = computed(() => {
   const s = q.value.trim().toLowerCase()
-  const p = pages.value.filter((x) => !s || x.label.toLowerCase().includes(s))
-  return [...p, ...files.value.map((f) => ({ label: `📄 ${f.display_name}`, to: `/files?open=${f.id}` }))]
+  const p = pages.value
+    .filter((x) => !s || (x.label + ' ' + (x.keywords || '')).toLowerCase().includes(s))
+    .map((x) => ({ ...x, icon: ArrowUpRight }))
+  const matches = s
+    ? jobs.value
+        .filter((j) => j.title.toLowerCase().includes(s))
+        .slice(0, 5)
+        .map((j) => ({ label: j.title, to: '/jobs?id=' + encodeURIComponent(j.id), icon: ListChecks }))
+    : []
+  return [
+    ...p,
+    ...files.value.map((f) => ({
+      label: f.display_name,
+      to: '/files?open=' + encodeURIComponent(f.id),
+      icon: FileText,
+    })),
+    ...matches,
+  ]
+})
+watch(idx, () => input.value?.parentElement?.querySelector('.active')?.scrollIntoView?.({ block: 'nearest' }), {
+  flush: 'post',
 })
 function go(i: number) {
   const r = results.value[i]
@@ -59,22 +89,56 @@ function go(i: number) {
   emit('close')
 }
 function key(e: KeyboardEvent) {
-  if (e.key === 'ArrowDown') idx.value = Math.min(idx.value + 1, results.value.length - 1)
+  if (e.isComposing) return
+  if (e.key === 'Tab') {
+    e.preventDefault()
+    return
+  }
+  if (e.key === 'ArrowDown') idx.value = Math.max(0, Math.min(idx.value + 1, results.value.length - 1))
   else if (e.key === 'ArrowUp') idx.value = Math.max(idx.value - 1, 0)
   else if (e.key === 'Enter') go(idx.value)
   else if (e.key === 'Escape') emit('close')
   else return
   e.preventDefault()
 }
-onMounted(() => input.value?.focus())
+onMounted(async () => {
+  input.value?.focus()
+  try {
+    jobs.value = (await api.get<{ items: Job[] }>('/api/v1/jobs?group=all&page_size=100')).items
+  } catch {
+    /* navigation works without jobs */
+  }
+})
 </script>
 
 <template>
   <div class="backdrop" @mousedown.self="emit('close')">
-    <div class="pal card" role="dialog" :aria-label="t('palette.title')">
-      <input ref="input" v-model="q" class="input" :placeholder="t('palette.placeholder')" @keydown="key" />
-      <ul>
-        <li v-for="(r, i) in results" :key="r.to + i" :class="{ active: i === idx }" @mouseenter="idx = i" @click="go(i)">{{ r.label }}</li>
+    <div class="pal card" role="dialog" aria-modal="true" :aria-label="t('palette.title')">
+      <Search class="magnify muted" :size="18" /><input
+        role="combobox"
+        aria-controls="search-list"
+        aria-expanded="true"
+        :aria-label="t('palette.placeholder')"
+        :aria-activedescendant="results.length ? 'search-' + idx : undefined"
+        ref="input"
+        v-model="q"
+        class="input"
+        :placeholder="t('palette.placeholder')"
+        @keydown="key"
+      />
+      <ul id="search-list" role="listbox">
+        <li
+          role="option"
+          :id="'search-' + i"
+          :aria-selected="i === idx"
+          v-for="(r, i) in results"
+          :key="r.to + i"
+          :class="{ active: i === idx }"
+          @mouseenter="idx = i"
+          @click="go(i)"
+        >
+          <component :is="r.icon" :size="16" /><span class="ellipsis">{{ r.label }}</span>
+        </li>
         <li v-if="!results.length" class="muted">{{ t('palette.noResult') }}</li>
       </ul>
     </div>
@@ -82,10 +146,62 @@ onMounted(() => input.value?.focus())
 </template>
 
 <style scoped>
-.backdrop { position: fixed; inset: 0; background: rgba(10, 20, 40, .35); z-index: 90; display: flex; justify-content: center; padding-top: 12vh; }
-.pal { width: min(560px, calc(100vw - 32px)); padding: 10px; height: fit-content; box-shadow: var(--shadow-lg); }
-.pal .input { width: 100%; height: 42px; font-size: 15px; }
-ul { list-style: none; margin: 8px 0 0; padding: 0; max-height: 50vh; overflow: auto; }
-li { padding: 9px 10px; border-radius: 8px; cursor: pointer; }
-li.active { background: var(--primary-soft); color: var(--primary); }
+.backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(10, 20, 40, 0.35);
+  z-index: 90;
+  display: flex;
+  justify-content: center;
+  padding-top: 12vh;
+}
+.pal {
+  width: min(560px, calc(100vw - 32px));
+  padding: 10px;
+  height: fit-content;
+  box-shadow: var(--shadow-lg);
+}
+.pal .input {
+  width: 100%;
+  height: 42px;
+  font-size: 15px;
+}
+ul {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  max-height: 50vh;
+  overflow: auto;
+}
+li {
+  padding: 9px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+li.active {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.pal {
+  position: relative;
+}
+.magnify {
+  position: absolute;
+  left: 24px;
+  top: 22px;
+}
+.pal .input {
+  padding-left: 39px;
+}
+li {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+li svg {
+  flex: none;
+}
+.backdrop {
+  backdrop-filter: blur(4px);
+}
 </style>

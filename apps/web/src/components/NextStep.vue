@@ -13,7 +13,7 @@ const id = ref('')
 const file = computed(() => props.files.find(f => f.id === id.value) ?? props.files[0])
 const info = ref<FileDetail>()
 const failed = ref(false)
-watch(() => [file.value?.id, file.value?.reference_id, file.value?.mtime], async (_, __, cleanup) => {
+watch([() => file.value?.id, () => file.value?.reference_id, () => file.value?.mtime,()=>file.value?.exists], async (_, __, cleanup) => {
   let stale = false
   cleanup(() => { stale = true })
   info.value = undefined

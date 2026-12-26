@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Refresh the workspace, navigation, local search, login, onboarding and trait views. Add keyboard access and a direct VCF entry. Fix stale filters, job selections and disk usage labels.
+- Add an opt-in GD110 joint estimate for pinned sparse tables, three shrinkage strengths and a four-page local PDF. Fix perfect-LD rounding at r² = 1.
+- Estimate mean adult height in cm only with a complete score and compatible, authorized local calibration summaries that pass independent holdout checks. No population coefficients are bundled.
+
 - Browse phased 1000 Genomes counts across 26 cohorts. Use eligible pairs with a verified map and inspect zero cells that block full-panel research.
 - Compare Chinese iris photo studies and validate authorized local aggregates with held-out error bounds. No Chinese calibration curve is assumed.
 - Add separate opt-in height scores for PGS002803 (GRCh37) and PGS002748 (GRCh38). Incomplete genotypes show coverage and bounds only.

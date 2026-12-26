@@ -18,6 +18,10 @@ pub(super) struct Input {
     source: String,
     release: String,
     pairs: Vec<Adjacent>,
+    // Consent is outside the aggregate data. Keep the unmodified source
+    // digest stable across strength settings and across older clients.
+    #[serde(default, skip_serializing)]
+    pub(super) regularize: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -34,6 +38,23 @@ fn bad() -> AppError {
     )
 }
 
+// Shrink all four cells of a sparse table toward linkage equilibrium.
+// Row and column marginals are preserved. Never apply this to a missing
+// observation, a custom panel, or a pair with four positive cells.
+fn shrink(counts: [u32; 4], k: f64) -> [[f64; 2]; 2] {
+    let [a, b, c, d] = counts.map(f64::from);
+    let n = a + b + c + d;
+    let px = [(a + b) / n, (c + d) / n];
+    let py = [(a + c) / n, (b + d) / n];
+    let joint = [[a, b], [c, d]];
+    std::array::from_fn(|i| {
+        std::array::from_fn(|j| {
+            let prob = (joint[i][j] + k * px[i] * py[j]) / (n + k);
+            prob / px[i]
+        })
+    })
+}
+
 impl Input {
     pub(super) fn prepare(&self, panel: &Panel, cm: &[f64]) -> AppResult<Study> {
         if frequencies::gd22_subset(panel)?.is_none()
@@ -48,6 +69,20 @@ impl Input {
         {
             return Err(bad());
         }
+        let builtin = if self.regularize {
+            // Mode::Table checks the pinned file SHA, exact marker order,
+            // sample totals and both allele counts without dropping zero cells.
+            let original = frequencies::phased::query(&panel.sha256, frequencies::phased::Mode::Table)?;
+            if original != json!(self) || !self.pairs.iter().any(|p| p.counts.contains(&0)) {
+                return Err(AppError::invalid(
+                    "零计数研究仅支持与内置分相表完全一致的原始数据",
+                    "Regularization requires an exact match to the built-in sparse phased table",
+                ));
+            }
+            true
+        } else {
+            frequencies::phased::matches(panel, &json!(self))
+        };
         let n = panel.markers[0].an;
         let mut min_count = n;
         let mut min_theta = 0.5f64;
@@ -62,6 +97,7 @@ impl Input {
                 if m.an != n {
                     return Err(bad());
                 }
+                let mut sparse = None;
                 let transition = if offset == 0 {
                     let p = f64::from(m.ac) / f64::from(n);
                     Transition {
@@ -77,7 +113,7 @@ impl Input {
                         return Err(bad());
                     }
                     let [a, b, c, d] = pair.counts;
-                    if pair.counts.contains(&0) {
+                    if pair.counts.contains(&0) && !self.regularize {
                         return Err(AppError::invalid(
                             "相邻单倍型含零计数，无法评估该组转移概率。请保留原始数据，不要补值。",
                             "A haplotype count is zero. Transition support is uncertain. Do not impute missing counts.",
@@ -90,17 +126,29 @@ impl Input {
                     let theta = -0.5 * (-delta / 50.0).exp_m1();
                     min_theta = min_theta.min(theta);
                     max_theta = max_theta.max(theta);
-                    let (_, _, r2) = linkage::ld(pair.counts.map(|v| f64::from(v) / f64::from(n)));
+                    // Use the count-scale phi coefficient. At perfect LD, computing
+                    // D from normalized frequencies can give r² just above 1.
+                    let r2 = {
+                        let [a, b, c, d] = pair.counts.map(f64::from);
+                        (a * d - b * c).powi(2) / ((a + b) * (c + d) * (a + c) * (b + d))
+                    };
+                    if !(0.0..=1.0).contains(&r2) {
+                        return Err(bad());
+                    }
                     max_r2 = max_r2.max(r2);
                     min_count = pair.counts.iter().copied().min().unwrap_or(n).min(min_count);
                     let normalize = |x: u32, y: u32| [f64::from(x) / f64::from(x + y), f64::from(y) / f64::from(x + y)];
-                    Transition {
-                        allele: [normalize(a, b), normalize(c, d)],
-                        theta,
-                    }
+                    let allele = if pair.counts.contains(&0) {
+                        sparse = Some(pair.counts);
+                        shrink(pair.counts, 1.0)
+                    } else {
+                        [normalize(a, b), normalize(c, d)]
+                    };
+                    Transition { allele, theta }
                 };
                 chromosome.push(Site {
                     transition,
+                    sparse,
                     rsid: m.rsid.clone(),
                     calls: None,
                 });
@@ -112,7 +160,6 @@ impl Input {
             return Err(bad());
         }
         let sha256 = hex::encode(Sha256::digest(serde_json::to_vec(self).map_err(AppError::internal)?));
-        let builtin = frequencies::phased::matches(panel, &json!(self));
         let map_sha256 = hex::encode(Sha256::digest(serde_json::to_vec(cm).map_err(AppError::internal)?));
         Ok(Study {
             groups,
@@ -130,6 +177,7 @@ pub(super) struct Study {
 
 struct Site {
     transition: Transition,
+    sparse: Option<[u32; 4]>,
     rsid: String,
     calls: Option<Calls>,
 }
@@ -220,12 +268,30 @@ impl Study {
             site.calls = Some(Calls { child, tested, other });
         }
     }
+    fn logs(&self) -> Option<Vec<f64>> {
+        self.groups.iter().map(|group| chromosome_log_ratio(group)).collect()
+    }
+
+    fn sensitivity(&mut self, k: f64) -> Option<f64> {
+        for site in self.groups.iter_mut().flatten() {
+            if let Some(original) = site.sparse {
+                // Always start from the observed counts, never from another
+                // strength's fitted transition probabilities.
+                site.transition.allele = shrink(original, k);
+            }
+        }
+        Some(self.logs()?.iter().sum())
+    }
+
     pub(super) fn report(mut self) -> Option<Value> {
-        let logs = self
-            .groups
-            .iter()
-            .map(|group| chromosome_log_ratio(group))
-            .collect::<Option<Vec<_>>>()?;
+        let logs = self.logs()?;
+        let zero_pairs = self.groups.iter().flatten().filter(|s| s.sparse.is_some()).count();
+        if zero_pairs > 0 {
+            let half = self.sensitivity(0.5)?;
+            let double = self.sensitivity(2.0)?;
+            self.summary["regularization"] = json!({"k":1,"zero_pairs":zero_pairs,
+                "log10_cpi_k05":half,"log10_cpi_k2":double});
+        }
         self.summary["log10_cpi"] = json!(logs.iter().sum::<f64>());
         self.summary["by_chromosome"] = json!(logs);
         Some(self.summary)

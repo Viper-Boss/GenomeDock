@@ -32,7 +32,9 @@ const loading = ref(true)
 const selected = ref<string | null>((route.query.open as string) || null)
 const picking = ref(route.query.import === '1')
 
+let revision=0
 async function load() {
+  const current=++revision
   loading.value = true
   const q = new URLSearchParams({ page: String(page.value), page_size: String(pageSize), sort: sort.value })
   if (search.value.trim()) q.set('search', search.value.trim())
@@ -40,25 +42,30 @@ async function load() {
   if (refFilter.value) q.set('reference', refFilter.value)
   try {
     const r = await api.get<{ items: FileRecord[]; total: number }>(`/api/v1/files?${q}`)
+    if(current!==revision)return
     items.value = r.items
     total.value = r.total
   } catch (e) {
-    app.fail(e)
+    if(current===revision)app.fail(e)
   } finally {
-    loading.value = false
+    if(current===revision)loading.value = false
   }
 }
 onMounted(load)
-let timer: number | undefined
-watch(search, () => {
-  window.clearTimeout(timer)
-  timer = window.setTimeout(() => {
-    page.value = 1
-    load()
+watch(search, (_,__,cleanup) => {
+  const timer = window.setTimeout(() => {
+    if(page.value===1) load()
+    else page.value=1
   }, 250)
+  cleanup(()=>window.clearTimeout(timer))
 })
-watch([format, refFilter, sort, page], load)
+watch([format,refFilter,sort],()=>{
+  if(page.value===1) load()
+  else page.value=1
+})
+watch(page,load)
 watch(() => live.filesTick, load)
+watch(()=>route.query.import,v=>{picking.value=v==='1'})
 watch(() => route.query.open, (v) => v && (selected.value = v as string))
 
 async function register(paths: string[]) {
@@ -76,6 +83,13 @@ async function register(paths: string[]) {
     app.fail(e)
   }
 }
+const filtering = computed(()=>!!(search.value.trim() || format.value || refFilter.value))
+function clearFilters(){
+  search.value=''
+  format.value=''
+  refFilter.value=''
+  page.value=1
+}
 const pages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
 function closePicker() {
   picking.value = false
@@ -92,17 +106,17 @@ function closePicker() {
     </div>
 
     <div class="card toolbar">
-      <div class="searchbox"><Search :size="16" class="faint" /><input v-model="search" class="input" :placeholder="t('common.search')" /></div>
-      <select v-model="format" class="select">
+      <div class="searchbox"><Search :size="16" class="faint" /><input v-model="search" type="search" :aria-label="t('common.search')" class="input" :placeholder="t('common.search')" /></div>
+      <select v-model="format" :aria-label="t('files.filterFormat')" class="select">
         <option value="">{{ t('files.filterFormat') }}</option>
         <option v-for="f in ['cram', 'bam', 'sam', 'vcf', 'vcf_gz', 'bcf', 'fastq', 'fastq_gz', 'fasta', 'fasta_gz']" :key="f" :value="f">{{ f.replace('_gz', '.gz').toUpperCase() }}</option>
       </select>
-      <select v-model="refFilter" class="select">
+      <select v-model="refFilter" :aria-label="t('files.filterRef')" class="select">
         <option value="">{{ t('files.filterRef') }}</option>
         <option value="matched">{{ t('files.refMatched') }}</option>
         <option value="unmatched">{{ t('files.refUnmatched') }}</option>
       </select>
-      <select v-model="sort" class="select">
+      <select v-model="sort" :aria-label="locale==='en'?'Sort files':'文件排序'" class="select">
         <option value="created">{{ t('files.sortCreated') }}</option>
         <option value="name">{{ t('files.sortName') }}</option>
         <option value="size">{{ t('files.sortSize') }}</option>
@@ -113,6 +127,10 @@ function closePicker() {
     <div class="layout" :class="{ withDrawer: !!selected }">
       <section class="card" style="padding: 0">
         <div v-if="loading && !items.length" class="skeleton" style="height: 200px; margin: 16px" />
+        <div v-else-if="!items.length && filtering" class="empty">
+          <Search :size="32" class="icon"/>{{locale==='en'?'No files match the filters':'没有符合筛选条件的文件'}}
+          <button class="btn" @click="clearFilters">{{locale==='en'?'Clear filters':'清空筛选'}}</button>
+        </div>
         <div v-else-if="!items.length" class="empty">
           <Folder :size="40" class="icon" /><div>{{ t('files.empty') }}</div>
           <button class="btn primary" @click="picking = true">{{ t('files.import') }}</button>
@@ -123,9 +141,9 @@ function closePicker() {
               <tr><th>{{ t('common.name') }}</th><th>{{ t('files.format') }}</th><th>{{ t('common.size') }}</th><th>{{ t('files.reference') }}</th><th>{{ t('files.index') }}</th><th>{{ t('files.quickcheck') }}</th><th>{{ t('files.depth') }}</th></tr>
             </thead>
             <tbody>
-              <tr v-for="f in items" :key="f.id" class="clickable" :class="{ selected: f.id === selected }" @click="selected = f.id">
+              <tr v-for="f in items" :key="f.id" class="clickable" :class="{ selected: f.id === selected }" tabindex="0" @keydown.enter="selected = f.id" @click="selected = f.id">
                 <td>
-                  <div class="ellipsis" :title="f.path" style="max-width: 320px">{{ middle(f.display_name, 44) }}</div>
+                  <div class="ellipsis" :title="f.path_redacted" style="max-width: 320px">{{ middle(f.display_name, 44) }}</div>
                   <div class="small faint ellipsis" style="max-width: 320px">{{ f.path_redacted }}<span v-if="!f.exists" class="tag err" style="margin-left: 6px">{{ t('files.missing') }}</span></div>
                 </td>
                 <td><FormatTag :format="f.format" /></td>
@@ -169,5 +187,13 @@ function closePicker() {
 .pager { justify-content: center; padding: 10px; }
 @media (max-width: 1200px) {
   .layout.withDrawer { grid-template-columns: minmax(0, 1fr); }
+}
+@media(max-width:700px){
+.toolbar{display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) 36px}
+.toolbar select:last-of-type{grid-column:1/3}
+.searchbox{min-width:0;grid-column:1/-1}
+.toolbar .select{grid-row:2}
+.toolbar select:last-of-type{grid-row:3}
+.toolbar .icon-only{grid-column:3;grid-row:3}
 }
 </style>

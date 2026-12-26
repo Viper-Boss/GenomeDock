@@ -206,6 +206,18 @@ const jointResult: JointResult = {
   by_chromosome: Array(22).fill(-0.25),
 }
 const jointReport = { ...gdReport, model: { ...gdModel, population: ldPanel.population, joint: jointResult } }
+const sparseInput = structuredClone(jointInput)
+sparseInput.pairs[0].counts = [100, 50, 50, 0]
+const sparseStudy = { ...jointStudy, builtin: true, requiresRegularization: true, input: sparseInput }
+const regularization = { k: 1, zero_pairs: 1, log10_cpi_k05: -5.625, log10_cpi_k2: -5.375 }
+const sparseResult: JointResult = {
+  ...jointResult,
+  builtin: true,
+  min_count: 0,
+  max_r2: 1 / 9,
+  regularization,
+}
+const sparseReport = { ...jointReport, model: { ...jointReport.model, joint: sparseResult } }
 const mapInfo = {
   offline: false,
   supported: true,
@@ -364,40 +376,46 @@ it('renders two PDF pages for a full 22-autosome trio without exposing private i
     )
   try {
     for (const english of [true, false])
-      for (const mode of ['single', 'multi', 'none', 'gd110', 'linkage', 'joint']) {
+      for (const mode of ['single', 'multi', 'none', 'gd110', 'linkage', 'joint', 'sparse']) {
         const enabled = mode !== 'none'
         fake.fillText.mockClear()
         const data = summary(
-          mode === 'joint'
-            ? jointReport
-            : mode === 'linkage'
-              ? ldReport
-              : mode === 'gd110'
-                ? gdReport
-                : mode === 'multi'
-                  ? expandedData
-                  : enabled
-                    ? panelData
-                    : {
-                        ...trio,
-                        chromosomes: 22,
-                        per_chromosome: [
-                          ...trio.per_chromosome,
-                          ...Array.from({ length: 21 }, (_, index) => ({
-                            chrom: String(index + 2),
-                            comparable: 0,
-                            ibs0: 0,
-                            trio_comparable: 0,
-                            mendel_errors: 0,
-                            known_ibs0: 0,
-                          })),
-                        ],
-                      },
+          mode === 'sparse'
+            ? sparseReport
+            : mode === 'joint'
+              ? jointReport
+              : mode === 'linkage'
+                ? ldReport
+                : mode === 'gd110'
+                  ? gdReport
+                  : mode === 'multi'
+                    ? expandedData
+                    : enabled
+                      ? panelData
+                      : {
+                          ...trio,
+                          chromosomes: 22,
+                          per_chromosome: [
+                            ...trio.per_chromosome,
+                            ...Array.from({ length: 21 }, (_, index) => ({
+                              chrom: String(index + 2),
+                              comparable: 0,
+                              ibs0: 0,
+                              trio_comparable: 0,
+                              mendel_errors: 0,
+                              known_ibs0: 0,
+                            })),
+                          ],
+                        },
           english,
           new Date(),
-          mode === 'joint' || mode === 'linkage' ? ldPair : mode === 'gd110' ? fixed : undefined,
+          mode === 'sparse' || mode === 'joint' || mode === 'linkage'
+            ? ldPair
+            : mode === 'gd110'
+              ? fixed
+              : undefined,
           mode === 'linkage' ? ldInput : undefined,
-          mode === 'joint' ? jointStudy : undefined,
+          mode === 'sparse' ? sparseStudy : mode === 'joint' ? jointStudy : undefined,
         )
         const blob = await pdf(data)
         const doc = await PDFDocument.load(
@@ -410,13 +428,21 @@ it('renders two PDF pages for a full 22-autosome trio without exposing private i
             }),
           ),
         )
-        expect(doc.getPageCount()).toBe(mode === 'joint' || mode === 'linkage' ? 3 : 2)
+        expect(doc.getPageCount()).toBe(mode === 'sparse' ? 4 : mode === 'joint' || mode === 'linkage' ? 3 : 2)
         expect(fake.fillText.mock.calls.map((c) => c[0]).join('')).not.toContain('private-')
         expect(fake.fillText.mock.calls.some((c) => c[0].includes('ISFG'))).toBe(true)
         const page = fake.fillText.mock.calls.map((c) => c[0]).join(' ')
         expect(page.includes('Panel SHA-256')).toBe(enabled)
         if (enabled) {
-          if (mode === 'joint') {
+          if (mode === 'sparse') {
+            expect(page).toContain('3.16228 × 10^-6')
+            expect(page).toContain(english ? 'Sensitivity to zero counts' : '零计数敏感性分析')
+            expect(page).toContain('k = 0.5 · log10(CPI) -5.625')
+            expect(page).toContain('k = 2 · log10(CPI) -5.375')
+            expect(page.match(/chr[0-9]+ -0.25/g)).toHaveLength(22)
+            expect(page).toContain('GD22 CPI')
+            expect(page).not.toContain(ldInput.rsids[0])
+          } else if (mode === 'joint') {
             expect(page).toContain('GD110 log10(CPI)')
             expect(page).toContain('GD22 CPI')
             expect(page).toContain(english ? 'First-order approximation' : '一阶近似')
@@ -812,6 +838,9 @@ it('downloads the public map only by request and requires separate full-model co
     expect.objectContaining({ confirm_joint: true, joint: jointInput }),
     expect.any(AbortSignal),
   )
+  expect(mocks.post.mock.lastCall?.[1]).not.toHaveProperty('confirm_regularization')
+  expect(el('regularization-consent')).toBeNull()
+  expect(el('sensitivity')).toBeNull()
   expect(el('joint-report').textContent).toContain('-5.5')
   expect(el('index').textContent).toContain('GD22 CPI')
   expect(el('report').textContent).not.toContain('private')
@@ -903,9 +932,130 @@ it('loads a matching built-in snapshot locally and withholds counts on sparse pa
   await vi.waitFor(() => expect(el('phase-table')).toBeTruthy())
   await click('zero')
   expect(el('phase-table').querySelectorAll('.phase-table > div').length).toBe(3)
-  expect(() => summary(jointReport, true, new Date(), ldPair, undefined, { ...jointStudy, builtin: true })).toThrow()
+  expect(() =>
+    summary(jointReport, true, new Date(), ldPair, undefined, { ...jointStudy, builtin: true }),
+  ).toThrow()
 })
 
+it('does not offer shrinkage for missing, inconsistent or misreported built-in data', async () => {
+  await chooseJoint({ ...mapInfo, ready: true })
+  const status = {
+    source: sparseInput.source,
+    release: sparseInput.release,
+    pairs: 88,
+    available: false,
+    zero_pairs: 1,
+    missing_pairs: 0,
+    inconsistent_pairs: 0,
+  }
+  for (const patch of [{ missing_pairs: 1 }, { inconsistent_pairs: 1 }, { zero_pairs: 2 }]) {
+    mocks.post.mockResolvedValueOnce({ ...status, ...patch })
+    if ('zero_pairs' in patch) mocks.post.mockResolvedValueOnce(sparseInput)
+    await click('phased')
+    await vi.waitFor(() => expect(el('phased').disabled).toBe(false))
+    expect(el('phase-table')).toBeNull()
+    expect(el('regularization-consent')).toBeNull()
+    expect(el('joint-consent').disabled).toBe(true)
+  }
+  expect(mocks.post).toHaveBeenCalledTimes(6)
+})
+it('requires a second explicit choice for sparse built-in data and clears the study on withdrawal or replacement', async () => {
+  await chooseJoint({ ...mapInfo, ready: true })
+  const status = {
+    source: sparseInput.source,
+    release: sparseInput.release,
+    pairs: 88,
+    available: false,
+    zero_pairs: 1,
+    missing_pairs: 0,
+    inconsistent_pairs: 0,
+  }
+  mocks.post.mockResolvedValueOnce(status).mockResolvedValueOnce(sparseInput)
+  await click('phased')
+  await vi.waitFor(() => expect(el('regularization-consent')).toBeTruthy())
+  expect(el('regularization-consent').checked).toBe(false)
+  expect(el('joint-consent').disabled).toBe(true)
+  await click('consent-a', 'consent-b', 'adult', 'purpose', 'population-consent', 'model-consent', 'run')
+  expect(el('run').disabled).toBe(true)
+  expect(mocks.post).toHaveBeenCalledTimes(4)
+  await click('regularization-consent')
+  expect(el('run').disabled).toBe(true)
+  mocks.post.mockResolvedValueOnce(sparseReport)
+  await click('joint-consent', 'run')
+  await vi.waitFor(() => expect(el('sensitivity')).toBeTruthy())
+  expect(mocks.post).toHaveBeenLastCalledWith(
+    '/api/v1/kinship',
+    expect.objectContaining({
+      confirm_joint: true,
+      confirm_regularization: true,
+      joint: { ...sparseInput, regularize: true },
+    }),
+    expect.any(AbortSignal),
+  )
+  expect(el('contributions').querySelectorAll('dd')).toHaveLength(22)
+  expect(el('sensitivity').textContent).toContain('-5.625')
+  expect(el('sensitivity').textContent).toContain('-5.375')
+  expect(el('joint-report').textContent).toContain('3.16228 × 10^-6')
+  expect(el('index').textContent).toContain('GD22 CPI')
+  await vi.waitFor(() => expect(el('joint').disabled).toBe(false))
+  await click('regularization-consent')
+  expect(el('report')).toBeNull()
+  expect(el('joint-consent').disabled).toBe(true)
+  expect(el('joint-consent').checked).toBe(false)
+  await click('regularization-consent', 'joint-consent')
+  mocks.post.mockResolvedValueOnce(status).mockResolvedValueOnce(sparseInput)
+  await click('phased')
+  await vi.waitFor(() => expect(el('regularization-consent')?.checked).toBe(false))
+  expect(el('joint-consent').checked).toBe(false)
+  await click('regularization-consent', 'joint-consent')
+  const file = el('joint-file')
+  Object.defineProperty(file, 'files', {
+    value: [{ name: 'aggregate.json', size: 2000, text: async () => JSON.stringify(sparseInput) }],
+  })
+  file.dispatchEvent(new Event('change'))
+  await vi.waitFor(() => expect(el('regularization-consent')).toBeNull())
+  expect(el('joint-consent').disabled).toBe(true)
+  expect(el('run').disabled).toBe(true)
+})
+it('rejects mixed modes, malformed sensitivity outputs and non-matching sparse counts', () => {
+  const calc = (patch: Partial<JointResult>, study = sparseStudy) =>
+    summary(
+      { ...sparseReport, model: { ...sparseReport.model, joint: { ...sparseResult, ...patch } } },
+      true,
+      new Date(),
+      ldPair,
+      undefined,
+      study,
+    )
+  expect(() => calc({ builtin: false })).toThrow()
+  expect(() => calc({ regularization: undefined })).toThrow()
+  expect(() => calc({}, { ...sparseStudy, requiresRegularization: false })).toThrow()
+  expect(() => calc({}, { ...sparseStudy, builtin: false })).toThrow()
+  expect(() => calc({}, { ...sparseStudy, input: jointInput })).toThrow()
+  expect(() =>
+    calc(
+      { ...jointResult, regularization },
+      { ...sparseStudy, input: jointInput, requiresRegularization: false, builtin: false },
+    ),
+  ).toThrow()
+  for (const patch of [{ k: 0.5 }, { zero_pairs: 2 }, { log10_cpi_k05: Infinity }, { log10_cpi_k2: NaN }]) {
+    expect(() => calc({ regularization: { ...regularization, ...patch } })).toThrow()
+  }
+  for (const log of [-440, 440]) {
+    const x = calc({ log10_cpi: log, by_chromosome: Array(22).fill(log / 22) })
+    expect(x.joint?.metrics[1][1]).toEqual('1 × 10^' + log)
+    expect(x.model?.metrics).toEqual(summary(gdReport, true, new Date(), fixed).model?.metrics)
+  }
+  const failed = {
+    ...sparseReport.model,
+    subset: undefined,
+    subset_status: 'identical' as const,
+    joint: undefined,
+  }
+  const withheld = summary({ ...sparseReport, model: failed }, true, new Date(), ldPair, undefined, sparseStudy)
+  expect(withheld.joint?.sensitivity).toBeUndefined()
+  expect(withheld.joint?.contributions).toEqual([])
+})
 it('requires a verified local map for built-in LD and resets consent on reselection', async () => {
   await chooseJoint()
   await click('joint')

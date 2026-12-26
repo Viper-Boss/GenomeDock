@@ -56,6 +56,8 @@ pub struct Request {
     joint: Option<joint::Input>,
     #[serde(default)]
     confirm_joint: bool,
+    #[serde(default)]
+    confirm_regularization: bool,
 }
 
 fn invalid() -> AppError {
@@ -78,6 +80,7 @@ impl Request {
             || self.panel_id.is_some() != self.confirm_model
             || self.linkage.is_some() != self.confirm_linkage
             || self.joint.is_some() != self.confirm_joint
+            || self.joint.as_ref().is_some_and(|j| j.regularize) != self.confirm_regularization
             || (self.confirm_joint && self.confirm_linkage)
             || ((self.confirm_linkage || self.confirm_joint) && !self.confirm_model)
             || matches!(self.minor, Minor::Unauthorized)

@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
 import { computed, ref, onBeforeUnmount, watch } from 'vue'
+import HeightEstimate from './HeightEstimate.vue'
 import { useI18n } from 'vue-i18n'
 import { api, ApiError } from '../api/client'
 const props = defineProps<{ profile: string; disabled: boolean }>()
@@ -206,8 +207,8 @@ const fmt = (v: number) => v.toLocaleString('en-US', { maximumSignificantDigits:
           <div>
             {{
               l(
-                '需包含参考纯合位点的单样本 VCF。仅列出变异的文件通常无法完整评分。每次计算可能需要数分钟。不与其他模型合并，不预测身高、儿童成长或人群排名。',
-                'Requires a single-sample VCF with explicit reference calls. Variant-only files usually lack required sites. May take minutes. Do not combine scores or infer stature, growth or population rank.',
+                '需包含参考纯合位点的单样本 VCF。仅列出变异的文件通常无法完整评分。每次计算可能需要数分钟。不得合并不同模型、推算儿童成长或人群排名。',
+                'Requires a single-sample VCF with explicit reference calls. Variant-only files usually lack required sites. May take minutes. Do not combine scores or infer growth or population rank.',
               )
             }}
           </div>
@@ -283,12 +284,18 @@ const fmt = (v: number) => v.toLocaleString('en-US', { maximumSignificantDigits:
         <div>
           {{
             l(
-              '仅表示该模型中的加权总和，不能换算为厘米。不同人群、年龄和成长环境会影响适用性。',
-              'Model-specific weights cannot be converted to centimetres. Population, age and environment affect transferability.',
+              '原始评分不能直接当作身高。不同人群、年龄和成长环境会影响适用性。',
+              'The raw score alone is not a height. Population, age and environment affect transferability.',
             )
           }}
         </div>
       </div>
+      <HeightEstimate
+        v-if="result && result.score !== null"
+        :scale="result"
+        :score="result.score"
+        :disabled="disabled"
+      />
       <button class="btn sm" v-if="pending || error || result" @click="clear">
         {{
           pending

@@ -47,3 +47,15 @@ R² 衡量研究群体中的变异解释比例。上述评估没有验证本软�
 开发时另行以 [Broad assembly19](https://storage.googleapis.com/gcp-public-data--broad-references/hg19/v0/Homo_sapiens_assembly19.fasta) 逐一复核 PGS002803 的 955,806 个非零位点，以 [Ensembl GRCh38 正链参考序列](https://rest.ensembl.org/documentation/info/sequence_region_post) 复核 PGS002748 的 251 个公开坐标。两组均确认参考碱基属于各自的等位基因对。仅用于公开模型核验，评分时只读取本地已验证参考。
 
 开发验证使用合成样本。在安装了 SAMtools 与 BCFtools 的环境执行 `cargo test -p genome-service --lib genome::traits::height_pgs`。若要附加复核真实权重，在运行前将 `GD_TEST_PGS` 指向单独存放这两份官方原名文件的目录。默认测试不联网。两表的全杂合合成输入理论和分别为 PGS002803 的约 −0.5534470050315 和 PGS002748 的 14.296，仅作为实现回归基线。
+
+## 本地成年身高校准
+
+仅适用于完整原始加权和。PGS002803 的东亚评估提供含协变量的 R²，PGS002748 的[原研究图 4](https://doi.org/10.1186/s12916-022-02450-w)按性别标准化了评分与身高。这些统计量不足以把本软件原始和直接换算为厘米。软件未内置推测的常数，不从姓名、语言或基因型猜测人群、年龄和性别。
+
+在完整评分下展开「成年身高估计」，下载不含个人信息的空白 JSON。使用者需核实研究来源和使用权限。仅在当前页面读入 ≤ 16 KiB 的匿名汇总，禁止添加逐人数据。模板保留 format、model、assembly、sha256、edition、score 和 population，后者限定 EAS。填写 source、cohort、release，sex 取 male 或 female，min_age 和 max_age 取 18–120 的整数。仅在确为独立验证、实测站立身高时将 independent 和 measured 设为 true。
+
+fit、test 两组分别填写同一人群及年龄性别层的 n、mean_score、sd_score、min_score、max_score、mean_cm、sd_cm、r。标准差使用 n−1 分母，r 是评分和身高的 Pearson 相关系数。要求分型规则与本版一致，拟合与验证组事先分开且无重复、无近亲。汇总不能证明这些条件，使用者须另外确认。每组至少 100 人、正相关、身高均值 100–230 cm、标准差 1–30 cm 等条件仅用于拦截不适用或明显异常的输入，不代表足够的统计效力。
+
+按拟合组的样本矩做一元线性回归，斜率 b = r × sd_cm / sd_score。对分数 x 的条件均值为 mean_cm + b × (x − mean_score)。设 D 为代入验证组评分均值后的预测与验证组身高均值之差。使用验证组的 n、标准差和相关系数计算均方误差 `D² + (n−1)/n × (sd_cm² + b² sd_score² − 2 b r sd_cm sd_score)`。其平方根 RMSE 必须优于仅用拟合组身高均值以及仅用验证组身高均值的误差，且绝对平均偏差不超过 RMSE 的一半。该筛选为项目保护条件，无法保证个体准确性。
+
+仅在两组评分范围交集内、年龄和性别分组匹配、估计在实现保护范围内时允许单独确认。输出组内拟合均值与独立验证误差。年龄只用于匹配，不做生长建模。RMSE 不能当作个体预测区间。影响个人身高的环境、营养、队列和测量因素仍存在。禁止用于儿童生长预测或医疗决策。未完成真实人群外部验证。
