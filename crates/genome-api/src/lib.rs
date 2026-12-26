@@ -193,6 +193,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/fs/browse", get(h::browse))
         .route("/fs/discover", post(h::discover))
         .route("/frequencies", post(h::frequencies))
+        .route("/recombination", post(h::recombination))
         .route("/profiles", post(h::profiles))
         .route("/kinship", post(h::kinship))
         .route("/genes", get(h::gene_list))

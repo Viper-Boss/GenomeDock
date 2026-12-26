@@ -373,6 +373,13 @@ pub async fn frequencies(
     let data = genome_service::genome::frequencies::handle(&s.app, q).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
 }
+pub async fn recombination(
+    State(s): State<ApiState>,
+    Json(q): Json<genome_service::genome::recombination::Request>,
+) -> Result<Response, ApiError> {
+    let data = genome_service::genome::recombination::handle(&s.app, q).await?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
+}
 pub async fn profiles(
     State(s): State<ApiState>,
     Json(q): Json<genome_service::genome::personal::Request>,
