@@ -142,3 +142,17 @@ WSL cargo test 通过，bcftools stats -s - 统计合成 VCF，测试确认 3 �
 | 回归 | Windows Rust 119 项，WSL Linux x86_64 Rust 126 项，Web 24 项；fmt、Clippy 严格检查、类型检查与生产构建通过。本机 Chrome 页面拦截非本地请求，观测到 0 次 | 不覆盖系统级 DNS 或所有后台进程 |
 
 PDF 模块按需加载，内嵌 [Noto Sans SC](https://github.com/google/fonts/tree/a85815a42757630ce188fdad368c2dfc444d4773/ofl/notosanssc) 报告字符子集，随包附 [OFL 1.1](../apps/web/public/NotoSansSC-OFL.txt)。原始可变 TTF 的 SHA-256 为 `a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da`。用 fontTools 固化字重 450，保留 ASCII 可打印字符和报告中英文字形，去掉布局替换。修改 PDF 文案须重建子集并复核导出文字。
+
+## GENCODE、基因详情与染色体概览 · 实验预览
+
+#32 已合并，本节为后续增量，尚未发版。[操作示例](USER_GUIDE.md#染色体概览与个人变异汇总) · [染色体概览](media/incremental/chromosome-map.png) · [手机宽度](media/incremental/chromosome-narrow.png) · [基因详情](media/incremental/gene-detail.png)
+
+| 项目 | 已验证 | 限制 |
+| --- | --- | --- |
+| GENCODE CHR | 官方 GTF 完整导入，v19 索引 57,820 个基因和 1,196,293 行外显子，v50 索引 78,733 个基因和 5,078,384 行外显子，均跳过 0 行外显子。统计按外显子所属 ID 分组 | 使用内置主序列字典测试。未使用用户个人数据，未测试所有参考变体 |
+| 下载更新 | Windows 服务任务对 v19 实测离线拒绝、HTTPS 下载阶段取消、清理、重新下载、校验、建库及重复更新。单测覆盖错误续传范围和字典冲突 | v50 使用独立 HTTPS 下载和应用建库测试。内置推荐清单随应用维护，同一任务最多 5 次尝试，不支持跨重启续传 |
+| 基因详情 | 合成 BAM、单样本 BGZF VCF、GTF 联动。选择 DEMO1，汇总 chr1:410–630，点击 541 位点返回浏览器。单测覆盖多 ALT、缺失、单倍体、过滤、REF 冲突及多样本拒绝 | 按记录起点和 GT 汇总，非临床解读，范围及过滤条件见操作指南 |
+| 染色体概览 | 合成 25 条序列，第一条 245 kb 分为 13 段，预置两段低于 10×，全部识别。390 px 窄屏无横向溢出。另测 2 kb 单序列 VCF 1 条索引记录，显示 500 条/Mb，点击深度窗口定位 | 缺失的索引统计保留为未知。未实测整套人类 WGS、安装版、Docker、fnOS 或 ARM64 |
+| 回归 | Windows Rust 126 项，WSL Linux Rust 133 项，Web 27 项，格式、Clippy 严格检查、类型检查和生产构建通过 | Chrome 页面拦截非本地请求，离线操作期间 0 次，不覆盖操作系统其他进程 |
+
+更新清单前先核对 EMBL-EBI 发布的 [v19 清单](https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_19/MD5SUMS) 和 [v50 清单](https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_50/MD5SUMS)，另算 SHA-256 和文件长度并固定在 [gencode.rs](../crates/genome-service/src/genes/gencode.rs)。不随应用分发 GTF。设置 GD_TEST_GENCODE 为含原名文件的目录，执行 `cargo test -p genome-service --lib full_primary_dictionary_required -- --nocapture`。显式设置 GD_TEST_GENCODE_NETWORK=1 后执行 `cargo test -p genome-service --test gencode` 才会额外访问 EBI 并实测下载更新。
