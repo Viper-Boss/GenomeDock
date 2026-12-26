@@ -346,7 +346,8 @@ function tierLabel(tier: string) {
         <div class="card-title">{{ t('tools.wfHistory') }}</div>
         <div v-for="wf in workflows" :key="wf.id" class="wf-row stack">
           <div class="row wrap">
-            <b>{{ wf.title }}</b>
+            <router-link v-if="wf.template_id==='genome_qc'" :to="'/explorer?run='+wf.id">{{ wf.title }} →</router-link>
+            <b v-else>{{ wf.title }}</b>
             <span class="tag small" :class="wf.state === 'completed' ? 'ok' : wf.state === 'failed' ? 'err' : ''">{{ wf.state }}</span>
             <span class="spacer" />
             <button v-if="wf.state === 'running' || wf.state === 'pending'" class="btn sm danger" @click="cancelWf(wf.id)"><Square :size="13" />{{ t('common.cancel') }}</button>

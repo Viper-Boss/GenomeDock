@@ -190,6 +190,12 @@ pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build  # 桌面安装
 
 架构与决策见 [docs/ADR-001.md](docs/ADR-001.md)，接口见 [docs/API.md](docs/API.md)。
 
+## 全基因组质控与浏览 / Genome workspace
+
+开发分支实验预览。从首页「全基因组质控」或侧栏「可视化浏览」进入[基因组工作台](docs/USER_GUIDE.md#基因组工作台)。对本地 BAM / CRAM 检查结构、补建索引、汇总读段与逐染色体覆盖，点选染色体可在离线 IGV.js 窗口查看读段和兼容的变异。需要更换参考时，先预览资源预算，再单独确认重新比对。
+
+Development preview. Run local alignment QC, inspect the depth distribution and per-sequence coverage, or open a bounded [IGV.js](https://github.com/igvteam/igv.js) window with an optional compatible VCF. Realignment requires separate confirmation. See the [test matrix and screenshots](docs/INCREMENTAL.md).
+
 ## Code signing
 
 Windows 安装包目前**未做代码签名**。首次运行时 Windows SmartScreen 可能提示

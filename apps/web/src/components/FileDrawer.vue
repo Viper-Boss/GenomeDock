@@ -201,6 +201,7 @@ const statusCls = (s: string) => ({ exact: 'ok', partial: 'warn', mismatch: 'err
           </dl>
         </template>
         <div v-if="isAln" class="row wrap">
+          <button v-if="f.format!=='sam'" class="btn primary sm" @click="router.push('/explorer?file='+f.id)">{{locale==='en'?'Whole-genome QC & browser':'综合质控与浏览'}}</button>
           <button class="btn sm" :disabled="busy" @click="job('flagstat')">{{ t('files.runFlagstat') }}</button>
           <button class="btn sm" :disabled="busy" @click="job('stats')">{{ t('files.runStats') }}</button>
           <button class="btn sm" :disabled="busy || f.sort_order !== 'coordinate'" @click="job('coverage')">{{ t('files.runCoverage') }}</button>

@@ -14,7 +14,7 @@
   - [v0.1.0](https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.0)：首个公开版本。
   - [v0.1.1](https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.1)：加入区块链赞助地址。
   - v0.1.2 和 v0.1.3 已发布，Windows 安装包仍未做代码签名。
-- **状态**：#24、#26、#27、#28 和 #29 已合并。分段恢复、资源预算和比对前后报告仍为实验预览。可用 cargo test -p genome-service --test realign -- --nocapture 在已配齐工具的环境检查取消、服务重启和损坏分段重算。重新比对测试还需 Minimap2 2.31-r1302，可设置 GENOMEDOCK_MINIMAP2。设置 GD_TEST_ENSEMBL 指向包含两个原始 Ensembl .chain.gz 的目录会额外校验真实映射，否则使用合成映射。VCF 归一化和参考版本转换为未发布实验预览。执行真实迁移集成测试时将 GD_TEST_PICARD 指向与清单 SHA-256 一致的 Picard 3.5.0 JAR，提供 Java 17+、samtools 和 BCFtools 1.19+。CI 强制执行。后续增量详见 [验证矩阵](INCREMENTAL.md)，发布前需复核安装版和 NAS。
+- **状态**：#24、#26、#27、#28、#29 和 #30 已合并。分段恢复、资源预算和比对前后报告仍为实验预览。可用 cargo test -p genome-service --test realign -- --nocapture 在已配齐工具的环境检查取消、服务重启和损坏分段重算。重新比对测试还需 Minimap2 2.31-r1302，可设置 GENOMEDOCK_MINIMAP2。设置 GD_TEST_ENSEMBL 指向包含两个原始 Ensembl .chain.gz 的目录会额外校验真实映射，否则使用合成映射。VCF 归一化和参考版本转换为未发布实验预览。执行真实迁移集成测试时将 GD_TEST_PICARD 指向与清单 SHA-256 一致的 Picard 3.5.0 JAR，提供 Java 17+、samtools 和 BCFtools 1.19+。CI 强制执行。后续增量详见 [验证矩阵](INCREMENTAL.md)，发布前需复核安装版和 NAS。
 
 ---
 
@@ -187,14 +187,14 @@ pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build
 - **所有旧克隆都已失效**：2026-09-27 之前的克隆和新历史对不上，必须重新克隆，不能直接 pull。
 - **依赖安全提示**：`cargo audit` 没有漏洞。剩下两条警告都来自 Tauri 的 Linux GTK 依赖链：`glib 0.18`（RUSTSEC-2024-0429，Windows 版不含）和 `proc-macro-error`（停止维护，只在编译时使用）。要等 Tauri 上游升级。npm 部分已经清零。
 - **Docker 镜像没有发布到镜像仓库**，用户需要先下载源码再本地构建。可以考虑发布到 GHCR。
-- **“可视化浏览”页面还是占位**，显示“即将支持”。按 [PLAN.md](PLAN.md) 计划在 V1.2 用 IGV.js 实现。
+- **可视化浏览为实验预览**。固定 IGV.js 3.8.10，构建时作为独立资源打包。升级后必须复核离线请求、区间边界、缩放、窄屏及沙箱，检查随包许可证。
 
 ---
 
 ## 8. 建议的下一步
 
 1. 把第 6 节的真机验证做完，发现问题就修，然后发 v0.1.2。
-2. 实现可视化浏览（IGV.js，见 PLAN.md）。
+2. 在安装版和 NAS 复核 IGV.js 区间预览与大文件分析工作流。
 3. （可选）把 Docker 镜像发布到 GHCR，README 改成直接拉取镜像。
 4. （可选）用户多了、有人反馈报毒时，再启用 SignPath 签名（见第 5.1 节）。
 5. 界面有较大改动时，更新 README 截图（方法见第 3 节）。

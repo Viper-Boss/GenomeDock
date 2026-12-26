@@ -50,7 +50,7 @@ const tools = computed(() => [
   { icon: ListTree, label: t('kinds.index'), to: '/tools?kind=index' },
   { icon: FileSearch, label: t('tools.header'), to: '/files' },
   { icon: Database, label: t('nav.references'), to: '/references' },
-  { icon: ChartColumn, label: t('kinds.stats'), to: '/tools?kind=stats' },
+  { icon: ChartColumn, label: locale.value==='en'?'Whole-genome QC':'全基因组质控', to: '/explorer' },
   { icon: ShieldCheck, label: t('kinds.quickcheck'), to: '/tools?kind=quickcheck' },
 ])
 const refStatus = (s: string) => ({ verified: 'ok', validating: '', pending: 'warn', failed: 'err' })[s] ?? 'gray'

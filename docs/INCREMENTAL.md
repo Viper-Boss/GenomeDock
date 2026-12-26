@@ -116,3 +116,16 @@ WSL cargo test 通过，bcftools stats -s - 统计合成 VCF，测试确认 3 �
 | [桌面报告](media/incremental/realign-qc.png) · [窄屏报告](media/incremental/realign-qc-mobile.png) | Windows 本地服务开启离线模式，浏览器无外部请求。合成 BAM 的 10 条主读段保留，已比对数从 1 变为 9。验证 390 px 窄屏和 JSON 汇总不含样本名、路径及摘要 | 人工设计的计数变化仅用于测试。未做真实质量评估、系统级断网、安装器、Docker 或 fnOS x86/ARM64 验证 |
 
 操作示例见[断点与资源预算](USER_GUIDE.md#断点与资源预算)。本地 Rust 测试 Windows 114 项、WSL 121 项，Web 18 项。另通过格式、Clippy、前端类型检查及构建。
+
+## 全基因组工作台 · 实验预览
+
+[操作示例](USER_GUIDE.md#基因组工作台) · [质控截图](media/incremental/wgs-summary.png) · [IGV.js 轨道](media/incremental/igv-local.png) · [390 px 窄屏](media/incremental/igv-narrow.png)
+
+| 功能 | 已验证 | 范围与限制 |
+|---|---|---|
+| 全文件质控 | Windows x64、WSL Linux x64，真实 samtools 处理合成 BAM 和 CRAM。检查每序列覆盖碱基、六组深度分布、结构失败及不同来源统计拒绝合并 | 结构检查无全文件完整性保证。重复率依赖上游标记。按头部全部序列汇总，不判定测序是否合格 |
+| IGV.js 3.8.10 | 本地 Windows 服务和 Chrome 离线模式，选择 chr1 的 441–640，叠加经校验的 VCF，541 位点对齐。放大到 491–590 并改为 390 px 窄屏。校验缺索引、错误参考、越界及读名和标签清理 | 鉴权分段快照。一次最多 20 kb、5,000 条读段和 200 条变异。无远程搜索、基因注释或配对展示 |
+| 一键分析 | 两端实测补索引、取消后复用已完成的索引步骤、拒绝未确认重新比对、Minimap2 输出转入后续质控、原件字节不变。浏览器复测自动匹配、查看新 BAM 和 JSON 导出，不含样本名、路径及序列名 | 质控多次顺序扫描，正在运行的统计步骤中断后从该步重跑。未做强制断电恢复 |
+| 平台 | Windows Rust 116 项、WSL Rust 123 项、Web 22 项，格式、Clippy、类型检查和构建。浏览器测试未出现外部请求 | 尚未实测真实 30× WGS、系统级网络隔离、Windows 安装包及 Tauri WebView、fnOS x86/ARM64、Docker 和真实手机 |
+
+截图样本有 137 条合成主读段，其中 10 条设置重复标记。测试数据不代表真实人类基因组或临床结论。IGV.js 随包许可证见 [IGV-LICENSE.txt](../apps/web/public/IGV-LICENSE.txt)。
