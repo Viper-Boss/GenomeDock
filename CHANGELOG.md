@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add GD22 and GD110, five pooled frequency groups, panel filters and single-marker reporting for panels with repeated chromosomes. Preserve GD21 identifiers.
+- Add separate opt-in research models for common ABO patterns, hair pigmentation and iris colour. Document input requirements and the observed discrepancy with published iris examples.
+
 - Add a local 26-population SNP frequency library, licensed aggregate imports and optional duo/trio PI and CPI with complete-panel checks and a summary PDF. Research only, without parentage calls.
 - Inspect seven ABO, hair and eye colour markers in consenting profiles. Report genotype quality, unknown calls and sources without clinical typing or appearance predictions.
 

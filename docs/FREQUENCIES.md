@@ -1,4 +1,28 @@
-# GD21 v1 研究频率库
+# GD21、GD22 和 GD110 人群频率库
+
+在「亲子比对」中按参考版本、内置版本、样本范围筛选，再手动选择人群。选定前先确认研究对象、参考和频率来源的适用性，不依赖姓名、国籍或地址判断。自定义导入沿用每条常染色体最多一个位点的限制。
+
+| 版本 | 预选标记 | 质控全部通过后 |
+| --- | --- | --- |
+| GD21 v1 | 保留原来的 21 个 SNP 和原有 52 份内容指纹 | 逐位点 PI，简化模型 CPI |
+| GD22 v1 | GD21 加上 17 号染色体 rs2291395，每条常染色体各一处 | 逐位点 PI，简化模型 CPI |
+| GD110 v1 | 22 条常染色体上共 110 个 SNP | 仅逐位点 PI。同染色体多位点的独立性未经验证，服务端不进行连乘或对数累加，网页和 PDF 均省略 CPI |
+
+三个组合互相重叠，不能叠加证据。仅按染色体分开也不能证明人群独立、频率适用或法医效能。每个参与者都需在预选位置有明确分型，任一缺失或冲突均不出指数，不用已通过位点拼接不完整的报告。
+
+[扩展计数](../crates/genome-service/src/genome/frequencies/phase3.json)沿用 1000 Genomes Phase 3 的样本。按 codes 顺序读取每个位点的 ac 和全表的 an，频率为 ac/an。26 个具体队列有 2860 个位点频率，另提供 5 个合并组。汇总和具体队列、两个坐标版本不可重复计入样本量。三套组合 × 两版坐标 × 31 个队列或汇总组，共 186 个可选项。汇总可能掩盖群体间差异。
+
+| 汇总组 | 具体队列 |
+| --- | --- |
+| AFR | ACB ASW ESN GWD LWK MSL YRI |
+| AMR | CLM MXL PEL PUR |
+| EAS | CDX CHB CHS JPT KHV |
+| EUR | CEU FIN GBR IBS TSI |
+| SAS | BEB GIH ITU PJL STU |
+
+扩展候选来自下列原始名单及[公开编号列表，表 1](https://patentimages.storage.googleapis.com/66/27/0f/09391864ecfd19/US20170253922A1.pdf#page=25)。合并去重共 116 个。按下文第 1、2 步筛选，未纳入 rs2255301、rs10495407、rs2269355、rs740910、rs938283 和 rs740598。对保留的 110 个位点分别核对两种参考碱基和两版合并组计数。每个合并组的 AC、AN 必须等于其成员队列之和。GD22 的新增位点沿用第 3 步的优先顺序。没有获取个人分型或复制商业检验流程。
+
+## 原始 GD21 v1 快照
 
 [内置 JSON](../crates/genome-service/src/genome/frequencies/panels.json)只含汇总等位基因计数及来源。数据来自 [1000 Genomes Project Phase 3](https://www.internationalgenome.org/data-portal/data-collection/phase3)，请引用 [The 1000 Genomes Project Consortium, Nature (2015)](https://doi.org/10.1038/nature15393)，参阅 [IGSR 使用说明](https://www.internationalgenome.org/IGSR_disclaimer/)及[人群说明](https://www.internationalgenome.org/category/population/)。26 个队列各 21 个常染色体 SNP，共 546 个频率观测。GRCh38 仅改用对应坐标，与 GRCh37 共用频率。
 
