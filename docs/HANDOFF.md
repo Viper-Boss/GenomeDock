@@ -1,6 +1,6 @@
 # GenomeDock 交接文档 / Handoff
 
-> 更新于 2026-09-27。最新发布版本：**v0.1.1**。
+> 更新于 2026-12-26。最新发布版本：**v0.1.3**。
 > 接手的人（或 AI 助手）请先完整读完本文，再读 [README](../README.md)、[SPEC](SPEC.md)、[SECURITY](SECURITY.md)。
 
 ---
@@ -13,8 +13,8 @@
 - **已发布**：
   - [v0.1.0](https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.0)：首个公开版本。
   - [v0.1.1](https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.1)：加入区块链赞助地址。
-  - 两个版本都**未做代码签名**。
-- **状态**：功能完整，CI 全绿。但有几项**还没在真实设备和真实网络上验证过**，见第 6 节，这是接手后第一件要做的事。
+  - v0.1.2 和 v0.1.3 已发布，Windows 安装包仍未做代码签名。
+- **状态**：#24 已合并。后续增量详见 [验证矩阵](INCREMENTAL.md)，发布前需复核安装版和 NAS。
 
 ---
 
