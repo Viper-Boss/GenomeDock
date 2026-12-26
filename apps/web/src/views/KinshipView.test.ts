@@ -170,6 +170,7 @@ const ldInput: LinkageInput = {
   recombination: 0.05,
 }
 const ldResult: LinkageResult = {
+  builtin: false,
   rsids: ldInput.rsids,
   n: 200,
   sha256: 'e'.repeat(64),
@@ -190,6 +191,7 @@ jointInput.pairs.forEach((p) => {
 })
 const jointStudy = { input: jointInput, archive: 'f'.repeat(64) }
 const jointResult: JointResult = {
+  builtin: false,
   sha256: 'a'.repeat(64),
   map_sha256: 'b'.repeat(64),
   log10_cpi: -5.5,
@@ -866,4 +868,63 @@ it('validates the chromosome log sum independently from GD22 and refuses failed 
   const missing = { ...jointReport.model, subset: undefined, subset_status: 'identical' as const }
   expect(() => calc(missing)).toThrow()
   expect(calc({ ...missing, joint: undefined }).joint?.metrics).toEqual([])
+})
+
+it('loads a matching built-in snapshot locally and withholds counts on sparse panels', async () => {
+  await chooseJoint({ ...mapInfo, ready: true })
+  const status = {
+    source: jointInput.source,
+    release: jointInput.release,
+    available: true,
+    pairs: 88,
+    zero_pairs: 0,
+    inconsistent_pairs: 0,
+    missing_pairs: 0,
+  }
+  mocks.post.mockResolvedValueOnce(status).mockResolvedValueOnce(jointInput)
+  await click('phased')
+  await vi.waitFor(() => expect(el('phase-ready').textContent).toContain('88 / 88'))
+  expect(mocks.post).toHaveBeenLastCalledWith(
+    '/api/v1/frequencies',
+    { action: 'phased', panel_sha256: ldPanel.sha256 },
+    expect.any(AbortSignal),
+  )
+  expect(el('joint-consent').checked).toBe(false)
+  await click('joint-consent')
+  mocks.post.mockResolvedValueOnce({ ...status, available: false, zero_pairs: 3 }).mockResolvedValueOnce({
+    ...jointInput,
+    pairs: jointInput.pairs.map((p, i) => (i < 3 ? { ...p, counts: [100, 50, 50, 0] } : p)),
+  })
+  await click('phased')
+  await vi.waitFor(() => expect(el('phase-issues').textContent).toContain('3 / 0 / 0'))
+  expect(el('joint-consent').disabled).toBe(true)
+  expect(el('joint-consent').checked).toBe(false)
+  expect(el('phase-ready')).toBeNull()
+  await vi.waitFor(() => expect(el('phase-table')).toBeTruthy())
+  await click('zero')
+  expect(el('phase-table').querySelectorAll('.phase-table > div').length).toBe(3)
+  expect(() => summary(jointReport, true, new Date(), ldPair, undefined, { ...jointStudy, builtin: true })).toThrow()
+})
+
+it('requires a verified local map for built-in LD and resets consent on reselection', async () => {
+  await chooseJoint()
+  await click('joint')
+  await click('ld')
+  mocks.post.mockResolvedValueOnce(jointInput).mockResolvedValueOnce(mapInfo)
+  await click('ld-db')
+  await vi.waitFor(() => expect(el('map-download')).toBeTruthy())
+  change('ld-pair', '0')
+  await nextTick()
+  expect(el('ld-use').disabled).toBe(true)
+  mocks.post.mockResolvedValueOnce({ ...mapInfo, ready: true })
+  await click('map-download')
+  await vi.waitFor(() => expect(el('ld-use').disabled).toBe(false))
+  mocks.post.mockResolvedValueOnce({ ...ldInput, source: jointInput.source, release: jointInput.release })
+  await click('ld-use')
+  await vi.waitFor(() => expect(el('ld-consent').disabled).toBe(false))
+  await click('ld-consent')
+  change('ld-pair', '1')
+  await nextTick()
+  expect(el('ld-consent').checked).toBe(false)
+  expect(el('ld-consent').disabled).toBe(true)
 })

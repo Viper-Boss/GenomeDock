@@ -202,3 +202,23 @@ fn linked_likelihood_never_changes_gd22_or_survives_failed_qc() {
         assert!(!linked.to_string().contains("synthetic"));
     }
 }
+
+#[test]
+fn snapshot_provenance_checks_more_than_source_and_version() {
+    let (_, input) = fixture();
+    assert!(input.matches_expected(json!(input)));
+    for (field, bad) in [
+        ("counts", json!([1, 2, 3, 4])),
+        ("population", json!("JPT")),
+        ("map_source", json!("wrong map")),
+        ("recombination", json!(0.2)),
+        ("panel_sha256", json!("wrong panel")),
+        ("rsids", json!(["rs10", "rs12"])),
+        ("source", json!("forged")),
+        ("release", json!("older")),
+    ] {
+        let mut expected = json!(input);
+        expected[field] = bad;
+        assert!(!input.matches_expected(expected));
+    }
+}

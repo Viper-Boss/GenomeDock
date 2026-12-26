@@ -13,6 +13,7 @@ export interface LinkageInput {
   map_source: string
 }
 export interface LinkageResult {
+  builtin: boolean
   rsids: [string, string]
   sha256: string
   n: number
@@ -151,16 +152,18 @@ export function linkageSummary(
       : l('GD110 或 GD22 未通过检查，未计算两位点联合 PI。', 'GD110 or GD22 checks failed. Joint PI withheld.'),
     notes: [
       l(
-        'LD 描述所选人群中两个位点的等位基因共同出现的情况。D 和 D′ 有方向，r² 表示相关强度。',
-        'LD describes how alleles at two sites occur together in the selected population. D and D′ are signed. r² measures strength of association.',
+        (data?.builtin ? '1000 Genomes Phase 3 · ' + pair.full.population + ' · ' : '') +
+          'LD 描述所选人群中两个位点的等位基因共同出现的情况。D 和 D′ 有方向，r² 表示相关强度。',
+        (data?.builtin ? '1000 Genomes Phase 3 · ' + pair.full.population + ' · ' : '') +
+          'LD describes how alleles at two sites occur together in the selected population. D and D′ are signed. r² measures strength of association.',
       ),
       l(
         '联合 PI 比较两种假设下观察到子代双位点分型的条件概率。H1 假设 B 为一方家长，H2 以同人群随机无亲缘者替代 B。',
         'Joint PI compares conditional probabilities of the offspring’s two-site genotypes. H1 assumes B is a parent. H2 substitutes an unrelated person from the same population.',
       ),
       l(
-        '使用外部汇总单倍型计数，假设随机婚配、双亲重组率相同。频率与图谱的代表性、分型错误、突变和人群分层均会影响结果。',
-        'Uses imported aggregate haplotype counts, random mating and the same recombination fraction for both parents. Frequency and map applicability, errors, mutations and population structure can affect results.',
+        '使用汇总单倍型计数，假设随机婚配、双亲重组率相同。频率与图谱的代表性、分型错误、突变和人群分层均会影响结果。',
+        'Uses aggregate haplotype counts, random mating and the same recombination fraction for both parents. Frequency and map applicability, errors, mutations and population structure can affect results.',
       ),
       l(
         '研究预览，未经法医验证。联合 PI 不代表亲子概率，无法确认或排除亲子关系。',

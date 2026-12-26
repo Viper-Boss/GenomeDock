@@ -112,10 +112,11 @@ impl Input {
             return Err(bad());
         }
         let sha256 = hex::encode(Sha256::digest(serde_json::to_vec(self).map_err(AppError::internal)?));
+        let builtin = frequencies::phased::matches(panel, &json!(self));
         let map_sha256 = hex::encode(Sha256::digest(serde_json::to_vec(cm).map_err(AppError::internal)?));
         Ok(Study {
             groups,
-            summary: json!({"sha256":sha256,"map_sha256":map_sha256,
+            summary: json!({"builtin":builtin,"sha256":sha256,"map_sha256":map_sha256,
             "markers":110,"chromosomes":22,"pairs":88,"n":n,"min_count":min_count,
             "max_r2":max_r2,"max_theta":max_theta,"min_theta":min_theta}),
         })

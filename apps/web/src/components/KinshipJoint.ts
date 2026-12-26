@@ -11,9 +11,11 @@ export interface JointInput {
 }
 export interface JointStudy {
   input: JointInput
+  builtin?: boolean
   archive: string
 }
 export interface JointResult {
+  builtin: boolean
   sha256: string
   map_sha256: string
   log10_cpi: number
@@ -40,9 +42,7 @@ function adjacent(pair: FixedPair) {
     )
   )
     throw new Error('Invalid GD110 marker order')
-  const pairs = markers
-    .slice(1)
-    .flatMap((m, i) => (markers[i].chromosome === m.chromosome ? [[markers[i], m]] : []))
+  const pairs = markers.slice(1).flatMap((m, i) => (markers[i].chromosome === m.chromosome ? [[markers[i], m]] : []))
   if (pairs.length !== 88) throw new Error('Invalid GD110 panel')
   return pairs
 }
@@ -56,6 +56,12 @@ export function jointTemplate(pair: FixedPair): JointInput {
   }
 }
 export function parseJoint(raw: string, pair: FixedPair) {
+  return readTable(raw, pair, false)
+}
+export function phasedTable(raw: string, pair: FixedPair) {
+  return readTable(raw, pair, true).input
+}
+function readTable(raw: string, pair: FixedPair, displayOnly: boolean) {
   const input: JointInput = JSON.parse(raw)
   const source = (s: unknown) =>
     typeof s === 'string' &&
@@ -88,7 +94,7 @@ export function parseJoint(raw: string, pair: FixedPair) {
       row.rsids[1] !== b.rsid ||
       !Array.isArray(row.counts) ||
       row.counts.length !== 4 ||
-      !row.counts.every((c) => Number.isSafeInteger(c) && c > 0 && c <= n)
+      !row.counts.every((c) => Number.isSafeInteger(c) && (displayOnly ? c >= 0 : c > 0) && c <= n)
     )
       throw new Error('Invalid adjacent pair')
     const [c00, c01, c10, c11] = row.counts
@@ -120,6 +126,8 @@ export function jointSummary(
   if (result !== undefined) {
     if (
       !result ||
+      typeof result.builtin !== 'boolean' ||
+      (study.builtin && !result.builtin) ||
       !hash(result.sha256) ||
       !hash(result.map_sha256) ||
       result.n !== n ||
@@ -167,8 +175,10 @@ export function jointSummary(
       : [],
     notes: [
       l(
-        '利用 88 对相邻位点的汇总计数，在各染色体上按一阶马尔可夫模型近似 110 个位点的联合分布。无法完整反映远距离关联。',
-        'Uses counts for 88 adjacent marker pairs to approximate the 110-site distribution with a first-order Markov model within each chromosome. Longer-range associations may be missed.',
+        (result?.builtin ? '1000 Genomes Phase 3 · ' + pair.full.population + ' · ' : '本地汇总 · ') +
+          '用 88 对相邻标记近似 110 个位点的联合分布，可能遗漏远距离关联。',
+        (result?.builtin ? '1000 Genomes Phase 3 · ' + pair.full.population + ' · ' : 'Local aggregates · ') +
+          'Uses 88 adjacent pairs to approximate 110 sites. Long-range associations may be missed.',
       ),
       l(
         '比较 B 为一方家长和同人群随机无亲缘者替代 B 两种假设。将各常染色体的对数似然比相加，报告以 10 为底的对数。',

@@ -97,7 +97,7 @@ pub(super) struct Evidence {
     rows: Vec<Value>,
     indices: Vec<f64>,
     subset: Option<Subset>,
-    linkage: Option<linkage::Pair>,
+    pub(super) linkage: Option<linkage::Pair>,
     pub(super) joint: Option<joint::Study>,
 }
 

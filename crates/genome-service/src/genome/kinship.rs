@@ -439,6 +439,9 @@ async fn analyze(
         None
     };
     let mut evidence = model::Evidence::for_panel(panel.as_ref(), linkage)?;
+    if let (Some(input), Some(pair)) = (linkage, &mut evidence.linkage) {
+        pair.builtin = input.matches_snapshot(app).await;
+    }
     if let Some(input) = joint {
         let selected = panel.as_ref().ok_or_else(invalid)?;
         let cm = crate::genome::recombination::positions(app, selected).await?;
