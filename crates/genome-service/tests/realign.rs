@@ -61,6 +61,8 @@ async fn realign_local() {
     .unwrap();
     app.set_offline(true).await.unwrap();
 
+    assert!(genome_service::chains::install(&app, "GRCh37_to_GRCh38").await.is_err());
+    assert!(genome_service::chains::list(&app).iter().all(|v| v["ready"] == false));
     let sam = app.tools().await.unwrap().samtools;
     let mut state = 123u32;
     let seq: String = (0..2000)
@@ -77,12 +79,14 @@ async fn realign_local() {
     let q = "I".repeat(150);
     let pair=format!("p\t99\told\t101\t60\t150M\t=\t401\t450\t{}\t{q}\tRG:Z:rg\np\t147\told\t401\t60\t150M\t=\t101\t-450\t{}\t{q}\tRG:Z:rg\n",&seq[100..250],&seq[400..550]);
     let single = format!("s\t0\told\t101\t60\t150M\t*\t0\t0\t{}\t{q}\tRG:Z:rg\n", &seq[100..250]);
+    let clipped = single.replace("150M", "1H150M");
     let missing = single.replace(&q, "*");
     for (name, body, success) in [
         ("paired.bam", pair.as_str(), true),
         ("single.cram", single.as_str(), true),
         ("orphan.bam", &pair[..pair.find('\n').unwrap() + 1], false),
         ("missing.bam", &missing, false),
+        ("clipped.bam", &clipped, false),
     ] {
         let path = dir.join(name);
         let fixture = dir.join("example.sam");
@@ -108,6 +112,17 @@ async fn realign_local() {
         let mut wrong = req.clone();
         wrong.reference_id = Some(target.clone());
         assert!(jobs::create(&app, wrong).await.is_err());
+        if name == "paired.bam" {
+            let mut interrupted = req.clone();
+            interrupted.output_name = Some("interrupted.bam".into());
+            let pending = jobs::create(&app, interrupted).await.unwrap();
+            jobs::cancel(&app, &pending.id).await.unwrap();
+            assert_eq!(wait(&app, pending).await.state, JobState::Cancelled);
+            assert!(!dir.join("interrupted.bam").exists() && !dir.join("interrupted.bam.csi").exists());
+            let mut same = req.clone();
+            same.target_reference_id = Some(rid.clone());
+            assert!(jobs::create(&app, same).await.is_err());
+        }
         let job = run(&app, &req).await;
         assert_eq!(raw, fs::read(&path).unwrap());
         let out = path.with_extension("realigned.bam");

@@ -58,7 +58,7 @@ pub(crate) async fn prepare(
     let target = req.target_reference_id.as_deref().ok_or_else(incompatible)?;
     let src = reference(app, rid).await?;
     let dst = reference(app, target).await?;
-    if src == dst || req.chain_path.is_some() {
+    if src == dst || req.chain_path.is_some() || req.chain_id.is_some() {
         return Err(incompatible());
     }
     params["reference_id"] = json!(rid);
@@ -211,6 +211,12 @@ pub(crate) async fn execute(ctx: &Ctx, input: PathBuf) -> FResult<Value> {
         .map_err(AppError::internal)?;
     ctx.check_cancel()?;
     let hash = hash?;
+    let format = format::detect_path(&reads)?.format;
+    if !matches!(format, format::FileFormat::Bam | format::FileFormat::Cram)
+        || ctx.param_str("input_format").as_deref() != Some(format.as_str())
+    {
+        return Err(unsupported().into());
+    }
     run(ctx, tools.quickcheck(&reads), "quickcheck").await?;
     let h = crate::files::read_header(app, &reads).await?;
     check_source(&h, &src)?;
@@ -285,7 +291,20 @@ pub(crate) async fn execute(ctx: &Ctx, input: PathBuf) -> FResult<Value> {
     for file in [&csi, &bam] {
         File::options().write(true).open(file)?.sync_all()?;
     }
-    let mut record = json!({"tool_id":"Minimap2 · samtools","minimap2":mm.version,"input_sha256":hash,"source_sha256":src.sha,"target_sha256":dst.sha,"paired":paired,"primary_reads":n,"mapped_reads":mapped,"unmapped_reads":n-mapped,"bytes":bam.metadata()?.len()});
+    let mut record = json!({
+        "tool_id": "Minimap2 · samtools",
+        "minimap2": mm.version,
+        "input_sha256": hash,
+        "source_sha256": src.sha,
+        "source_build_hint": src.build,
+        "target_sha256": dst.sha,
+        "target_build_hint": dst.build,
+        "paired": paired,
+        "primary_reads": n,
+        "mapped_reads": mapped,
+        "unmapped_reads": n-mapped,
+        "bytes": bam.metadata()?.len()
+    });
     ctx.check_cancel()?;
     destinations(app, &out)?;
     jobs::publish_batch(&[(&csi, &idx), (&bam, &out)])?;

@@ -195,6 +195,8 @@ pub fn router(state: ApiState) -> Router {
         .route("/clinvar/query", post(h::clinvar_query))
         .route("/clinvar/{sha}", delete(h::clinvar_delete))
         .route("/references", get(h::list_references))
+        .route("/references/chains", get(h::chain_list))
+        .route("/references/chains/{id}", post(h::chain_install))
         .route("/references/catalog", get(h::catalog))
         .route("/references/import", post(h::import_reference))
         .route("/references/download", post(h::download_reference))
