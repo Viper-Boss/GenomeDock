@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #![cfg(target_os = "linux")]
 
-use glib::{variant::ToVariant, Variant};
+use gtk::glib::{self, variant::ToVariant, Variant};
 
 // RUSTSEC-2024-0429. Exercise the same optimized glib as the Linux desktop.
 #[test]
