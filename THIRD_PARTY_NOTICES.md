@@ -29,3 +29,9 @@ Tokio, rusqlite/SQLite, Vue, vue-i18n, Pinia, lucide icons, qrcode-generator) ar
 Reference genome data downloaded by the app is provided by NCBI, EMBL-EBI / 1000 Genomes
 Project and UCSC under their own terms; see the resource cards in the app and
 `crates/genome-download/resources/manifest.json`.
+
+### GLib Rust bindings (Linux desktop)
+
+glib 0.18.5 by the gtk-rs project contributors is included under the MIT license.
+See [COPYRIGHT](vendor/glib-0.18.5/COPYRIGHT), [LICENSE](vendor/glib-0.18.5/LICENSE)
+and the [upstream security backport](docs/SECURITY.md#linux-桌面依赖).

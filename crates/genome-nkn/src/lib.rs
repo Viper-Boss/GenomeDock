@@ -270,6 +270,7 @@ pub struct SubscribeParams<'a> {
     pub identifier: &'a str,
     pub duration: u32,
     pub meta: &'a [u8],
+    /// Public account sequence number (getnoncebyaddr), independent of signing randomness.
     pub nonce: u64,
     pub fee: i64,
     /// 32 random bytes in the official SDK (makes every tx hash unique).
@@ -362,6 +363,20 @@ struct NonceResp {
     nonce: u64,
     #[serde(default, rename = "nonceInTxPool")]
     nonce_in_tx_pool: u64,
+}
+
+impl NonceResp {
+    fn next_sequence(&self) -> u64 {
+        self.nonce.max(self.nonce_in_tx_pool)
+    }
+}
+
+// Check the entire batch before sending anything, even for an invalid RPC response.
+fn subscription_sequences(first: u64) -> R<std::ops::RangeInclusive<u64>> {
+    let last = first
+        .checked_add(TOPICS.len() as u64 - 1)
+        .ok_or_else(|| NknError("NKN account sequence overflow".into()))?;
+    Ok(first..=last)
 }
 
 fn client(connect: u64, total: u64) -> reqwest::Client {
@@ -462,7 +477,7 @@ impl Rpc {
             .call("getnoncebyaddr", serde_json::json!({"address": address}))
             .await?;
         let n: NonceResp = serde_json::from_value(v).map_err(|e| NknError(e.to_string()))?;
-        Ok(n.nonce.max(n.nonce_in_tx_pool))
+        Ok(n.next_sequence())
     }
 
     pub async fn send_raw_tx(&self, tx: &[u8]) -> R<String> {
@@ -659,9 +674,9 @@ pub async fn fetch_counts(rpc: &Rpc) -> R<Counts> {
 
 /// Sign and submit the three subscriptions ("check in"). Returns tx hashes.
 pub async fn heartbeat(id: &Identity, rpc: &Rpc, meta: &[u8]) -> R<Vec<String>> {
-    let mut nonce = rpc.nonce(&id.address()).await?;
+    let sequences = subscription_sequences(rpc.nonce(&id.address()).await?)?;
     let mut hashes = Vec::new();
-    for t in TOPICS {
+    for (t, nonce) in TOPICS.into_iter().zip(sequences) {
         let mut attributes = [0u8; 32];
         rand::rng().fill_bytes(&mut attributes);
         let tx = build_subscribe_tx(
@@ -682,7 +697,6 @@ pub async fn heartbeat(id: &Identity, rpc: &Rpc, meta: &[u8]) -> R<Vec<String>> 
             Err(e) if e.0.to_ascii_lowercase().contains("duplicate") => {}
             Err(e) => return Err(e),
         }
-        nonce += 1;
     }
     Ok(hashes)
 }
@@ -706,6 +720,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pending_subscriptions_and_sequence_boundaries() {
+        for (chain, pool, first) in [(3, 9, 9), (12, 2, 12), (0, 0, 0)] {
+            let reply: NonceResp = serde_json::from_value(serde_json::json!({
+                "nonce": chain,
+                "nonceInTxPool": pool
+            }))
+            .unwrap();
+            let batch = subscription_sequences(reply.next_sequence()).unwrap();
+            assert_eq!(batch.collect::<Vec<_>>(), [first, first + 1, first + 2]);
+        }
+        assert!(subscription_sequences(u64::MAX - 1).is_err());
+        assert_eq!(subscription_sequences(u64::MAX - 2).unwrap().last(), Some(u64::MAX));
+    }
+
     /// Reference vectors produced by the official Go implementation
     /// (github.com/nknorg/nkn/v2 v2.2.5: vault.NewAccountWithSeed,
     /// transaction.NewSubscribeTransaction, signature.SignBySigner) with
@@ -716,6 +745,9 @@ mod tests {
         let id = Identity::from_seed([1u8; 32]);
         assert_eq!(id.address(), GO_ADDR1);
         let attrs = [9u8; 32];
+        // Match the Go fixture with two pending transactions in the mock RPC reply.
+        let reply: NonceResp = serde_json::from_str(r#"{"nonce":3,"nonceInTxPool":5}"#).unwrap();
+        assert_eq!(reply.next_sequence(), 5);
         let tx = build_subscribe_tx(
             &id,
             &SubscribeParams {
@@ -723,7 +755,7 @@ mod tests {
                 identifier: "",
                 duration: 8640,
                 meta: b"",
-                nonce: 5,
+                nonce: reply.next_sequence(),
                 fee: 0,
                 attributes: &attrs,
             },
@@ -803,22 +835,24 @@ mod tests {
     #[test]
     fn tx_signature_verifies() {
         use ed25519_dalek::{Signature, Verifier};
-        let id = Identity::from_seed([1u8; 32]);
-        let attrs = [9u8; 32];
+        let id = Identity::generate();
+        let attrs = rand::random::<[u8; 32]>();
         let p = SubscribeParams {
             topic: "genomedock.usage.24h",
             identifier: "",
             duration: 8640,
             meta: b"",
-            nonce: 5,
+            nonce: rand::random(),
             fee: 0,
             attributes: &attrs,
         };
         let tx = build_subscribe_tx(&id, &p);
         let data = subscribe_payload(&id.public_key(), &p);
-        let digest = Sha256::digest(unsigned_bytes(SUBSCRIBE_TYPE, &data, 5, 0, &attrs));
+        let digest = Sha256::digest(unsigned_bytes(SUBSCRIBE_TYPE, &data, p.nonce, p.fee, &attrs));
         // signature is the last 64 bytes of the encoded tx
         let sig = Signature::from_slice(&tx[tx.len() - 64..]).unwrap();
         id.key.verifying_key().verify(&digest, &sig).unwrap();
+        let changed = Sha256::digest(unsigned_bytes(SUBSCRIBE_TYPE, &data, p.nonce ^ 1, p.fee, &attrs));
+        assert!(id.key.verifying_key().verify(&changed, &sig).is_err());
     }
 }
