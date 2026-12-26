@@ -5,8 +5,32 @@ import { useI18n } from 'vue-i18n'
 import { Search, Dna } from 'lucide-vue-next'
 import { api, errorText, requestId } from '../api/client'
 import type { Job } from '../api/types'
+import { useLive } from '../stores/live'
+import { useApp } from '../stores/app'
 import PathPicker from './PathPicker.vue'
 
+const app = useApp(),
+  live = useLive()
+interface Edition {
+  release: string
+  bytes: number
+  assembly: string
+  sha256: string
+  url: string
+}
+const offer = ref<Edition | null>(null)
+const installed = computed(() => libraries.value.find((x) => x.sha256 === offer.value?.sha256))
+function download() {
+  if (!offer.value || app.usage?.offline !== false || busy.value || installed.value) return
+  run(async (n) => {
+    const j = await api.post<Job>('/api/v1/jobs', {
+      kind: 'gencode_update',
+      reference_id: props.reference,
+      client_request_id: requestId(),
+    })
+    if (n === turn) job.value = j.id
+  })
+}
 interface Library {
   id: string
   reference_id: string
@@ -29,7 +53,7 @@ interface Hit {
 }
 const props = defineProps<{ reference: string }>()
 const id = defineModel<string>({ required: true })
-const emit = defineEmits<{ jump: [hit: Hit] }>()
+const emit = defineEmits<{ jump: [hit: Hit]; ready: [] }>()
 const { locale } = useI18n()
 const l = (a: string, b: string) => (locale.value === 'en' ? b : a)
 const libraries = ref<Library[]>([]),
@@ -45,6 +69,24 @@ const picking = ref(false),
   assembly = ref('GRCh38'),
   sha = ref(''),
   job = ref('')
+const tracked = computed(() => live.jobs[job.value])
+const downloading = computed(
+  () =>
+    !!job.value &&
+    (!tracked.value || !['failed', 'completed', 'cancelled', 'interrupted'].includes(tracked.value.state)),
+)
+watch(
+  () => tracked.value?.state,
+  (state) => {
+    if (state === 'completed') {
+      const selected = tracked.value?.result?.id
+      run(async (n) => {
+        await refresh(n)
+        if (n === turn && libraries.value.some((x) => x.id === selected)) id.value = selected
+      })
+    }
+  },
+)
 let turn = 0
 async function run(action: (n: number) => Promise<void>) {
   const n = ++turn
@@ -59,8 +101,13 @@ async function run(action: (n: number) => Promise<void>) {
   }
 }
 async function refresh(n: number) {
-  const list = await api.get<Library[]>('/api/v1/genes')
+  if (!props.reference) return
+  const [list, edition] = await Promise.all([
+    api.get<Library[]>('/api/v1/genes'),
+    api.get<Edition | null>('/api/v1/genes/gencode/' + encodeURIComponent(props.reference)),
+  ])
   if (n !== turn) return
+  offer.value = edition
   libraries.value = list.filter((x) => x.reference_id === props.reference)
   if (!library.value) id.value = libraries.value[0]?.id ?? ''
 }
@@ -69,8 +116,9 @@ watch(
   () => {
     id.value = ''
     libraries.value = []
+    offer.value = null
     job.value = ''
-    run(refresh)
+    void run(refresh).then(() => emit('ready'))
   },
   { immediate: true, flush: 'sync' },
 )
@@ -127,6 +175,44 @@ function remove() {
       </select>
       <button class="btn sm" :disabled="busy" @click="run(refresh)">{{ l('刷新索引', 'Refresh indexes') }}</button>
     </div>
+    <div class="row wrap small" v-if="offer">
+      <b>{{ offer.release }}</b
+      ><span>{{ offer.assembly }} · {{ (offer.bytes / 1048576).toFixed(1) }} MiB</span>
+      <button v-if="installed" class="btn sm" @click="id = installed.id" :disabled="id === installed.id">
+        {{
+          id === installed.id
+            ? l('已是推荐版', 'Recommended version installed')
+            : l('切换到推荐版', 'Use recommended version')
+        }}
+      </button>
+      <button
+        v-else
+        class="btn sm download-edition"
+        :disabled="busy || downloading || app.usage?.offline !== false"
+        @click="download"
+      >
+        {{ l('一键下载 / 更新', 'Download / update') }}
+      </button>
+      <small v-if="app.usage?.offline">{{ l('完全离线模式已阻止下载', 'Offline mode blocks downloads') }}</small>
+      <details>
+        <summary>{{ l('来源与校验', 'Source and checksum') }}</summary>
+        {{ offer.url }} · SHA-256 {{ offer.sha256 }}
+        <p>
+          {{
+            l(
+              '使用应用内固定版本，仅点击后访问 EMBL-EBI。建库需预留 4 GiB，保留原索引。',
+              'Pinned in this app. Contacts EMBL-EBI only on click. Reserve 4 GiB. Existing indexes are kept.',
+            )
+          }}
+        </p>
+      </details>
+    </div>
+    <small class="muted" v-else-if="!busy">{{
+      l(
+        'GENCODE 推荐下载需完整匹配 GRCh37 或 GRCh38 主染色体，可手动导入 GTF。',
+        'Recommended GENCODE downloads require matching GRCh37 or GRCh38 primary chromosomes. Local GTF import is available.',
+      )
+    }}</small>
     <form v-if="library" class="row wrap" @submit.prevent="search">
       <input
         class="input flex"
@@ -224,12 +310,11 @@ function remove() {
         />
       </div>
     </details>
-    <router-link v-if="job" :to="'/jobs?id=' + job"
-      >{{
-        l('查看任务或取消，完成后刷新索引', 'View or cancel job. Refresh indexes when complete.')
-      }}
-      →</router-link
+    <small v-if="downloading" role="status"
+      >{{ tracked?.stage || l('等待任务', 'Waiting for job') }}
+      {{ tracked?.progress_value != null ? Math.floor(tracked.progress_value * 100) + '%' : '' }}</small
     >
+    <router-link v-if="job" :to="'/jobs?id=' + job">{{ l('查看任务或取消', 'View or cancel job') }} →</router-link>
     <div class="notice" role="alert" v-if="error">{{ error }}</div>
   </section>
 </template>

@@ -237,3 +237,9 @@ Copyright (C) 2026 Viper-Boss and GenomeDock contributors.
 实验预览，可通过[操作指南](docs/USER_GUIDE.md#本地基因注释与证据浏览)导入本地 GTF，按基因名或 ID 定位并查看转录本与外显子。浏览器支持按区间和等位基因查本地 ClinVar，也可在工具箱独立浏览数据库。质控报告可导出 PDF、独立 HTML 和 JSON。功能尚未发版。
 
 Search local GTF annotations, inspect transcripts and exons in IGV.js, browse a local ClinVar snapshot and export QC to PDF or offline HTML. Research preview. No genotype or clinical interpretation.
+
+### 染色体概览与个人变异汇总
+
+从「一键分析与质控」展开[染色体概览](docs/USER_GUIDE.md#染色体概览与个人变异汇总)，查看平均深度、覆盖广度和可选 VCF 记录密度，按需扫描局部低覆盖区。进入浏览器后，可为匹配的参考一键安装经校验的 GENCODE 推荐版。搜索基因可查看转录本，选择单样本 VCF 后可按完整基因跨度汇总符合条件的变异。仅供研究。
+
+Development preview. Install pinned GENCODE CHR annotations, inspect gene details and summarize single-sample VCF calls locally. Open the chromosome map from a completed QC report to scan local windows. [Synthetic examples and limitations](docs/INCREMENTAL.md).

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Install pinned GENCODE chromosome annotations on demand for matching GRCh37 and GRCh38 dictionaries. Verify SHA-256, retain older indexes and resume interrupted transfers within the active task.
+- Inspect gene and transcript spans, then summarize PASS non-reference calls from an indexed single-sample VCF across a gene.
+- Explore chromosome depth, breadth and VCF index record density. Scan local windows for low mean depth and open them in IGV.js.
+
 - Index local GTF and GTF.gz exon records per reference. Search gene symbols and IDs and view transcript tracks in the local browser.
 - Export aggregate QC as bilingual PDF or self-contained HTML in the selected language. Keep full sequence summaries in JSON.
 - Browse local ClinVar releases by interval or exact allele with review status, missing evidence and conflicts. No medical interpretation.

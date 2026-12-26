@@ -5,7 +5,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use genome_tools::{bcftools, ToolCommand};
 use std::{io::Write, time::Duration};
 use tokio::sync::Semaphore;
-static SLOTS: Semaphore = Semaphore::const_new(2);
+pub(super) static SLOTS: Semaphore = Semaphore::const_new(2);
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,10 +23,10 @@ fn invalid() -> AppError {
         "Choose a valid region (1–20,000 bp)",
     )
 }
-fn dense() -> AppError {
+pub(super) fn dense() -> AppError {
     AppError::invalid("区域过密，请缩小区间", "Dense region. Select a smaller interval.")
 }
-async fn capture(app: &App, cmd: ToolCommand) -> AppResult<Vec<u8>> {
+pub(super) async fn capture(app: &App, cmd: ToolCommand) -> AppResult<Vec<u8>> {
     let failed = || {
         AppError::new(ErrorCode::EngineFailed)
             .with_messages("无法读取区间，请核对索引和参考", "Check the local reference and index")
@@ -46,7 +46,7 @@ async fn capture(app: &App, cmd: ToolCommand) -> AppResult<Vec<u8>> {
     }
     Ok(out.stdout)
 }
-fn safe_name(s: &str) -> bool {
+pub(super) fn safe_name(s: &str) -> bool {
     s.len() <= 100
         && s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
@@ -81,15 +81,7 @@ fn write_reads(out: &mut impl Write, raw: &[u8], chrom: &str, length: u64) -> Ap
     Ok(count)
 }
 
-async fn variants(
-    app: &App,
-    id: &str,
-    region: &str,
-    req: &Window,
-    md5: &str,
-    length: u64,
-    seq: &str,
-) -> AppResult<Value> {
+pub(super) async fn vcf_source(app: &App, id: &str) -> AppResult<(PathBuf, PathBuf, Vec<u8>)> {
     let v = files::get(app, id).await?;
     let p = app.policy.check_existing(Path::new(&v.path))?;
     let metadata = p.metadata()?;
@@ -111,36 +103,81 @@ async fn variants(
     }
     let engine = crate::vcf::engine(app).await?;
     let header = capture(app, bcftools::view_header(&engine, &p)).await?;
-    let text = std::str::from_utf8(&header).map_err(|_| mismatch())?;
-    let digest = genome_core::fasta::ContigDigest {
-        name: req.chrom.clone(),
-        length,
-        md5: md5.into(),
-    };
-    if let Some(a) = genome_core::dictionary::primary_assembly(&digest) {
-        for l in text.lines() {
-            if l.starts_with("##reference=") || l.starts_with("##assembly=") {
-                crate::clinvar::batch::check_build(l, a)?;
+    Ok((engine, p, header))
+}
+// Parse once for the chromosome map, even for very large dictionaries.
+pub(super) struct VcfHeader<'a> {
+    contigs: std::collections::HashMap<&'a str, Option<&'a str>>,
+    compatible: [bool; 2],
+}
+impl<'a> VcfHeader<'a> {
+    pub(super) fn parse(header: &'a [u8]) -> AppResult<Self> {
+        let mut compatible = [true; 2];
+        let mut contigs = std::collections::HashMap::new();
+        for l in std::str::from_utf8(header).map_err(|_| mismatch())?.lines() {
+            let label = if l.starts_with("##reference=") || l.starts_with("##assembly=") {
+                Some(l)
             } else if let Some(contig) = l.strip_prefix("##contig=<") {
-                if let Some(build) = crate::transform::field(contig, "assembly") {
-                    crate::clinvar::batch::check_build(build, a)?;
+                let id = crate::transform::field(contig, "ID").ok_or_else(mismatch)?;
+                contigs.entry(id).and_modify(|v| *v = None).or_insert(Some(contig));
+                crate::transform::field(contig, "assembly")
+            } else {
+                None
+            };
+            if let Some(label) = label {
+                for (i, a) in ["GRCh37", "GRCh38"].into_iter().enumerate() {
+                    compatible[i] &= crate::clinvar::batch::check_build(label, a).is_ok()
                 }
             }
         }
+        Ok(Self { contigs, compatible })
     }
-    let mut hits = text
-        .lines()
-        .filter_map(|l| l.strip_prefix("##contig=<"))
-        .filter(|l| crate::transform::field(l, "ID") == Some(req.chrom.as_str()));
-    let line = hits.next().ok_or_else(mismatch)?;
-    if hits.next().is_some()
-        || crate::transform::field(line, "length").and_then(|v| v.parse().ok()) != Some(length)
-        || !crate::transform::field(line, "md5")
-            .or_else(|| crate::transform::field(line, "M5"))
-            .is_some_and(|s| s.eq_ignore_ascii_case(md5))
-    {
-        return Err(mismatch());
+    pub(super) fn check(&self, chr: &str, md5: &str, length: u64) -> AppResult<()> {
+        let digest = genome_core::fasta::ContigDigest {
+            name: chr.into(),
+            length,
+            md5: md5.into(),
+        };
+        if let Some(a) = genome_core::dictionary::primary_assembly(&digest) {
+            if !self.compatible[usize::from(a == "GRCh38")] {
+                return Err(mismatch());
+            }
+        }
+        let line = self.contigs.get(chr).copied().flatten().ok_or_else(mismatch)?;
+        let mut digests = ["md5", "M5"]
+            .into_iter()
+            .filter_map(|key| crate::transform::field(line, key))
+            .peekable();
+        if crate::transform::field(line, "length").and_then(|v| v.parse().ok()) != Some(length)
+            || digests.peek().is_none()
+            || !digests.all(|s| s.eq_ignore_ascii_case(md5))
+        {
+            return Err(mismatch());
+        }
+        Ok(())
     }
+}
+#[test]
+fn contradictory_dictionary_is_rejected() {
+    let line = "##contig=<ID=chr1,length=42,md5=abc>";
+    for text in [format!("{line}\n{line}"), line.replace('>', ",M5=other>")] {
+        assert!(VcfHeader::parse(text.as_bytes())
+            .unwrap()
+            .check("chr1", "abc", 42)
+            .is_err())
+    }
+}
+async fn variants(
+    app: &App,
+    id: &str,
+    region: &str,
+    req: &Window,
+    md5: &str,
+    length: u64,
+    seq: &str,
+) -> AppResult<Value> {
+    let (_, _, header) = vcf_source(app, id).await?;
+    VcfHeader::parse(&header)?.check(&req.chrom, md5, length)?;
     let options = bcftools::VcfOptions {
         region: region.into(),
         ..Default::default()

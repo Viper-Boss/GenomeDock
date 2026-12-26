@@ -419,6 +419,21 @@ pub(crate) async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned
             progress_kind: ProgressKind::Exact,
         });
     }
+    if req.kind == JobKind::GencodeUpdate {
+        let rid = req.reference_id.as_deref().ok_or_else(AppError::not_found)?;
+        let g = crate::genes::gencode::prepare(app, rid).await?;
+        let title = format!("{} · 下载更新 / Update", g["release"].as_str().unwrap_or_default());
+        params["gencode"] = g;
+        params["reference_id"] = json!(rid);
+        return Ok(Planned {
+            title,
+            input_file_id: None,
+            input_path: None,
+            output_path: None,
+            params,
+            progress_kind: ProgressKind::Exact,
+        });
+    }
     if req.kind == JobKind::GeneImport {
         let spec = req.gene_import.as_ref().ok_or_else(AppError::not_found)?;
         let path = spec.check(app).await?;
@@ -749,6 +764,7 @@ pub(crate) async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned
         }
         JobKind::Sha256 => progress_kind = ProgressKind::Exact,
         JobKind::ClinvarUpdate
+        | JobKind::GencodeUpdate
         | JobKind::GeneImport
         | JobKind::ClinvarImport
         | JobKind::Extract
@@ -826,6 +842,7 @@ pub fn kind_title(k: JobKind) -> &'static str {
         JobKind::Sha256 => "SHA-256",
         JobKind::ClinvarUpdate => "ClinVar 数据库更新 / Update",
         JobKind::ClinvarAnnotate => "ClinVar 批量注释 / Annotate VCF",
+        JobKind::GencodeUpdate => "GENCODE",
         JobKind::GeneImport => "GTF",
         JobKind::ClinvarImport => "ClinVar",
         JobKind::ReferenceImport => "参考导入",
@@ -1466,6 +1483,9 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
     if kind == JobKind::ClinvarUpdate {
         return crate::clinvar::update::execute(ctx).await;
     }
+    if kind == JobKind::GencodeUpdate {
+        return crate::genes::gencode::execute(ctx).await;
+    }
     if kind == JobKind::GeneImport {
         return crate::genes::import(ctx).await;
     }
@@ -1966,6 +1986,7 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
         | JobKind::ToolRun
         | JobKind::ClinvarUpdate
         | JobKind::ClinvarAnnotate
+        | JobKind::GencodeUpdate
         | JobKind::GeneImport
         | JobKind::ClinvarImport
         | JobKind::ToolInstall => Err(AppError::internal("unreachable").into()),

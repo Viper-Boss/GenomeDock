@@ -363,6 +363,37 @@ pub async fn chain_list(State(s): State<ApiState>) -> ApiResult<Vec<Value>> {
 pub async fn chain_install(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<Value> {
     Ok(Json(genome_service::chains::install(&s.app, &id).await?))
 }
+pub async fn gencode(State(s): State<ApiState>, Path(rid): Path<String>) -> ApiResult<Value> {
+    Ok(Json(genome_service::genes::gencode::offer(&s.app, &rid).await?))
+}
+pub async fn gene_detail(
+    State(s): State<ApiState>,
+    Json(q): Json<genome_service::genome::explore::Gene>,
+) -> Result<Response, ApiError> {
+    let data = genome_service::genome::explore::gene_detail(&s.app, q).await?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
+}
+pub async fn gene_variants(
+    State(s): State<ApiState>,
+    Json(q): Json<genome_service::genome::explore::Personal>,
+) -> Result<Response, ApiError> {
+    let data = genome_service::genome::explore::gene_variants(&s.app, q).await?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
+}
+pub async fn density(
+    State(s): State<ApiState>,
+    Json(q): Json<genome_service::genome::explore::Density>,
+) -> Result<Response, ApiError> {
+    let data = genome_service::genome::explore::density(&s.app, q).await?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
+}
+pub async fn tiles(
+    State(s): State<ApiState>,
+    Json(q): Json<genome_service::genome::explore::Tiles>,
+) -> Result<Response, ApiError> {
+    let data = genome_service::genome::explore::tiles(&s.app, q).await?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
+}
 pub async fn gene_list(State(s): State<ApiState>) -> ApiResult<Vec<Value>> {
     Ok(Json(genome_service::genes::list(&s.app).await?))
 }

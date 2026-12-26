@@ -11,6 +11,7 @@ GenomeDock 是在**你自己的电脑或 NAS 上**运行的开源软件，NAS �
 - 主数据库保存路径、文件头摘要和任务信息。开启断点后，应用数据目录 local-analysis 会保存含个人读段的分段、校验值和索引。它们未另行加密。成功后清理，取消、失败、中断时保留，可在任务中心清除。强制终止时输出目录也可能留下临时文件。请限制数据目录权限和备份范围。
 - ClinVar 索引只保存导入的公开记录子集及来源版本信息。建库路径会保留在本地任务记录中。查询通过本机或 NAS 的 POST 请求提交，不写入查询历史，不调用第三方服务。浏览器与 NAS 间请使用可信网络及加密连接。移除索引不会删除来源文件或清除任务历史。
 - BAM / CRAM 重新比对在输出目录临时保存私密的输入快照、参考、FASTQ、排序数据和新 BAM。合成的单一读组可保留样本名，结果和索引仍是个人数据。用受保护的本地目录，避免云同步或公开共享。强制退出后请检查 .realign-part- 临时目录。任务历史包含本地文件标识、参考摘要、比对前后计数和资源估算。手动导出的 JSON 仅含汇总指标，不含文件路径、样本名和哈希。请自行保管。
+- 基因详情、个人变异和染色体扫描仅通过本机或 NAS 鉴权接口查询，应用不保存查询历史。页面可能展示敏感基因型。区间扫描短暂在私有目录写入未加密的 BED 坐标，正常返回后删除。请保护截图、NAS 连接和崩溃残留。
 - 基因搜索和证据查询通过鉴权 POST 发送给当前本机或 NAS，不向第三方提交关键词、坐标或等位基因。应用不保存检索历史。GTF 索引和任务记录在本地保存注释、版本、路径和文件摘要。移除索引保留导入记录和源文件。PDF 与静态 HTML 在浏览器本地生成，不加载外部资源。序列名以序号代替，报告仍含工具版本、时间和汇总指标，下载后由用户保管。
 - 基因组工作台在本地保存工作流、质控指标和染色体统计。导出的综合摘要用序号替代序列名称。浏览区间时，浏览器会通过已登录的本机或 NAS 服务读取重叠读段、质量、参考片段和可选变异。返回前删除原读名、配对信息和标签。应用私有目录短暂写入未加密的 .igv-window- 临时目录，正常结束后清除。响应禁止缓存，IGV.js 使用禁止联网的沙箱。读段本身仍属敏感信息，请保护终端、NAS 连接与截图。
 - 重新比对断点默认关闭。开启后会在应用私有目录保存含个人读段的分段 BAM 和 SHA-256 校验信息，应用不另行加密。取消、失败或中断后保留，成功后尝试自动清理，也可在任务中心「清除断点」。清除操作会影响共享同一断点的重试任务。以上处理无需上传。
@@ -52,6 +53,7 @@ GenomeDock 是在**你自己的电脑或 NAS 上**运行的开源软件，NAS �
 
 | 行为 | 连接对象 | 说明 |
 |---|---|---|
+| 下载或更新 GENCODE | ftp.ebi.ac.uk | 仅在主动下载或重试时通过 HTTPS 访问固定版本的公开 GTF，可能发送续传字节范围。对方可见 IP、时间和公开版本。完全离线时禁止，查询推荐版在本机完成。不会传送基因名、样本、序列、路径或查询区间。 |
 | 下载 Ensembl 参考映射 | ftp.ensembl.org | 仅在用户点击「下载并使用」时通过 HTTPS 下载所选方向的公开 chain。对方可见请求 IP、时间及方向。只访问两个固定地址，拒绝重定向，不发送样本、变异、文件名或用户路径。完全离线模式阻止下载，已有副本可离线校验使用。 |
 | 一键下载 / 更新 ClinVar | ftp.ncbi.nlm.nih.gov 的 GRCh37 或 GRCh38 公开目录 | 仅在主动提交或重试更新任务时通过 HTTPS 获取校验文件，必要时下载指定日期的公开 VCF。对方可见请求 IP、软件版本、所选参考版本和文件名。不会提交本地文件信息、位点或查询内容。完全离线模式下禁止更新。 |
 | 下载参考基因组 / 公开资源 | 资源目录中的官方源（NCBI、1000 Genomes/EBI、UCSC 等）或你输入的地址 | 通过内置 aria2 下载；会一并下载发布方的校验文件。 |
@@ -109,6 +111,7 @@ project; the maintainers never receive your data.
 - Explicit Ensembl chain downloads contact ftp.ensembl.org over HTTPS for the selected public mapping only. The service sees IP, time and direction. No personal file details, variants or reads are sent. Offline mode blocks new requests and allows verified cached copies.
 - Normalization and liftover use local inputs. Installing Picard may also download a missing Java runtime. No automatic chain downloads. Local jobs retain paths and digests. Staging files, outputs and source-coordinate rejects contain personal data. Protect these directories and check for temporary files after a crash.
 - Batch annotation runs locally. Temporary and output VCFs contain private variants, samples and genotypes without additional encryption. Job history includes file information, input SHA-256, release and aggregate counts. Protect the output directory and backups.
+- On request only, GENCODE installation contacts ftp.ebi.ac.uk for a pinned public annotation, possibly with byte range retries. It exposes the IP address, time and public release. Offline mode blocks it. Gene summaries and depth scans stay local. Temporary BED intervals in the private directory are unencrypted and normally deleted after use. Protect your screen, NAS connection and crash remnants.
 - Gene and allele searches go only to your authenticated local service. GTF indexes and job history contain local annotation data, paths, versions and checksums. Removing an index preserves the source and job history. Offline PDF and HTML exports use sequence numbers and contain timestamps, tool version and aggregate metrics. Protect downloaded copies.
 - Local ClinVar queries use POST to your own service without a query history or external API. Import jobs retain local paths. Removing an index retains the original file and job history.
 

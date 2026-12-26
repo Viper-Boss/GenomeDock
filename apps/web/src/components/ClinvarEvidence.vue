@@ -97,14 +97,22 @@ async function run(fn: (n: number) => Promise<void>) {
     if (n === generation) busy.value = false
   }
 }
-function refresh() {
+// Changing the viewport invalidates allele results, not the local release list.
+const refreshing = ref(false)
+async function refresh() {
+  if (refreshing.value) return
   clear()
-  run(async (n) => {
+  refreshing.value = true
+  try {
     const data = await api.get<Release[]>('/api/v1/clinvar')
-    if (n !== generation) return
+    clear()
     libs.value = data
     selected.value = data.find((x) => x.assembly === props.assembly)?.sha256 ?? data[0]?.sha256 ?? ''
-  })
+  } catch (e) {
+    error.value = errorText(e, locale.value)
+  } finally {
+    refreshing.value = false
+  }
 }
 onMounted(refresh)
 function current(a?: Allele) {
@@ -144,12 +152,14 @@ const unknown = computed(() => l('未知', 'Unknown'))
       <strong>{{ l('本地 ClinVar 变异证据', 'Local ClinVar evidence') }}</strong>
       <span class="tag">{{ l('研究预览', 'Research preview') }}</span>
       <span class="spacer" />
-      <button class="btn sm" :disabled="busy" @click="refresh">{{ l('刷新版本', 'Refresh releases') }}</button>
+      <button class="btn sm" :disabled="busy || refreshing" @click="refresh">
+        {{ l('刷新版本', 'Refresh releases') }}
+      </button>
       <router-link v-if="chrom" class="small" to="/tools?tab=research"
         >{{ l('管理数据库', 'Manage databases') }} →</router-link
       >
     </div>
-    <template v-if="db">
+    <template v-if="db && !refreshing">
       <div class="row wrap">
         <select v-model="selected" class="select" :aria-label="l('证据版本', 'Evidence release')">
           <option v-for="x in libs" :key="x.sha256" :value="x.sha256">
@@ -248,7 +258,7 @@ const unknown = computed(() => l('未知', 'Unknown'))
         )
       }}</small>
     </template>
-    <small v-else-if="!error && !busy">{{
+    <small v-else-if="!refreshing && !error && !busy">{{
       l('请先在研究预览中导入本地 ClinVar 库。', 'Import a ClinVar database in Research preview.')
     }}</small>
     <div v-if="error" role="alert" class="notice">{{ error }}</div>

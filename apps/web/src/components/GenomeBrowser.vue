@@ -5,11 +5,18 @@ import { useI18n } from 'vue-i18n'
 import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut } from 'lucide-vue-next'
 import type { FileRecord } from '../api/types'
 import { api, errorText } from '../api/client'
+import GeneDetail from './GeneDetail.vue'
 import GeneSearch from './GeneSearch.vue'
 import ClinvarEvidence from './ClinvarEvidence.vue'
 import library from 'igv/dist/igv.min.js?url'
 import bootstrap from './igvFrame.js?url&no-inline'
-const props = defineProps<{ file: FileRecord; reference: string; vcfs: FileRecord[]; initial: string }>()
+const props = defineProps<{
+  file: FileRecord
+  reference: string
+  vcfs: FileRecord[]
+  initial: string
+  bounds?: [number, number]
+}>()
 const { locale } = useI18n()
 const l = (a: string, b: string) => (locale.value === 'en' ? b : a)
 const choices = computed(() => props.file.header?.sequences ?? [])
@@ -20,6 +27,21 @@ const start = ref(1),
   vcf = ref('')
 const frame = ref<HTMLIFrameElement>()
 const geneIndex = ref('')
+const selectedGene = ref<{ id: string; reference_id: string; chr: string; gid: string }>()
+watch(
+  [geneIndex, () => props.reference],
+  () => {
+    selectedGene.value = undefined
+  },
+  { flush: 'sync' },
+)
+function selectGene(h: { chr: string; lo: number; hi: number; strand: string; gid: string }) {
+  selectedGene.value = { id: geneIndex.value, reference_id: props.reference, chr: h.chr, gid: h.gid }
+  return jump(h)
+}
+function locate(lo: number, hi: number, strand: string) {
+  if (selectedGene.value) jump({ chr: selectedGene.value.chr, lo, hi, strand })
+}
 interface Slice {
   assembly: string | null
   genes: null | {
@@ -104,7 +126,19 @@ function receive(e: MessageEvent) {
   }
   if (e.data === 'gd:error') fail()
 }
-onMounted(() => window.addEventListener('message', receive))
+onMounted(() => {
+  window.addEventListener('message', receive)
+})
+let firstLoad = true
+function initialWindow() {
+  if (!firstLoad) return
+  firstLoad = false
+  if (props.bounds) {
+    start.value = props.bounds[0]
+    end.value = props.bounds[1]
+    void load()
+  }
+}
 onUnmounted(() => {
   window.removeEventListener('message', receive)
   reset()
@@ -148,7 +182,16 @@ async function shift(mult: number, pan = 0) {
       <strong>{{ l('基因组浏览器', 'Genome browser') }}</strong
       ><span class="tag">IGV.js 3.8.10</span><span class="muted small">{{ file.display_name }}</span>
     </div>
-    <GeneSearch v-model="geneIndex" :reference="reference" @jump="jump" />
+    <GeneSearch v-model="geneIndex" :reference="reference" @jump="selectGene" @ready="initialWindow" />
+    <GeneDetail
+      v-if="selectedGene"
+      v-model="vcf"
+      :gene="selectedGene"
+      :file="file.id"
+      :vcfs="vcfs"
+      @close="selectedGene = undefined"
+      @locate="locate"
+    />
     <div class="fields">
       <label
         >{{ l('染色体', 'Sequence')
