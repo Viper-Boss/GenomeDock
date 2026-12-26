@@ -2,7 +2,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowLeftRight, BarChart3, Box, Database, Download, Folder, Heart, Home, ListChecks, Settings, ShieldCheck } from 'lucide-vue-next'
+import { ArrowLeftRight, BarChart3, BookUser, Users, Dna, Box, Database, Download, Folder, Heart, Home, ListChecks, Settings, ShieldCheck } from 'lucide-vue-next'
 import Logo from './Logo.vue'
 import { useApp } from '../stores/app'
 import { useLive } from '../stores/live'
@@ -25,6 +25,9 @@ const items = computed(() => [
   { to: '/downloads', icon: Download, label: t('nav.downloads'), badge: live.downloads?.active || 0, soft: true },
   { to: '/jobs', icon: ListChecks, label: t('nav.jobs'), badge: activeJobs.value },
   { to: '/explorer', icon: BarChart3, label: t('nav.explorer') },
+  { to: '/profiles', icon: BookUser, label: t('nav.profiles') },
+  { to: '/kinship', icon: Users, label: t('nav.kinship') },
+  { to: '/traits', icon: Dna, label: t('nav.traits') },
   { to: '/tools', icon: Box, label: t('nav.tools') },
   { to: '/settings', icon: Settings, label: t('nav.settings') },
 ])

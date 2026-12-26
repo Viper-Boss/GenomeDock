@@ -29,7 +29,7 @@
 
 WSL cargo test 通过，bcftools stats -s - 统计合成 VCF，测试确认 3 条记录和已测 0 缺失率，另有 25% 和未知值解析用例。仅在每个样本均有完整 PSC 行且分母为正时汇总，不保留样本名。Web 类型、测试和构建通过。任务中心按任务显示 samtools、fastp、SeqKit 和 bcftools 指标。未实现统一的临床质量评级。
 
-工具箱 → 研究预览可手动旋转合成人偶、切换骨架、示意年龄和材质色。使用局部三维坐标与透视投影，无外部模型。授权预检只在页面内存，不接收亲缘样本，不存报告。ClinVar 支持离线索引、手动查询和按需批量注释。微基因、亲缘分析和表型推断均未接入。现有插件、任务和工作流沿用，未额外引入 FastQC、MultiQC 或 IGV.js。
+工具箱 → 研究预览可手动旋转合成人偶、切换骨架、示意年龄和材质色。使用局部三维坐标与透视投影，无外部模型。此阶段仅完成授权预检，后续独立亲子比对入口见文末。ClinVar 支持离线索引、手动查询和按需批量注释。微基因、亲缘分析和表型推断均未接入。现有插件、任务和工作流沿用，未额外引入 FastQC、MultiQC 或 IGV.js。
 
 ## P3 · 控制台和离线模式
 
@@ -156,3 +156,17 @@ PDF 模块按需加载，内嵌 [Noto Sans SC](https://github.com/google/fonts/t
 | 回归 | Windows Rust 126 项，WSL Linux Rust 133 项，Web 27 项，格式、Clippy 严格检查、类型检查和生产构建通过 | Chrome 页面拦截非本地请求，离线操作期间 0 次，不覆盖操作系统其他进程 |
 
 更新清单前先核对 EMBL-EBI 发布的 [v19 清单](https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_19/MD5SUMS) 和 [v50 清单](https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_50/MD5SUMS)，另算 SHA-256 和文件长度并固定在 [gencode.rs](../crates/genome-service/src/genes/gencode.rs)。不随应用分发 GTF。设置 GD_TEST_GENCODE 为含原名文件的目录，执行 `cargo test -p genome-service --lib full_primary_dictionary_required -- --nocapture`。显式设置 GD_TEST_GENCODE_NETWORK=1 后执行 `cargo test -p genome-service --test gencode` 才会额外访问 EBI 并实测下载更新。
+
+## 个人档案、环形图与亲子比对 · 研究预览
+
+#33 已以 c0a39cf 合入 main。以下增量尚未发版。[档案与筛选](USER_GUIDE.md#个人变异档案与收藏) · [亲子比对与 PDF](USER_GUIDE.md#亲子比对与本地-pdf)
+
+| 范围 | 已实际检查 | 限制 |
+|---|---|---|
+| [档案](media/incremental/profiles.png) | 离线合成参考、GTF、单样本 VCF，基因跳转、切换筛选、保存与重载、两档案隔离、授权撤销和删除、输入 SHA-256 不变 | 按区间浏览，非全库检索。冲突筛选用合成 SQLite 单测，未做真实人群验证 |
+| [环形图](media/incremental/ring.png) · [窄屏](media/incremental/ring-mobile.png) | 25 条合成序列，13 个深度区间中 2 个低于阈值，键盘切换和 390 px 宽度检查 | 每条序列显示汇总，不代表局部深度 |
+| [亲子比对](media/incremental/kinship.png) · [PDF 第一页](media/incremental/kinship-pdf.png) | 真 BCFtools 双人及三人离线流程，监护授权、重复输入、过滤、迟到结果、原文件哈希和报告清空。浏览器实测两类 PDF 下载和渲染 | 未验真实人类样本、全量性能、亲权准确率、法律或实验室用途 |
+| [遗传特征](media/incremental/traits.png) | 四项科普、自测和眼睛颜色页到 OCA2 预填 | 不输出个体预测 |
+| 平台 | Windows Rust 133 项、WSL Linux 140 项，fmt、Clippy、Web 类型检查、36 项 Vitest 和生产构建通过。Windows 本地服务与 Chrome，拦截站外请求，观察到 0 次 | 未验证 Tauri 安装版、fnOS x86/ARM64、Docker、物理移动设备、系统级断网 |
+
+独立交叉检查使用 BCFtools 1.22 的 `+mendelian2`。在 chr1 创建 27 行 A/C 双等位记录，B、C、Child 三个循环依次从外到内遍历 0/0、0/1、1/1。运行 `bcftools +mendelian2 grid.vcf -p Child,B,C -m e | bcftools query -f '%POS\n'`。从 1 开始的错误行号为 2、3、6、7、9、12、16、19、21、22、25、26，逐项与 Rust 回归测试相同。该检查只覆盖单个位点的枚举规则。

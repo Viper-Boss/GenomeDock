@@ -25,6 +25,7 @@ pub use rusqlite;
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/001_init.sql"),
     include_str!("../migrations/002_workflows_reports.sql"),
+    include_str!("../migrations/003_profiles.sql"),
 ];
 
 #[derive(Clone)]

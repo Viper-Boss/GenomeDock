@@ -192,6 +192,8 @@ pub fn router(state: ApiState) -> Router {
         .route("/files/{id}/reference", put(h::bind_reference))
         .route("/fs/browse", get(h::browse))
         .route("/fs/discover", post(h::discover))
+        .route("/profiles", post(h::profiles))
+        .route("/kinship", post(h::kinship))
         .route("/genes", get(h::gene_list))
         .route("/genes/gencode/{rid}", get(h::gencode))
         .route("/genes/detail", post(h::gene_detail))

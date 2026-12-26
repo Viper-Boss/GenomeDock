@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { PDFDocument } from 'pdf-lib'
+import type { Summary } from './KinshipReport'
+
+// Rasterize with local system fonts to cover Chinese without any font download.
+export async function pdf(r: Summary) {
+  const canvas = document.createElement('canvas')
+  canvas.width = 595 * 3
+  canvas.height = 842 * 3
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('Canvas unavailable')
+  ctx.scale(3, 3)
+  const ink = '#172c44',
+    muted = '#485f78',
+    accent = '#105e81',
+    pale = '#edf4fa'
+  function rect(x: number, y: number, w: number, h: number, c: string) {
+    ctx!.fillStyle = c
+    ctx!.fillRect(x, y, w, h)
+  }
+  function text(value: string, x: number, y: number, size = 11, c = ink, w = 515, bold = false) {
+    ctx!.fillStyle = c
+    ctx!.font = (bold ? '600 ' : '') + size + 'px system-ui, "Microsoft YaHei", sans-serif'
+    ctx!.fillText(value, x, y, w)
+  }
+  function paragraphs(notes: string[], y: number) {
+    // Measure before drawing. System font metrics vary across Windows and NAS browsers.
+    for (const size of [11, 10.5, 10, 9.5, 9]) {
+      ctx!.font = size + 'px system-ui, "Microsoft YaHei", sans-serif'
+      const lines = notes.map((value) => {
+        const group: string[] = []
+        let line = ''
+        for (const word of value.match(/[A-Za-z0-9]+|./gu) ?? []) {
+          if (ctx!.measureText(line + word).width > 511) {
+            group.push(line)
+            line = ''
+          }
+          line += word
+        }
+        group.push(line)
+        return group
+      })
+      const height = size + 4
+      if (y + lines.flat().length * height + 5 * (notes.length - 1) > 791) continue
+      lines.forEach((group, i) => {
+        for (const line of group) {
+          text(line, 40, y, size, notes[i] === r.limits ? ink : muted)
+          y += height
+        }
+        y += 5
+      })
+      return
+    }
+    throw new Error('Report text exceeds page')
+  }
+  const doc = await PDFDocument.create()
+  doc.setTitle('GenomeDock · ' + r.title)
+  doc.setCreator('GenomeDock')
+  function start() {
+    rect(0, 0, 595, 842, 'white')
+    rect(40, 30, 515, 3, accent)
+    text('GenomeDock   /   IBS', 40, 56, 12, accent, 180, true)
+    text(r.date, 390, 56, 10, muted, 165)
+    text(r.title, 40, 93, 22, ink, 515, true)
+    text(r.assembly + '    /    ' + r.scope, 40, 117, 11, muted)
+  }
+  async function finish(page: number) {
+    rect(40, 791, 515, 1, pale)
+    text('GenomeDock   /   IBS   ·   ' + page + ' / 2', 40, 812, 9, muted)
+    const img = await doc.embedPng(canvas.toDataURL('image/png'))
+    doc.addPage([595, 842]).drawImage(img, { x: 0, y: 0, width: 595, height: 842 })
+  }
+  start()
+  text('A + B', 40, 142, 10, accent)
+  r.counts.forEach(([label, n], i) => {
+    const x = 40 + i * 130
+    rect(x, 149, 125, 60, pale)
+    text(label, x + 9, 169, 9, muted, 107)
+    text(n, x + 9, 195, 17, ink, 107, true)
+  })
+  if (r.warning) text(r.warning, 40, 227, 11, '#904200')
+  if (r.trioCounts.length) {
+    text('A + B + C', 40, 253, 10, accent)
+    r.trioCounts.forEach(([label, n], i) => {
+      const x = 40 + i * 130
+      rect(x, 259, 125, 60, pale)
+      text(label, x + 9, 279, 9, muted, 107)
+      text(n, x + 9, 305, 17, ink, 107, true)
+    })
+    if (r.trioWarning) text(r.trioWarning, 40, 337, 11, '#904200')
+  }
+  const top = r.trioCounts.length ? 355 : 245
+  rect(40, top, 515, 26, pale)
+  ;[r.labels, ...r.rows].forEach((row, i) => {
+    row.forEach((v, j) =>
+      text(v, [50, 265, 362, 459][j], top + 17 + i * 26, 11, i ? ink : accent, j ? 87 : 209, !i),
+    )
+    rect(40, top + 25 + i * 26, 515, 1, pale)
+  })
+  paragraphs([r.limits, r.method, ...r.notes.slice(0, 3)], top + 230)
+  await finish(1)
+  start()
+  let y = 136
+  for (const row of [r.cols, ...r.chromRows]) {
+    const width = 515 / row.length
+    if (row === r.cols) rect(40, y, 515, 18, pale)
+    row.forEach((s, i) =>
+      text(s, 44 + i * width, y + 12, 9.5, row === r.cols ? accent : ink, width - 8, row === r.cols),
+    )
+    y += 18
+    rect(40, y, 515, 1, pale)
+  }
+  paragraphs(r.notes.slice(3), y + 24)
+  await finish(2)
+  return new Blob([new Uint8Array(await doc.save())], { type: 'application/pdf' })
+}

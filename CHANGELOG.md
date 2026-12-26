@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Separate local sample profiles with consent controls, bounded genotype and ClinVar filters, gene bookmarks and private research notes.
+- Add an interactive chromosome ring and offline educational views of blood groups, hair colour, eye colour and hair texture.
+- Compare consenting pairs or trios locally and export aggregate quality, IBS and Mendelian consistency counts to PDF. Research only. No parentage determinations or phenotype predictions.
+
 - Install pinned GENCODE chromosome annotations on demand for matching GRCh37 and GRCh38 dictionaries. Verify SHA-256, retain older indexes and resume interrupted transfers within the active task.
 - Inspect gene and transcript spans, then summarize PASS non-reference calls from an indexed single-sample VCF across a gene.
 - Explore chromosome depth, breadth and VCF index record density. Scan local windows for low mean depth and open them in IGV.js.

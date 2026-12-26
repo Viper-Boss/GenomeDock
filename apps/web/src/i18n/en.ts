@@ -51,6 +51,7 @@ const en: Shape<typeof zh> = {
     localOnly: 'Runs locally, never uploads private data',
   },
   nav: {
+    profiles: 'Sample profiles', kinship: 'Parent–child', traits: 'Traits',
     dashboard: 'Home', files: 'Genome files', convert: 'Convert', references: 'References',
     downloads: 'Downloads', jobs: 'Jobs', explorer: 'Explorer', tools: 'Toolbox', settings: 'Settings',
     soon: 'Coming soon', sponsor: 'Sponsor',

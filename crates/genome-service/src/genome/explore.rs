@@ -68,7 +68,7 @@ pub async fn gene_detail(app: &App, q: Gene) -> AppResult<Value> {
     Ok(locus(app, q).await?.info)
 }
 
-fn single_sample(header: &[u8]) -> AppResult<()> {
+pub(super) fn single_sample(header: &[u8]) -> AppResult<()> {
     let text = std::str::from_utf8(header).map_err(|_| bad())?;
     let mut lines = text.lines().filter(|s| s.starts_with("#CHROM\t"));
     if lines.next().map(|s| s.split('\t').count()) != Some(10)
@@ -82,7 +82,7 @@ fn single_sample(header: &[u8]) -> AppResult<()> {
     }
     Ok(())
 }
-fn called(gt: &str, alts: usize) -> AppResult<Option<Vec<usize>>> {
+pub(super) fn called(gt: &str, alts: usize) -> AppResult<Option<Vec<usize>>> {
     let values = gt.split(['|', '/']).collect::<Vec<_>>();
     if values.len() > 2 || values.contains(&".") {
         return Ok(None);

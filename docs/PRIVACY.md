@@ -67,6 +67,10 @@ GenomeDock **不检查更新、不上报崩溃、不含广告或第三方分析 
 
 ## 4. 本地保存的数据
 
+个人变异档案由你手动创建。本地 SQLite 明文保存代号、登记文件与参考的 ID、文件头与元数据摘要、时间、授权状态、收藏目标和笔记。同一账户可访问所有档案，请避免真名并保护 NAS、数据目录和备份。撤销授权暂停档案读取，保留笔记，不限制账户的其他文件功能。删除档案同步删除对应数据库条目，不删除源文件，不保证清除数据库日志、旧备份或其他已打开的页面。
+
+亲子比对只在本机或自管 NAS 处理。逐人授权仅对本次比较生效，涉及未成年人须有合法监护授权。服务端不创建比较历史或持久化报告。页面展示汇总，清空或离开后移除。主动导出的 PDF 保存在浏览器下载位置，仍属敏感资料。遗传特征页只传递用户点选的公开基因名到本地搜索界面。档案、比对、报告、环形图和科普均未引入新的外部请求。
+
 应用数据目录（Windows：`%LOCALAPPDATA%\io.github.viperboss.genomedock\`；fnOS：应用数据目录；Docker：`/data`）
 中保存数据库、设置、下载状态和 NKN 身份文件。卸载时 Windows 与 fnOS 默认保留这些数据（fnOS 卸载向导可选择删除）；
 你可以随时手动删除。NAS 版的管理员密码只保存 Argon2id 哈希，会话令牌只保存 SHA-256。
@@ -116,3 +120,5 @@ project; the maintainers never receive your data.
 - Local ClinVar queries use POST to your own service without a query history or external API. Import jobs retain local paths. Removing an index retains the original file and job history.
 
 Questions: [GitHub Issues](https://github.com/Viper-Boss/GenomeDock/issues).
+
+Profiles, consent timestamps, file and reference IDs, metadata fingerprints, bookmarks and notes are stored in the local unencrypted SQLite database under one account. Deleting a profile leaves originals and backups intact. Pair and trio results are transient unless you explicitly download a sensitive PDF. These features add no external network requests.

@@ -164,7 +164,13 @@ fn query(db: &Connection, q: Lookup) -> AppResult<Vec<Value>> {
     )
 }
 
-fn evidence(db: &Connection, chr: &str, pos: u32, reference: &str, alternate: &str) -> AppResult<Vec<Value>> {
+pub(crate) fn evidence(
+    db: &Connection,
+    chr: &str,
+    pos: u32,
+    reference: &str,
+    alternate: &str,
+) -> AppResult<Vec<Value>> {
     let mut stmt=db.prepare_cached("SELECT variation,classification,review,conflicts,condition FROM evidence WHERE chrom=? AND pos=? AND ref=? AND alt=? LIMIT 51").map_err(AppError::internal)?;
     let args = params![chrom(chr), pos, reference, alternate];
     let rows = stmt
