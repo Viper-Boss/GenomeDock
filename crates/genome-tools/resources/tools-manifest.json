@@ -194,6 +194,30 @@
       }
     },
     {
+      "id": "picard",
+      "name": "Picard LiftoverVcf",
+      "kind": "runtime",
+      "tier": "jvm",
+      "version": "3.5.0",
+      "license": "MIT",
+      "homepage": "https://broadinstitute.github.io/picard/",
+      "description_zh": "变异工作台的本地 VCF 参考版本转换组件，依赖 Java 17 或更新版本。缺少 Java 时一并安装 Temurin 21。",
+      "description_en": "Local VCF liftover for the variant workbench. Requires Java 17 or newer. Installs Temurin 21 if Java is missing.",
+      "requires_runtime": "jre21",
+      "docker_image": null,
+      "binary_name": "picard.jar",
+      "jar_name": "picard.jar",
+      "artifacts": {
+        "any": {
+          "url": "https://github.com/broadinstitute/picard/releases/download/3.5.0/picard.jar",
+          "archive": "raw",
+          "checksum_algo": "sha256",
+          "checksum": "b7d97861c3a54ba5a421f5a317f38382f955803862d30ef4aca2bcdc54943631",
+          "size_mb": 62
+        }
+      }
+    },
+    {
       "id": "snpeff",
       "name": "SnpEff",
       "kind": "tool",

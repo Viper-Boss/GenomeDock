@@ -19,7 +19,7 @@ pub fn extract_archive(archive_path: &Path, format: &str, dest_dir: &Path, binar
         "zip" => extract_zip(archive_path, dest_dir, binary_name),
         "tar_gz" => extract_tar_gz(archive_path, dest_dir, binary_name),
         "raw" => {
-            let file_name = if cfg!(windows) && !binary_name.ends_with(".exe") {
+            let file_name = if cfg!(windows) && !binary_name.ends_with(".exe") && !binary_name.ends_with(".jar") {
                 format!("{binary_name}.exe")
             } else {
                 binary_name.to_string()
@@ -32,7 +32,9 @@ pub fn extract_archive(archive_path: &Path, format: &str, dest_dir: &Path, binar
                 File::create_new(&target).map_err(|e| e.to_string())?,
                 &mut remaining,
             )?;
-            mark_executable(&target);
+            if !binary_name.ends_with(".jar") {
+                mark_executable(&target);
+            }
             Ok(())
         }
         other => Err(format!("unsupported archive format: {other}")),

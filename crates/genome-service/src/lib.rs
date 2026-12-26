@@ -16,6 +16,7 @@ pub mod references;
 pub mod reports;
 pub mod settings;
 pub mod tools;
+mod transform;
 pub mod usage;
 pub mod vcf;
 pub mod workflows;
@@ -309,6 +310,7 @@ async fn probe_dynamic_and_backends(cfg: &AppConfig, offline: bool) -> (BackendS
         if pkg.kind == "runtime" {
             let info = match pkg.id.as_str() {
                 "jre21" => backends.jvm.clone(),
+                "picard" => transform::picard_info(&managed, &pkg),
                 "uv" => backends.python_uv.clone(),
                 _ => None,
             };

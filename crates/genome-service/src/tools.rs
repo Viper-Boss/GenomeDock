@@ -348,7 +348,10 @@ async fn download_and_install_pkg(ctx: &Ctx, pkg: &ToolPackage) -> FResult<Value
     let _ = std::fs::remove_file(&archive_part);
     ctx.check_cancel()?;
 
-    let name = genome_tools::engine::exe_name(&pkg.binary_name);
+    let name = pkg
+        .jar_name
+        .clone()
+        .unwrap_or_else(|| genome_tools::engine::exe_name(&pkg.binary_name));
     if genome_tools::engine::find_artifact_in_dir(&extract_part, &name).is_none() {
         return Err(AppError::new(ErrorCode::EngineNotFound).into());
     }

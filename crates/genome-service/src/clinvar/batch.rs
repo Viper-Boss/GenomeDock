@@ -30,7 +30,7 @@ pub(crate) fn validate(base: &Path, sha: &str, assembly: &str) -> AppResult<(Con
     Ok((db, meta))
 }
 
-fn check_build(value: &str, assembly: &str) -> AppResult<()> {
+pub(crate) fn check_build(value: &str, assembly: &str) -> AppResult<()> {
     let v = value.to_ascii_lowercase();
     let has = |keys: &[&str]| keys.iter().any(|k| v.contains(k));
     if has(&["chm13", "t2t", "grch36", "hg18", "grch39", "grcm", "mm10", "mm39"])
