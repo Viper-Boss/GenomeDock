@@ -125,7 +125,11 @@ export async function pdf(r: Summary) {
     })
     const top = m.metrics.length ? 321 : 247
     text('Panel SHA-256   ' + m.sha256, 40, top, 10, muted)
-    paragraphs([...m.notes, ...r.notes.slice(3).filter((note) => note !== m.notes[5])], top + 36)
+    if (m.subsetSha) text('GD22 SHA-256   ' + m.subsetSha, 40, top + 19, 10, muted)
+    paragraphs(
+      [...m.notes, ...r.notes.slice(3).filter((note) => note !== m.notes[5])],
+      top + (m.subsetSha ? 55 : 36),
+    )
   } else {
     paragraphs(r.notes.slice(3), y + 24)
   }

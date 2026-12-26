@@ -96,9 +96,61 @@ pub(super) struct Evidence {
     different: [bool; 3],
     rows: Vec<Value>,
     indices: Vec<f64>,
+    subset: Option<Subset>,
+}
+
+// ISFG recommendations, doi:10.1016/j.fsigen.2007.06.006 (product rule).
+// This fixed one-per-autosome choice does not prove independence:
+// population structure may induce associations across chromosomes.
+struct Subset {
+    panel: &'static Panel,
+    indices: [Option<f64>; 22],
+    different: [bool; 3],
+}
+
+fn differences(child: u8, tested: u8, known: Option<u8>) -> [bool; 3] {
+    [
+        child != tested,
+        known.is_some_and(|k| k != child),
+        known.is_some_and(|k| k != tested),
+    ]
+}
+
+fn distinct(different: [bool; 3], trio: bool) -> bool {
+    different[0] && (!trio || different[1] && different[2])
+}
+
+impl Subset {
+    fn attach(self, report: &mut Value, trio: bool) {
+        if !distinct(self.different, trio) {
+            report["subset_status"] = json!("identical");
+            return;
+        }
+        let Some(indices) = self.indices.into_iter().collect::<Option<Vec<_>>>() else {
+            return;
+        };
+        let log10_cpi = indices.iter().map(|v| v.log10()).sum::<f64>();
+        report["subset"] = json!({
+            "release":self.panel.release,"sha256":self.panel.sha256,
+            "rsids":self.panel.markers.iter().map(|m|&m.rsid).collect::<Vec<_>>(),
+            "log10_cpi":log10_cpi,"excluded":110-self.panel.markers.len()
+        });
+    }
 }
 
 impl Evidence {
+    pub(super) fn for_panel(panel: Option<&Panel>) -> AppResult<Self> {
+        let selected = panel.map(frequencies::gd22_subset).transpose()?.flatten();
+        Ok(Self {
+            subset: selected.map(|panel| Subset {
+                panel,
+                indices: [None; 22],
+                different: [false; 3],
+            }),
+            ..Self::default()
+        })
+    }
+
     pub(super) fn observe(&mut self, marker: &Marker, chrom: &str, calls: &[Option<Call>]) {
         if calls.iter().flatten().any(|c| {
             c.pos != marker.pos || base(&marker.reference) != Some(c.bases[0]) || base(&marker.alt) != Some(c.bases[1])
@@ -112,10 +164,9 @@ impl Evidence {
             _ => return,
         };
         self.complete += 1;
-        self.different[0] |= child != tested;
-        if let Some(parent) = known {
-            self.different[1] |= parent != child;
-            self.different[2] |= parent != tested;
+        let differences = differences(child, tested, known);
+        for (flag, observed) in self.different.iter_mut().zip(differences) {
+            *flag |= observed
         }
         let frequency = f64::from(marker.ac) / f64::from(marker.an);
         let (numerator, denominator) = terms(child, tested, known, frequency);
@@ -127,6 +178,14 @@ impl Evidence {
         }
         let pi = numerator / denominator;
         self.indices.push(pi);
+        if let Some(subset) = &mut self.subset {
+            if let Some(i) = subset.panel.markers.iter().position(|m| m == marker) {
+                subset.indices[i] = Some(pi);
+                for (flag, observed) in subset.different.iter_mut().zip(differences) {
+                    *flag |= observed
+                }
+            }
+        }
         self.rows.push(json!({"rsid":marker.rsid,"chrom":chrom,"pos":marker.pos,
             "alt_frequency":frequency,"numerator":numerator,"denominator":denominator,"pi":pi}));
     }
@@ -143,7 +202,7 @@ impl Evidence {
             "incompatible"
         } else if expected < 2 {
             "insufficient"
-        } else if !self.different[0] || trio && !self.different[1..].iter().all(|v| *v) {
+        } else if !distinct(self.different, trio) {
             "identical"
         } else if multiple {
             "individual_only"
@@ -157,15 +216,121 @@ impl Evidence {
         // Markers on a common chromosome may not segregate independently.
         // Never compute a product (including a log sum) for such panels.
         let log10_cpi = (status == "ok").then(|| self.indices.iter().map(|pi| pi.log10()).sum::<f64>());
-        json!({"id":panel.id,"sha256":panel.sha256,"assembly":panel.assembly,"population":panel.population,
+        let mut report = json!({"id":panel.id,"sha256":panel.sha256,"assembly":panel.assembly,"population":panel.population,
             "release":panel.release,"source":panel.source,"status":status,"expected":expected,"complete":self.complete,
-            "multiple_per_chromosome":multiple,"rows":self.rows,"log10_cpi":log10_cpi})
+            "multiple_per_chromosome":multiple,"rows":self.rows,"log10_cpi":log10_cpi});
+        if status == "individual_only" {
+            if let Some(subset) = self.subset {
+                subset.attach(&mut report, trio);
+            }
+        }
+        report
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn simulated(panel: &Panel, trio: bool, mut change: impl FnMut(&Marker, &mut [Option<Call>])) -> Value {
+        let mut model = Evidence::for_panel(Some(panel)).unwrap();
+        for m in &panel.markers {
+            // Fully synthetic, compatible calls; no real individuals.
+            let call = |dose| {
+                Some(Call {
+                    pos: m.pos,
+                    bases: [base(&m.reference).unwrap(), base(&m.alt).unwrap()],
+                    dose,
+                })
+            };
+            let mut calls = [call(1), call(2), call(0)];
+            let row = &mut calls[..if trio { 3 } else { 2 }];
+            change(m, row);
+            model.observe(m, &m.chromosome.to_string(), row);
+        }
+        model.report(panel, trio)
+    }
+
+    #[test]
+    fn gd110_never_multiplies_all_markers_and_matches_a_separate_gd22_run() {
+        for full in frequencies::builtins()
+            .unwrap()
+            .iter()
+            .filter(|p| p.markers.len() == 110)
+        {
+            let sub = frequencies::gd22_subset(full).unwrap().unwrap();
+            for trio in [true, false] {
+                let result = simulated(full, trio, |_, _| {});
+                assert_eq!(result["status"], "individual_only");
+                assert!(result["log10_cpi"].is_null());
+                assert_eq!(result["rows"].as_array().unwrap().len(), 110);
+                let subset = &result["subset"];
+                assert_eq!(subset["excluded"], 88);
+                assert_eq!(subset["sha256"], sub.sha256);
+                assert_eq!(subset["release"], sub.release);
+                assert_eq!(
+                    subset["rsids"],
+                    json!(sub.markers.iter().map(|m| &m.rsid).collect::<Vec<_>>())
+                );
+                let separate = simulated(sub, trio, |_, _| {});
+                assert_eq!(separate["status"], "ok");
+                assert!(separate.get("subset").is_none());
+                assert_eq!(subset["log10_cpi"], separate["log10_cpi"]);
+                let factor = if trio { 1.0 } else { 2.0 };
+                let expected = sub
+                    .markers
+                    .iter()
+                    .map(|m| (f64::from(m.an) / (factor * f64::from(m.ac))).log10())
+                    .sum::<f64>();
+                assert!((subset["log10_cpi"].as_f64().unwrap() - expected).abs() < 1e-11);
+            }
+        }
+    }
+
+    #[test]
+    fn gd110_requires_full_qc_and_distinct_subset_profiles() {
+        let full = frequencies::builtins()
+            .unwrap()
+            .iter()
+            .find(|p| p.markers.len() == 110)
+            .unwrap();
+        let sub = frequencies::gd22_subset(full).unwrap().unwrap();
+        let excluded = full.markers.iter().find(|m| !sub.markers.contains(m)).unwrap();
+        for target in [&sub.markers[0], excluded] {
+            for scenario in ["missing", "mismatch", "incompatible"] {
+                let result = simulated(full, true, |m, calls| {
+                    if m == target {
+                        match scenario {
+                            "missing" => calls[2] = None,
+                            "mismatch" => calls[1].as_mut().unwrap().bases.swap(0, 1),
+                            _ => calls[2] = calls[1],
+                        }
+                    }
+                });
+                assert_eq!(result["status"], scenario);
+                assert_eq!(result["rows"], json!([]));
+                assert!(result.get("subset").is_none());
+                assert!(result["log10_cpi"].is_null());
+            }
+        }
+        for trio in [true, false] {
+            let result = simulated(full, trio, |m, calls| {
+                if sub.markers.contains(m) {
+                    calls[1] = calls[0]
+                }
+            });
+            assert_eq!(result["status"], "individual_only");
+            assert_eq!(result["subset_status"], "identical");
+            assert!(result.get("subset").is_none());
+            assert!(result["log10_cpi"].is_null());
+        }
+        let mut other = full.clone();
+        other.release = "Unrelated panel".into();
+        let result = simulated(&other, true, |_, _| {});
+        assert_eq!(result["status"], "individual_only");
+        assert!(result.get("subset").is_none());
+        assert!(result["log10_cpi"].is_null());
+    }
 
     #[test]
     fn expanded_panels_keep_only_fully_checked_single_site_indices() {

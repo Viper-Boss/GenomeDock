@@ -7,7 +7,7 @@ import { api, ApiError } from '../api/client'
 import type { FileRecord, ReferenceRecord } from '../api/types'
 import { summary, type Comparison } from '../components/KinshipReport'
 import FrequencyLibrary from '../components/FrequencyLibrary.vue'
-import { sharesChromosome, type Panel } from '../components/KinshipModel'
+import { sharesChromosome, type Panel, type FixedPair } from '../components/KinshipModel'
 
 const { locale } = useI18n()
 const l = (zh: string, en: string) => (locale.value === 'en' ? en : zh)
@@ -21,6 +21,11 @@ const consent = ref([false, false, false]),
   purpose = ref(false)
 const modelEnabled = ref(false)
 const panel = ref<Panel>()
+const fixed = ref<FixedPair>()
+function selectPanel(p?: Panel, pair?: FixedPair) {
+  panel.value = p
+  fixed.value = pair
+}
 const multiple = computed(() => panel.value && sharesChromosome(panel.value))
 const modelConsent = ref(false),
   populationConsent = ref(false)
@@ -34,8 +39,10 @@ const loading = ref(false),
   saving = ref(false)
 const failure = ref(''),
   pdfFailure = ref(false)
-const result = ref<{ data: Comparison; date: Date }>()
-const report = computed(() => result.value && summary(result.value.data, locale.value === 'en', result.value.date))
+const result = ref<{ data: Comparison; date: Date; fixed?: FixedPair }>()
+const report = computed(
+  () => result.value && summary(result.value.data, locale.value === 'en', result.value.date, result.value.fixed),
+)
 const ready = computed(
   () =>
     !!(
@@ -72,14 +79,14 @@ function revoke() {
 function clear() {
   selected.value = ['', '', '']
   modelEnabled.value = false
-  panel.value = undefined
+  selectPanel()
   reference.value = ''
   revoke()
 }
 watch(
   modelEnabled,
   () => {
-    panel.value = undefined
+    selectPanel()
   },
   { flush: 'sync' },
 )
@@ -187,8 +194,8 @@ async function run() {
           )))
     )
       throw new Error()
-    summary(data, false, date)
-    result.value = { data, date }
+    summary(data, false, date, fixed.value)
+    result.value = { data, date, fixed: fixed.value }
     await nextTick()
     if (ticket === generation) document.getElementById('kin-report')?.focus()
   } catch (e) {
@@ -337,7 +344,7 @@ async function download() {
                 )
               }}
             </div>
-            <FrequencyLibrary :disabled="busy || saving" @select="panel = $event" />
+            <FrequencyLibrary :disabled="busy || saving" @select="selectPanel" />
           </template>
         </template>
       </section>
@@ -396,15 +403,20 @@ async function download() {
             <label class="check"
               ><input type="checkbox" id="kin-model-consent" :disabled="!panel" v-model="modelConsent" />
               {{
-                multiple
+                fixed
                   ? l(
-                      '同意逐位点模型，假设随机婚配且替代家长无亲缘关系。未考虑突变、分型错误和人群分层。只查看单个位点 PI，不合并 CPI。',
-                      'I agree to individual-site analysis assuming random mating and an unrelated alternative parent. Mutations, call errors and population structure are unmodeled. No combined CPI.',
+                      '同意仅对预设的 22 个位点按独立假设计算 CPI，另 88 个不累计。假设随机婚配且替代家长无亲缘关系，未建模突变、分型错误或人群结构。',
+                      'I agree to CPI for the 22 fixed markers only, assuming independence, random mating and an unrelated alternative parent. The other 88 are excluded. Mutations, call errors and population structure are unmodeled.',
                     )
-                  : l(
-                      '我同意使用简化模型。假设位点独立、随机婚配、替代家长无亲缘关系。未考虑突变、分型错误和人群分层。指数不能作为亲子概率。',
-                      'I agree to the simplified model assuming independent markers, random mating and an unrelated alternative parent. Mutation, calling error and population structure are unmodeled. Indices are not parentage probabilities.',
-                    )
+                  : multiple
+                    ? l(
+                        '同意逐位点模型，假设随机婚配且替代家长无亲缘关系。未考虑突变、分型错误和人群分层。只查看单个位点 PI，不合并 CPI。',
+                        'I agree to individual-site analysis assuming random mating and an unrelated alternative parent. Mutations, call errors and population structure are unmodeled. No combined CPI.',
+                      )
+                    : l(
+                        '我同意使用简化模型。假设位点独立、随机婚配、替代家长无亲缘关系。未考虑突变、分型错误和人群分层。指数不能作为亲子概率。',
+                        'I agree to the simplified model assuming independent markers, random mating and an unrelated alternative parent. Mutation, calling error and population structure are unmodeled. Indices are not parentage probabilities.',
+                      )
               }}
             </label>
           </template>
@@ -458,6 +470,9 @@ async function download() {
           <div class="stack small">
             <div v-for="note in report.model.notes.slice(1, 5)" :key="note">{{ note }}</div>
             <code>SHA-256 {{ report.model.sha256 }}</code>
+            <code id="kin-subset-hash" v-if="report.model.subsetSha"
+              >GD22 SHA-256 {{ report.model.subsetSha }}</code
+            >
           </div>
         </details>
         <details v-if="report.model.rows.length">

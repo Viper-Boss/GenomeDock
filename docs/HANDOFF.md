@@ -224,3 +224,7 @@ pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build
 ## 扩展人群频率和模型
 
 #35 合并到 3082cd4。本轮不升级数据库或应用版本。内置数据由 phase3.json 和原 GD21 快照构建。请保留旧指纹，单独验证新版本。更新个人模型时复核[已知限制](TRAIT_MODELS.md)及[测试范围](INCREMENTAL.md)。不得把预测接入未授权的分析、身份判定或医疗决策。
+
+## 固定子集和六项报告
+
+#36 合并到 59401ef。保留顶层 GD110 的空累计值，单独处理 subset 并复核 GD22，见[频率库](FREQUENCIES.md)。瞳色预测响应升级为第 3 版，旧客户端需同步更新。综合导出须逐次明确授权，单主题授权不能复用。服务端与客户端一起部署，无数据库迁移。回归和限制见[验证记录](INCREMENTAL.md)。

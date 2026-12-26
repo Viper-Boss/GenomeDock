@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep GD110 site-level evidence and report a separate, preselected GD22 subset CPI after full checks. Verify both panel fingerprints and show excluded counts in the UI and PDF.
+- Update IrisPlex coefficients and document the 40-example comparison and outstanding discrepancies. Add local hair texture, earwax and adult lactase persistence associations and a separately authorized bilingual six-trait PDF.
+
 - Add GD22 and GD110, five pooled frequency groups, panel filters and single-marker reporting for panels with repeated chromosomes. Preserve GD21 identifiers.
 - Add separate opt-in research models for common ABO patterns, hair pigmentation and iris colour. Document input requirements and the observed discrepancy with published iris examples.
 

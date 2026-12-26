@@ -12,6 +12,7 @@ pub(super) fn predict(topic: &str, rows: &[Value]) -> Value {
             let red = dosages(rows, &HAIR_SITES[..3]).map(red_tint);
             json!({"pigment":pigment,"red":red})
         }
+        "texture" | "earwax" | "lactose" => super::additional::predict(topic, rows),
         _ => Value::Null,
     }
 }
@@ -45,19 +46,19 @@ fn dosages<const N: usize>(rows: &[Value], sites: &[Site]) -> Option<[usize; N]>
     Some(result)
 }
 
-// Original rounded six-SNP parameters, Walsh et al., supplementary table 3.
+// Walsh et al. developmental validation, PMID 20947461, supplementary table 2.
 // Forward-strand counted alleles A,T,G,C,A,T. Brown is the baseline.
 fn eyes([h, o, s, l, t, i]: [usize; 6]) -> [f64; 3] {
     let doses = [2 - h, o, 2 - s, 2 - l, t, i];
-    let mut blue = 3.94_f64;
-    let mut intermediate = 0.65_f64;
+    let mut blue = 3.84_f64;
+    let mut intermediate = 0.37_f64;
     for (n, (b, m)) in doses.into_iter().zip([
-        (-4.81, -1.79),
-        (1.40, 0.87),
-        (-0.58, -0.03),
-        (-1.30, -0.50),
-        (0.47, 0.27),
-        (0.70, 0.73),
+        (-4.87, -1.99),
+        (1.15, 1.05),
+        (-0.53, -0.01),
+        (-1.53, -0.74),
+        (0.44, 0.26),
+        (0.60, 0.69),
     ]) {
         blue += n as f64 * b;
         intermediate += n as f64 * m;
@@ -110,12 +111,22 @@ mod tests {
             .collect()
     }
     #[test]
+    fn iris_validation_reduces_error_on_the_published_example_24() {
+        // Walsh thesis Appendix, illustrative Table 1. Calibration check only.
+        let observed = [0.13, 0.18, 0.69];
+        let revised = eyes([1, 0, 0, 2, 1, 0]);
+        for (p, q) in revised.into_iter().zip(observed) {
+            assert!((p - q).abs() < 0.006);
+        }
+        assert!(revised.iter().all(|&p| p < 0.7));
+    }
+    #[test]
     fn iris_reference_examples_and_all_genotypes() {
         // Synthetic dosage vectors checked independently against the printed coefficients.
         for (d, expected) in [
-            ([2, 0, 2, 2, 0, 0], [0.946341, 0.035255, 0.018405]),
-            ([1, 0, 0, 2, 1, 0], [0.130951, 0.245875, 0.623173]),
-            ([0, 0, 0, 0, 0, 0], [0.000078, 0.018162, 0.981760]),
+            ([2, 0, 2, 2, 0, 0], [0.950019, 0.029562, 0.020419]),
+            ([1, 0, 0, 2, 1, 0], [0.133033, 0.174268, 0.692699]),
+            ([0, 0, 0, 0, 0, 0], [0.000044, 0.006000, 0.993956]),
         ] {
             let mut rows = calls(&EYE_SITES, &d);
             rows.reverse();

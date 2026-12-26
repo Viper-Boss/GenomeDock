@@ -75,7 +75,7 @@ it('requests estimates separately and removes results on opt-out', async () => {
     const answer = {
       topic: 'eyes',
       assembly: 'GRCh38',
-      edition: 2,
+      edition: 3,
       rows: Array.from({ length: 6 }, (_, i) => ({ rs: 'rs' + i, status: 'called', genotype: 'G/G' })),
       prediction: { scores: [0.48, 0.31, 0.21] },
     }

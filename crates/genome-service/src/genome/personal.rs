@@ -50,6 +50,11 @@ pub enum Request {
         id: String,
         target: Target,
     },
+    TraitReport {
+        id: String,
+        consent: bool,
+        predict: bool,
+    },
     Traits {
         id: String,
         consent: bool,
@@ -351,8 +356,10 @@ pub async fn handle(app: &App, q: Request) -> AppResult<Value> {
                 })
                 .await
         }
-        Traits { consent: false, .. } => Err(AppError::new(ErrorCode::Forbidden)),
-        Traits { ref id, .. } | Open { ref id } | Browse { ref id, .. } => {
+        TraitReport { consent: false, .. } | TraitReport { predict: false, .. } | Traits { consent: false, .. } => {
+            Err(AppError::new(ErrorCode::Forbidden))
+        }
+        TraitReport { ref id, .. } | Traits { ref id, .. } | Open { ref id } | Browse { ref id, .. } => {
             let _guard = SLOTS.try_acquire().map_err(|_| AppError::new(ErrorCode::Conflict))?;
             let profile = id.clone();
             let b = app.db.call(move |db| binding(db, &profile)).await?;
@@ -362,7 +369,16 @@ pub async fn handle(app: &App, q: Request) -> AppResult<Value> {
             }
             let profile = id.clone();
             let result = if let Traits { topic, predict, .. } = q {
-                super::traits::inspect(app, src, &topic, predict).await?
+                super::traits::inspect(app, &src, &topic, predict).await?
+            } else if let TraitReport { .. } = q {
+                let mut reports = Vec::new();
+                for topic in ["blood", "hair", "eyes", "texture", "earwax", "lactose"] {
+                    reports.push(super::traits::inspect(app, &src, topic, true).await?);
+                }
+                if source(app, &b.vcf, &b.rid).await?.fingerprint != b.fingerprint {
+                    return Err(conflict());
+                }
+                Value::Array(reports)
             } else if let Browse { query, .. } = q {
                 browse(app, src, query).await?
             } else {

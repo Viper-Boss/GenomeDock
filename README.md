@@ -240,7 +240,7 @@ Search local GTF annotations, inspect transcripts and exons in IGV.js, browse a 
 
 ### 染色体概览与个人变异汇总
 
-在[个人变异档案](docs/USER_GUIDE.md#个人变异档案与收藏)中分样本筛选变异、收藏基因和编写本地笔记。质控概览新增交互式环形图。[个人位点分析](docs/USER_GUIDE.md#个人遗传特征位点)可从已授权档案查看 ABO 血型、发色与眼睛颜色相关的 7 个基础位点及研究出处。另行授权后可用[实验模型](docs/TRAIT_MODELS.md)估计常见 ABO 候选、头发色素深浅和瞳色倾向，共涉及 13 个不同位点。发质保留科普。[亲子比对](docs/USER_GUIDE.md#亲子比对与本地-pdf)支持双人或三人统计和本地 PDF。可选用[人群频率库](docs/USER_GUIDE.md#亲权指数与频率库)查看逐位点亲权指数。GD21 和 GD22 提供累计指数，GD110 仅逐位点展示。均为研究预览，不能确认或排除亲子关系，不能用于医疗或司法鉴定。
+在[个人变异档案](docs/USER_GUIDE.md#个人变异档案与收藏)中分样本筛选变异、收藏基因和编写本地笔记。质控概览新增交互式环形图。[个人位点分析](docs/USER_GUIDE.md#个人遗传特征位点)涵盖 ABO、发色、瞳色、发质、耳垢类型和成年乳糖酶活性。可单独授权[研究估计](docs/TRAIT_MODELS.md)，或从一个已授权档案生成六项综合 PDF，合计 17 个不同位点。[亲子比对](docs/USER_GUIDE.md#亲子比对与本地-pdf)支持双人或三人统计和本地 PDF。可选用[人群频率库](docs/USER_GUIDE.md#亲权指数与频率库)查看逐位点亲权指数。GD21 和 GD22 提供累计指数，GD110 另列预选 GD22 子集的累计指数，不累乘全部 110 项。均为研究预览，不能确认或排除亲子关系，不能用于医疗或司法鉴定。
 
 Research preview. Explore indexed variants by profile, keep local notes, inspect chromosome rings and learn about inherited traits. Consent-gated pair and trio summaries support PDF export. No parentage determination or personal trait prediction.
 
