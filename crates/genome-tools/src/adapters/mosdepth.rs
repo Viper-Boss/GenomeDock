@@ -21,10 +21,10 @@ impl ToolAdapter for MosdepthDepth {
             name: "mosdepth Fast Depth".into(),
             tier: ToolTier::Native,
             category: "qc".into(),
-            description_zh: "快速计算 BAM/CRAM 全基因组或目标区域（BED / 窗口）覆盖深度，速度远超 samtools coverage。"
+            description_zh: "快速计算 BAM 全基因组或目标区域（BED / 窗口）覆盖深度，速度远超 samtools coverage。"
                 .into(),
-            description_en: "Fast BAM/CRAM depth profiling across whole genome, fixed windows or BED intervals.".into(),
-            input_formats: vec!["bam".into(), "cram".into()],
+            description_en: "Fast BAM depth profiling across whole genome, fixed windows or BED intervals.".into(),
+            input_formats: vec!["bam".into()],
             second_input: Some(SecondInputSpec {
                 label_zh: "目标区域 BED 文件（可选，优先级高于窗口大小）".into(),
                 label_en: "Target BED file (optional, overrides window size)".into(),
@@ -83,7 +83,7 @@ impl ToolAdapter for MosdepthDepth {
     }
 
     fn validate(&self, input: &AdapterInput, params: &Value) -> Result<(), String> {
-        if !matches!(input.input_format.as_str(), "bam" | "cram") {
+        if !matches!(input.input_format.as_str(), "bam") {
             return Err("mosdepth requires BAM or CRAM input".into());
         }
         let win = get_u64(params, "window_size", 10000);
@@ -146,8 +146,8 @@ impl ToolAdapter for MosdepthDepth {
             staged_outputs,
             temp_paths,
             progress_input: Some(input.input_path.clone()),
-            note_zh: Some("mosdepth 需要已建立索引（.bai/.crai）的 BAM/CRAM 文件。".into()),
-            note_en: Some("mosdepth requires an indexed (.bai/.crai) BAM/CRAM file.".into()),
+            note_zh: Some("mosdepth 需要已建立索引（.bai/.crai）的 BAM 文件。".into()),
+            note_en: Some("mosdepth requires an indexed (.bai/.crai) BAM file.".into()),
         })
     }
 

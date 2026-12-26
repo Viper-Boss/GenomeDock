@@ -35,7 +35,14 @@ pub async fn read_content(app: &App, report_id: &str) -> AppResult<(String, Vec<
             "Report exceeds the 20 MiB preview limit; open it locally instead",
         ));
     }
-    let bytes = std::fs::read(&path)?;
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(&path)?
+        .take(MAX_REPORT_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_REPORT_BYTES {
+        return Err(AppError::new(ErrorCode::InvalidInput));
+    }
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())

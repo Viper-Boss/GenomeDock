@@ -67,22 +67,24 @@ pub fn locate(name: &str, engine_dirs: &[PathBuf]) -> Option<(PathBuf, EngineSou
 /// Resolve the active directory for a managed package (`<managed_dir>/<pkg>`).
 pub fn managed_active_dir(managed_dir: &Path, pkg_id: &str) -> Option<PathBuf> {
     let base = managed_dir.join(pkg_id);
-    if !base.is_dir() {
+    let ptr = base.join("current");
+    if managed_dir.is_symlink() || base.is_symlink() || ptr.is_symlink() || !ptr.is_file() {
         return None;
     }
-    let ptr = base.join("current");
-    if ptr.is_file() {
-        let ver = std::fs::read_to_string(&ptr).ok()?.trim().to_string();
-        if !ver.is_empty() && !ver.contains('/') && !ver.contains('\\') && !ver.contains("..") {
-            let vdir = base.join(&ver);
-            if vdir.is_dir() {
-                return Some(vdir);
-            }
-        }
-    } else if ptr.is_dir() {
-        return Some(ptr);
+    let ver = std::fs::read_to_string(ptr).ok()?;
+    let ver = ver.trim();
+    if ver.is_empty() || ver.starts_with('.') || !ver.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_+".contains(&b))
+    {
+        return None;
     }
-    Some(base)
+    if let Some(pkg) = crate::manifest::find_package(pkg_id) {
+        pkg.artifact_for_current_platform()?;
+        if ver != pkg.version {
+            return None;
+        }
+    }
+    let dir = base.join(ver);
+    (dir.is_dir() && !dir.is_symlink()).then_some(dir)
 }
 
 /// Search inside a directory (plus one level of nested folder, e.g. Temurin JRE
@@ -96,7 +98,7 @@ pub fn find_artifact_in_dir(root: &Path, file_name: &str) -> Option<PathBuf> {
     let rd = std::fs::read_dir(root).ok()?;
     for entry in rd.flatten() {
         let sub = entry.path();
-        if sub.is_dir() {
+        if sub.is_dir() && !sub.is_symlink() {
             for cand in [sub.join(file_name), sub.join("bin").join(file_name)] {
                 if cand.is_file() {
                     return Some(cand);

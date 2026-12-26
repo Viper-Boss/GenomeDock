@@ -14,7 +14,7 @@ const MAX_ENTRIES: usize = 10_000;
 const MAX_TOTAL_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB
 
 pub fn extract_archive(archive_path: &Path, format: &str, dest_dir: &Path, binary_name: &str) -> Result<(), String> {
-    fs::create_dir_all(dest_dir).map_err(|e| format!("create extract dir: {e}"))?;
+    fs::create_dir(dest_dir).map_err(|e| format!("create extract dir: {e}"))?;
     match format {
         "zip" => extract_zip(archive_path, dest_dir, binary_name),
         "tar_gz" => extract_tar_gz(archive_path, dest_dir, binary_name),
@@ -25,7 +25,13 @@ pub fn extract_archive(archive_path: &Path, format: &str, dest_dir: &Path, binar
                 binary_name.to_string()
             };
             let target = dest_dir.join(file_name);
-            fs::copy(archive_path, &target).map_err(|e| format!("copy binary: {e}"))?;
+            genome_core::paths::validate_file_name(binary_name).map_err(|_| "invalid binary name")?;
+            let mut remaining = MAX_TOTAL_BYTES;
+            copy_bounded(
+                File::open(archive_path).map_err(|e| e.to_string())?,
+                File::create_new(&target).map_err(|e| e.to_string())?,
+                &mut remaining,
+            )?;
             mark_executable(&target);
             Ok(())
         }
@@ -83,6 +89,9 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path, binary_name: &str) -> Resul
     let mut remaining = MAX_TOTAL_BYTES;
     for i in 0..zip.len() {
         let entry = zip.by_index(i).map_err(|e| format!("zip entry {i}: {e}"))?;
+        if entry.is_symlink() || entry.name().contains(['\\', ':']) {
+            return Err("unsafe zip entry".into());
+        }
         let Some(name_path) = entry.enclosed_name() else {
             return Err(format!("unsafe path in zip archive: {}", entry.name()));
         };
@@ -96,7 +105,7 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path, binary_name: &str) -> Resul
             if let Some(parent) = out_path.parent() {
                 fs::create_dir_all(parent).map_err(|e| format!("mkdir: {e}"))?;
             }
-            let out = File::create(&out_path).map_err(|e| format!("create file: {e}"))?;
+            let out = File::create_new(&out_path).map_err(|e| format!("create file: {e}"))?;
             copy_bounded(entry, out, &mut remaining)?;
             if should_be_exec(&rel, binary_name) {
                 mark_executable(&out_path);
@@ -118,8 +127,8 @@ fn extract_tar_gz(archive_path: &Path, dest_dir: &Path, binary_name: &str) -> Re
         }
         let entry = item.map_err(|e| format!("tar entry: {e}"))?;
         let etype = entry.header().entry_type();
-        if etype.is_symlink() || etype.is_hard_link() {
-            continue;
+        if !(etype.is_dir() || etype.is_file()) || entry.path_bytes().iter().any(|b| matches!(b, b':' | b'\\')) {
+            return Err("unsafe tar entry".into());
         }
         let path = entry.path().map_err(|e| format!("tar path: {e}"))?.into_owned();
         let Some(rel) = safe_relative(&path) else {
@@ -132,7 +141,7 @@ fn extract_tar_gz(archive_path: &Path, dest_dir: &Path, binary_name: &str) -> Re
             if let Some(parent) = out_path.parent() {
                 fs::create_dir_all(parent).map_err(|e| format!("mkdir: {e}"))?;
             }
-            let out = File::create(&out_path).map_err(|e| format!("create file: {e}"))?;
+            let out = File::create_new(&out_path).map_err(|e| format!("create file: {e}"))?;
             copy_bounded(entry, out, &mut remaining)?;
             if should_be_exec(&rel, binary_name) {
                 mark_executable(&out_path);
@@ -164,6 +173,7 @@ mod tests {
         extract_archive(&zpath, "zip", &out, "tool").unwrap();
         assert_eq!(fs::read(out.join("sub/tool")).unwrap(), b"binary");
 
+        assert!(extract_archive(&zpath, "zip", &out, "tool").is_err());
         let bad = d.path().join("bad.zip");
         {
             let mut zw = zip::ZipWriter::new(File::create(&bad).unwrap());

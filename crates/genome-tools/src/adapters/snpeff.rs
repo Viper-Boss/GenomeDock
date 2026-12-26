@@ -83,7 +83,7 @@ impl ToolAdapter for SnpeffAnnotate {
             return Err("SnpEff requires VCF or VCF.gz input".into());
         }
         let db = get_str(params, "genome_db", "GRCh38.105").trim();
-        if !is_safe_token(db, 64) {
+        if db.starts_with(['-', '.']) || db.contains("..") || !is_safe_token(db, 64) {
             return Err("invalid genome_db name (alphanumeric, _, -, . only)".into());
         }
         Ok(())
@@ -109,7 +109,7 @@ impl ToolAdapter for SnpeffAnnotate {
         let html_part = part_keep_ext(&input.output_dir, &input.job_short_id, &html_name);
         let html_final = input.output_dir.join(&html_name);
 
-        let mut cmd = jvm_command(java, &ctx.engine_path, ctx.max_jvm_heap_mb).arg("ann");
+        let mut cmd = jvm_command(java, &ctx.engine_path, ctx.max_jvm_heap_mb).args(["ann", "-noDownload", "-noLog"]);
         if get_bool(params, "canonical_only", true) {
             cmd = cmd.arg("-canon");
         }

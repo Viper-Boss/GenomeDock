@@ -824,11 +824,12 @@ pub async fn report_content(State(s): State<ApiState>, Path(id): Path<String>) -
     let (_name, bytes) = reports::read_content(&s.app, &id).await?;
     Ok((
         [
-            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             (header::CACHE_CONTROL, "no-store"),
             (
                 header::CONTENT_SECURITY_POLICY,
-                "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; frame-ancestors 'self'",
+                "sandbox; default-src 'none'; frame-ancestors 'none'",
             ),
         ],
         bytes,

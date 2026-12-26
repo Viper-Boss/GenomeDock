@@ -848,13 +848,6 @@ impl Ctx {
         self.job.params.get(k).and_then(Value::as_bool).unwrap_or(false)
     }
 
-    pub(crate) fn track_part(&self, p: &Path) {
-        self.parts
-            .lock()
-            .unwrap_or_else(|x| x.into_inner())
-            .push(p.to_path_buf());
-    }
-
     pub(crate) fn track_dir(&self, d: &Path) {
         self.part_dirs
             .lock()
@@ -1015,24 +1008,12 @@ impl Ctx {
         self.app.monitor.unregister_job(&self.job.id);
         match res {
             Ok(out) => {
-                if !out.stderr_tail.is_empty() {
-                    let (id, tail) = (self.job.id.clone(), out.stderr_tail.clone());
-                    let _ = self
-                        .app
-                        .db
-                        .call(move |c| store::add_event(c, &id, None, None, "tool_stderr", Some(json!(tail))))
-                        .await;
-                }
                 if out.success() {
                     Ok(out)
                 } else {
-                    Err(Fail::Error(AppError::new(ErrorCode::EngineFailed).with_detail(
-                        format!(
-                        "exit code {}: {}",
-                        out.code,
-                        out.stderr_tail.iter().rev().take(5).rev().cloned().collect::<Vec<_>>().join(" | ")
-                    ),
-                    )))
+                    Err(Fail::Error(
+                        AppError::new(ErrorCode::EngineFailed).with_detail(format!("exit code {}", out.code)),
+                    ))
                 }
             }
             Err(RunError::Cancelled { .. }) => Err(Fail::Cancelled),

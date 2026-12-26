@@ -4,6 +4,7 @@
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Download, X } from 'lucide-vue-next'
+import { staticReport } from '../staticReport'
 import { api } from '../api/client'
 import { useApp } from '../stores/app'
 
@@ -16,7 +17,7 @@ const loading = ref(true)
 
 onMounted(async () => {
   try {
-    html.value = await api.getText(`/api/v1/reports/${props.reportId}/content`)
+    html.value = staticReport(await api.getText(`/api/v1/reports/${props.reportId}/content`))
   } catch (e) {
     app.fail(e)
     emit('close')
@@ -52,7 +53,7 @@ function downloadHtml() {
         v-else
         class="frame"
         :srcdoc="html"
-        sandbox="allow-scripts"
+        sandbox=""
         referrerpolicy="no-referrer"
         :title="title"
       />

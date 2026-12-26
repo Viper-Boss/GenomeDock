@@ -6,20 +6,16 @@
 # Usage: build-fastp.sh <out-dir> [work-dir]
 set -euo pipefail
 
-FASTP_VERSION="${FASTP_VERSION:-1.4.0}"
+FASTP_VERSION=1.4.0
+FASTP_SHA256=28c0537e9d1f32f5a5c404562e6a282bf373b034a4c3a3610d9aa31d6429b550
 OUT="$(mkdir -p "$1" && cd "$1" && pwd)"
-WORK="${2:-$(mktemp -d)}"
-mkdir -p "$WORK"
+WORK="$(mktemp -d "${2:-${TMPDIR:-/tmp}}/fastp.XXXXXXXX")"
 cd "$WORK"
 
 TARBALL="fastp-${FASTP_VERSION}.tar.gz"
 URL="https://github.com/OpenGene/fastp/archive/refs/tags/v${FASTP_VERSION}.tar.gz"
 [ -f "$TARBALL" ] || curl -fsSL --retry 4 -o "$TARBALL" "$URL"
-if [ -n "${FASTP_SHA256:-}" ]; then
-  echo "${FASTP_SHA256}  ${TARBALL}" | sha256sum -c -
-fi
-
-rm -rf "fastp-${FASTP_VERSION}"
+echo "$FASTP_SHA256  $TARBALL" | sha256sum -c -
 tar xzf "$TARBALL"
 cd "fastp-${FASTP_VERSION}"
 

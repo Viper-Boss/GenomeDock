@@ -143,7 +143,7 @@ pub fn set_state(conn: &Connection, id: &str, state: WorkflowState, error: Optio
     )
     .then(now);
     conn.execute(
-        "UPDATE workflows SET state = ?2, finished_at = COALESCE(?3, finished_at), error_message = ?4 WHERE id = ?1",
+        "UPDATE workflows SET state = ?2, finished_at = COALESCE(?3, finished_at), error_message = ?4 WHERE id = ?1 AND state NOT IN ('completed','cancelled')",
         params![id, state.as_str(), finished, error],
     )
     .map_err(db_err)?;

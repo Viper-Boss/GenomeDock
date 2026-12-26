@@ -51,6 +51,7 @@ pub struct App {
     pub cfg: AppConfig,
     pub db: Db,
     pub policy: PathPolicy,
+    pub(crate) tool_lock: RwLock<()>,
     events: broadcast::Sender<Event>,
     pub engines: RwLock<EngineSet>,
     pub dynamic_engines: RwLock<HashMap<String, EngineInfo>>,
@@ -100,7 +101,7 @@ impl App {
             }
         }
         cfg.ensure_dirs()?;
-        let policy = match cfg.mode {
+        let mut policy = match cfg.mode {
             Mode::Desktop => PathPolicy::new(vec![], true),
             Mode::Server => {
                 let mut roots = cfg.allowed_roots.clone();
@@ -108,6 +109,9 @@ impl App {
                 PathPolicy::new(roots, false)
             }
         };
+        policy
+            .excluded
+            .push(genome_core::paths::canonical(&cfg.managed_engines_dir())?);
         let engines = probe_engines(&cfg).await;
         let (backends, dynamic_engines) = probe_dynamic_and_backends(&cfg).await;
         tracing::info!(
@@ -122,6 +126,7 @@ impl App {
         let usage = usage::UsageRuntime::new(&cfg)?;
         let app = Arc::new(App {
             policy,
+            tool_lock: RwLock::new(()),
             events: tx,
             engines: RwLock::new(engines),
             dynamic_engines: RwLock::new(dynamic_engines),
@@ -135,6 +140,11 @@ impl App {
             db,
             cfg,
         });
+        app.db.call(|c| {
+            c.execute("UPDATE workflows SET state='failed', error_message='Interrupted by restart' WHERE state IN ('pending','running')",[]).map_err(genome_core::AppError::internal)?;
+            c.execute("UPDATE workflow_steps SET state='failed' WHERE state='running'",[]).map_err(genome_core::AppError::internal)?;
+            Ok(())
+        }).await?;
         jobs::recover(&app).await?;
         jobs::spawn_monitor_loop(&app);
         downloads::start(&app).await;
@@ -216,8 +226,7 @@ impl App {
 
 async fn probe_engines(cfg: &AppConfig) -> EngineSet {
     let d = &cfg.engine_dirs;
-    let m = Some(cfg.managed_engines_dir());
-    let md = m.as_deref();
+    let md = None;
     let (samtools, bcftools, bgzip, tabix, aria2c) = tokio::join!(
         engine::probe_in(engine::SAMTOOLS, "--version", md, d),
         engine::probe_in(engine::BCFTOOLS, "--version", md, d),

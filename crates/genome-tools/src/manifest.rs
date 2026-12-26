@@ -45,7 +45,15 @@ pub struct PackageArtifact {
 
 impl ToolPackage {
     pub fn artifact_for_platform(&self, platform: &str) -> Option<&PackageArtifact> {
-        self.artifacts.get(platform).or_else(|| self.artifacts.get("any"))
+        let a = self.artifacts.get(platform).or_else(|| self.artifacts.get("any"))?;
+        (a.url.starts_with("https://")
+            && !a.url.to_ascii_lowercase().contains("latest")
+            && a.url.replace("%2B", "+").contains(&self.version)
+            && a.checksum_algo.as_deref() == Some("sha256")
+            && a.checksum
+                .as_ref()
+                .is_some_and(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit())))
+        .then_some(a)
     }
 
     pub fn artifact_for_current_platform(&self) -> Option<&PackageArtifact> {
@@ -87,6 +95,7 @@ mod tests {
         for pkg in &m.packages {
             assert!(pkg.homepage.starts_with("https://"), "{}", pkg.id);
             for (plat, a) in &pkg.artifacts {
+                assert!(pkg.artifact_for_platform(plat).is_some(), "{}/{plat}", pkg.id);
                 assert!(a.url.starts_with("https://"), "{}/{plat}", pkg.id);
                 assert!(matches!(a.archive.as_str(), "zip" | "tar_gz" | "raw"));
             }

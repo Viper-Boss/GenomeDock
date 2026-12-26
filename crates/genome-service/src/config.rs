@@ -60,7 +60,7 @@ impl AppConfig {
     }
 
     pub fn managed_engines_dir(&self) -> PathBuf {
-        self.public_dir.join("engines")
+        self.data_dir.join("managed-engines")
     }
 
     pub fn aria2_state_dir(&self) -> PathBuf {

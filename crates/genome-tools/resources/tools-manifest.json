@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "note": "Managed bioinformatics runtimes and tools for GenomeDock. Every download is user-initiated over HTTPS and verified against pinned checksums when published by upstream.",
+  "note": "Versioned releases with SHA-256 only. Empty artifacts require local provisioning.",
   "packages": [
     {
       "id": "jre21",
@@ -110,29 +110,29 @@
         "windows-x64": {
           "url": "https://github.com/shenwei356/seqkit/releases/download/v2.14.0/seqkit_windows_amd64.exe.tar.gz",
           "archive": "tar_gz",
-          "checksum_algo": "md5",
-          "checksum": "36f3823bfb5f694d319da13d054ee8a0",
+          "checksum_algo": "sha256",
+          "checksum": "f4501cff43292059d8a49b93289a365cd433626cac6d5a704541f080ad56773f",
           "size_mb": 9
         },
         "linux-x64": {
           "url": "https://github.com/shenwei356/seqkit/releases/download/v2.14.0/seqkit_linux_amd64.tar.gz",
           "archive": "tar_gz",
-          "checksum_algo": "md5",
-          "checksum": "a90e1933c2a3562a3177cf8ea319c498",
+          "checksum_algo": "sha256",
+          "checksum": "3d664ffb48438d1fbd3f3cfc060c71d00368a26435f1c876944aea7fcdff86b5",
           "size_mb": 9
         },
         "linux-arm64": {
           "url": "https://github.com/shenwei356/seqkit/releases/download/v2.14.0/seqkit_linux_arm64.tar.gz",
           "archive": "tar_gz",
-          "checksum_algo": "md5",
-          "checksum": "4accd9491601b0b25d42261f71eb567d",
+          "checksum_algo": "sha256",
+          "checksum": "f0f68f3b595c9fa2ef7185a93a6f16a83d7411f9027318e8987031b8646d56bf",
           "size_mb": 8
         },
         "macos-arm64": {
           "url": "https://github.com/shenwei356/seqkit/releases/download/v2.14.0/seqkit_darwin_arm64.tar.gz",
           "archive": "tar_gz",
-          "checksum_algo": "md5",
-          "checksum": "2b335eb27f69af97a252818a85145684",
+          "checksum_algo": "sha256",
+          "checksum": "7b3a6a7c9be07a06c5b308d1aad769c09762b36b387690eed8b91b00d01503b7",
           "size_mb": 8
         }
       }
@@ -151,29 +151,7 @@
       "docker_image": null,
       "binary_name": "plink2",
       "jar_name": null,
-      "artifacts": {
-        "windows-x64": {
-          "url": "https://s3.amazonaws.com/plink2-assets/plink2_win64_20261208.zip",
-          "archive": "zip",
-          "checksum_algo": null,
-          "checksum": null,
-          "size_mb": 10
-        },
-        "linux-x64": {
-          "url": "https://s3.amazonaws.com/plink2-assets/plink2_linux_x86_64_20261208.zip",
-          "archive": "zip",
-          "checksum_algo": null,
-          "checksum": null,
-          "size_mb": 10
-        },
-        "macos-arm64": {
-          "url": "https://s3.amazonaws.com/plink2-assets/plink2_mac_arm64_20261208.zip",
-          "archive": "zip",
-          "checksum_algo": null,
-          "checksum": null,
-          "size_mb": 10
-        }
-      }
+      "artifacts": {}
     },
     {
       "id": "fastp",
@@ -186,7 +164,7 @@
       "description_zh": "FASTQ 一体化质控与过滤，自动生成可交互 HTML 报告。Windows 可用内置脚本静态编译、PATH 或 Docker/WSL。",
       "description_en": "All-in-one FASTQ preprocessing and QC with interactive HTML report.",
       "requires_runtime": null,
-      "docker_image": "quay.io/biocontainers/fastp:1.0.1--heae3180_0",
+      "docker_image": null,
       "binary_name": "fastp",
       "jar_name": null,
       "artifacts": {}
@@ -202,15 +180,15 @@
       "description_zh": "比 samtools coverage 快一个数量级的 BAM/CRAM 窗口与 BED 区域覆盖度统计。",
       "description_en": "Fast BAM/CRAM depth calculation across chromosomes, windows or BED targets.",
       "requires_runtime": null,
-      "docker_image": "quay.io/biocontainers/mosdepth:0.3.10--h4e814b3_1",
+      "docker_image": null,
       "binary_name": "mosdepth",
       "jar_name": null,
       "artifacts": {
         "linux-x64": {
           "url": "https://github.com/brentp/mosdepth/releases/download/v0.3.15/mosdepth",
           "archive": "raw",
-          "checksum_algo": null,
-          "checksum": null,
+          "checksum_algo": "sha256",
+          "checksum": "8abd890f5ceeddebc10315cfdef5b909713be4fb67610b7d089f4dc25cf0cde2",
           "size_mb": 19
         }
       }
@@ -229,15 +207,7 @@
       "docker_image": null,
       "binary_name": "snpeff",
       "jar_name": "snpEff.jar",
-      "artifacts": {
-        "any": {
-          "url": "https://snpeff-public.s3.amazonaws.com/versions/snpEff_latest_core.zip",
-          "archive": "zip",
-          "checksum_algo": null,
-          "checksum": null,
-          "size_mb": 55
-        }
-      }
+      "artifacts": {}
     }
   ]
 }

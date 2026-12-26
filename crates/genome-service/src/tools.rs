@@ -63,8 +63,7 @@ pub struct RunToolRequest {
 }
 
 fn is_managed_dir_present(app: &App, pkg_id: &str) -> bool {
-    let dir = app.cfg.managed_engines_dir().join(pkg_id);
-    dir.is_dir() && (dir.join("current").is_file() || dir.read_dir().is_ok_and(|mut r| r.next().is_some()))
+    genome_tools::engine::managed_active_dir(&app.cfg.managed_engines_dir(), pkg_id).is_some()
 }
 
 pub async fn catalog(app: &App) -> ToolCatalogView {
@@ -148,6 +147,7 @@ pub async fn install(app: &Arc<App>, pkg_id: &str) -> AppResult<Job> {
 }
 
 pub async fn uninstall(app: &App, pkg_id: &str) -> AppResult<()> {
+    let _lock = app.tool_lock.write().await;
     let _ = manifest::find_package(pkg_id).ok_or_else(AppError::not_found)?;
     let root = genome_core::paths::canonical(&app.cfg.managed_engines_dir())?;
     let target = root.join(pkg_id);
@@ -155,7 +155,7 @@ pub async fn uninstall(app: &App, pkg_id: &str) -> AppResult<()> {
         return Ok(());
     }
     let canon = genome_core::paths::canonical(&target)?;
-    if !canon.starts_with(&root) || canon == root {
+    if canon != target || target.is_symlink() {
         return Err(AppError::new(ErrorCode::PathForbidden));
     }
     std::fs::remove_dir_all(&canon)?;
@@ -272,26 +272,27 @@ async fn download_and_install_pkg(ctx: &Ctx, pkg: &ToolPackage) -> FResult<Value
     let managed = ctx.app.cfg.managed_engines_dir();
     let pkg_dir = managed.join(&pkg.id);
     std::fs::create_dir_all(&pkg_dir).map_err(AppError::from)?;
-    let short = ctx.job.id.get(..8).unwrap_or(&ctx.job.id);
-    let archive_part = pkg_dir.join(format!(".{short}.download.part"));
-    let extract_part = pkg_dir.join(format!(".{short}.extract.part"));
-    ctx.track_part(&archive_part);
-    ctx.track_dir(&extract_part);
-
+    if managed.is_symlink() || pkg_dir.is_symlink() {
+        return Err(AppError::new(ErrorCode::PathForbidden).into());
+    }
+    let stage = pkg_dir.join(format!(".{}.part", ctx.job.id));
+    std::fs::create_dir(&stage).map_err(AppError::from)?;
+    ctx.track_dir(&stage);
+    let archive_part = stage.join("archive");
+    let extract_part = stage.join("extracted");
     ctx.stage(&format!("downloading:{}", pkg.id), ProgressKind::Exact, Some(0.0))
         .await;
     let client = reqwest::Client::builder()
+        .https_only(true)
         .timeout(Duration::from_secs(600))
         .user_agent(format!("GenomeDock/{}", genome_core::VERSION))
         .build()
         .map_err(|e| AppError::new(ErrorCode::EngineFailed).with_detail(e.to_string()))?;
-    let resp = client
-        .get(&art.url)
-        .send()
-        .await
-        .map_err(|e| AppError::new(ErrorCode::EngineFailed).with_detail(e.to_string()))?
-        .error_for_status()
-        .map_err(|e| AppError::new(ErrorCode::EngineFailed).with_detail(e.to_string()))?;
+    let resp =
+        tokio::select! {_ = ctx.cancel.cancelled()=>return Err(Fail::Cancelled), r=client.get(&art.url).send()=>r}
+            .map_err(|e| AppError::new(ErrorCode::EngineFailed).with_detail(e.to_string()))?
+            .error_for_status()
+            .map_err(|e| AppError::new(ErrorCode::EngineFailed).with_detail(e.to_string()))?;
     let total = resp.content_length().unwrap_or(0);
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -299,17 +300,20 @@ async fn download_and_install_pkg(ctx: &Ctx, pkg: &ToolPackage) -> FResult<Value
         .open(&archive_part)
         .map_err(AppError::from)?;
     let mut sha = sha2::Sha256::new();
-    let mut md5h = md5::Md5::new();
+
     let mut done = 0u64;
     let mut last_report = std::time::Instant::now();
     let mut stream = resp.bytes_stream();
     use sha2::Digest;
-    while let Some(chunk) = stream.next().await {
+    while let Some(chunk) = tokio::select! {_=ctx.cancel.cancelled()=>return Err(Fail::Cancelled),r=stream.next()=>r} {
         ctx.check_cancel()?;
         let bytes = chunk.map_err(|e| AppError::new(ErrorCode::EngineFailed).with_detail(e.to_string()))?;
+        if done + bytes.len() as u64 > 512 * 1024 * 1024 {
+            return Err(AppError::new(ErrorCode::EngineFailed).into());
+        }
         file.write_all(&bytes).map_err(AppError::from)?;
         sha.update(&bytes);
-        md5h.update(&bytes);
+
         done += bytes.len() as u64;
         if last_report.elapsed() >= Duration::from_millis(500) {
             last_report = std::time::Instant::now();
@@ -323,23 +327,13 @@ async fn download_and_install_pkg(ctx: &Ctx, pkg: &ToolPackage) -> FResult<Value
     ctx.check_cancel()?;
 
     let sha_hex = hex::encode(sha.finalize());
-    let md5_hex = hex::encode(md5h.finalize());
-    let mut verified = false;
-    if let (Some(algo), Some(expected)) = (&art.checksum_algo, &art.checksum) {
-        ctx.stage("verifying_checksum", ProgressKind::Exact, Some(0.99)).await;
-        let got = if algo.eq_ignore_ascii_case("sha256") {
-            &sha_hex
-        } else {
-            &md5_hex
-        };
-        if !got.eq_ignore_ascii_case(expected) {
-            return Err(Fail::Error(
-                AppError::new(ErrorCode::ChecksumFailed).with_detail(format!("{algo}: expected {expected}, got {got}")),
-            ));
-        }
-        verified = true;
+    if !art
+        .checksum
+        .as_ref()
+        .is_some_and(|hash| sha_hex.eq_ignore_ascii_case(hash))
+    {
+        return Err(AppError::new(ErrorCode::ChecksumFailed).into());
     }
-
     ctx.stage("extracting", ProgressKind::Unsupported, None).await;
     let (ap, fmt, ep, bin) = (
         archive_part.clone(),
@@ -354,32 +348,27 @@ async fn download_and_install_pkg(ctx: &Ctx, pkg: &ToolPackage) -> FResult<Value
     let _ = std::fs::remove_file(&archive_part);
     ctx.check_cancel()?;
 
-    let ver_safe: String = pkg
-        .version
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let final_dir = pkg_dir.join(&ver_safe);
-    if final_dir.exists() {
-        let _ = std::fs::remove_dir_all(&final_dir);
+    let name = genome_tools::engine::exe_name(&pkg.binary_name);
+    if genome_tools::engine::find_artifact_in_dir(&extract_part, &name).is_none() {
+        return Err(AppError::new(ErrorCode::EngineNotFound).into());
     }
+    let final_dir = pkg_dir.join(&pkg.version);
+    if final_dir.try_exists().map_err(AppError::from)? || final_dir.is_symlink() {
+        return Err(AppError::new(ErrorCode::OutputExists).into());
+    }
+    let ptr_tmp = stage.join("current");
+    std::fs::write(&ptr_tmp, &pkg.version).map_err(AppError::from)?;
     std::fs::rename(&extract_part, &final_dir).map_err(AppError::from)?;
-    let ptr_tmp = pkg_dir.join(format!(".{short}.current.tmp"));
-    std::fs::write(&ptr_tmp, format!("{ver_safe}\n")).map_err(AppError::from)?;
-    std::fs::rename(&ptr_tmp, pkg_dir.join("current")).map_err(AppError::from)?;
-
+    if let Err(e) = std::fs::rename(&ptr_tmp, pkg_dir.join("current")) {
+        let _ = std::fs::rename(&final_dir, &extract_part);
+        return Err(AppError::from(e).into());
+    }
     Ok(json!({
         "package_id": pkg.id,
         "version": pkg.version,
         "bytes": done,
         "sha256": sha_hex,
-        "checksum_verified": verified,
+        "checksum_verified": true,
     }))
 }
 
@@ -388,6 +377,10 @@ pub(crate) async fn execute_install(ctx: &Ctx) -> FResult<Value> {
         .param_str("tool_id")
         .ok_or_else(|| AppError::invalid("缺少工具 ID", "missing tool_id"))?;
     let pkg = manifest::find_package(&pkg_id).ok_or_else(AppError::not_found)?;
+    let _lock = ctx.app.tool_lock.write().await;
+    ctx.check_cancel()?;
+    pkg.artifact_for_current_platform()
+        .ok_or_else(|| AppError::new(ErrorCode::EngineNotFound))?;
     // Automatically install required shared runtime (e.g. JRE 21) first when missing.
     if let Some(rt_id) = pkg.requires_runtime.as_deref() {
         let rt_ok = match rt_id {
@@ -409,6 +402,8 @@ pub(crate) async fn execute_install(ctx: &Ctx) -> FResult<Value> {
 
 pub(crate) async fn execute_run(ctx: &Ctx) -> FResult<Value> {
     let app = &ctx.app;
+    let _lock = app.tool_lock.read().await;
+    ctx.check_cancel()?;
     let tool_id = ctx
         .param_str("tool_id")
         .ok_or_else(|| AppError::invalid("缺少工具 ID", "missing tool_id"))?;
@@ -430,6 +425,25 @@ pub(crate) async fn execute_run(ctx: &Ctx) -> FResult<Value> {
     let out_dir = app.policy.check_existing(&out_dir)?;
     let params = ctx.job.params.get("tool_params").cloned().unwrap_or_else(|| json!({}));
 
+    let input_path = app.policy.check_existing(Path::new(&f.path))?;
+    let second_input_path = second
+        .as_ref()
+        .map(|sf| app.policy.check_existing(Path::new(&sf.path)))
+        .transpose()?;
+    if !desc.input_formats.iter().any(|fmt| fmt == f.format.as_str())
+        || second.as_ref().is_some_and(|sf| {
+            !desc
+                .second_input
+                .as_ref()
+                .is_some_and(|spec| spec.formats.iter().any(|fmt| fmt == sf.format.as_str()))
+        })
+        || (second.is_none() && desc.second_input.as_ref().is_some_and(|spec| spec.required))
+    {
+        return Err(AppError::new(ErrorCode::FormatUnsupported).into());
+    }
+    let stage = out_dir.join(format!(".{}.part", ctx.job.id));
+    std::fs::create_dir(&stage).map_err(AppError::from)?;
+    ctx.track_dir(&stage);
     let dyn_e = app.dynamic_engines.read().await;
     let eng = dyn_e
         .get(&desc.package_id)
@@ -444,12 +458,12 @@ pub(crate) async fn execute_run(ctx: &Ctx) -> FResult<Value> {
 
     let short = ctx.job.id.get(..8).unwrap_or(&ctx.job.id).to_string();
     let ai = AdapterInput {
-        input_path: PathBuf::from(&f.path),
+        input_path,
+        second_input_path,
         input_name: f.display_name.clone(),
         input_format: f.format.as_str().to_string(),
-        second_input_path: second.as_ref().map(|s| PathBuf::from(&s.path)),
         second_input_name: second.as_ref().map(|s| s.display_name.clone()),
-        output_dir: out_dir,
+        output_dir: stage.clone(),
         job_short_id: short,
         threads: ctx.threads(),
     };
@@ -462,20 +476,20 @@ pub(crate) async fn execute_run(ctx: &Ctx) -> FResult<Value> {
         java_path,
         max_jvm_heap_mb,
     };
-    let plan = adapter
+    let mut plan = adapter
         .build_plan(&actx, &ai, &params)
         .map_err(|e| AppError::new(ErrorCode::EngineFailed).with_detail(e))?;
 
     for s in &plan.staged_outputs {
-        if s.final_path.exists() {
-            return Err(AppError::new(ErrorCode::OutputExists)
-                .with_detail(redact_path(&s.final_path))
-                .into());
+        if s.part_path.parent() != Some(stage.as_path()) || s.final_path.parent() != Some(stage.as_path()) {
+            return Err(AppError::new(ErrorCode::PathForbidden).into());
         }
-        ctx.track_part(&s.part_path);
-    }
-    for tp in &plan.temp_paths {
-        ctx.track_part(tp);
+        let dst = app
+            .policy
+            .check_new_file(&out_dir.join(s.final_path.file_name().ok_or_else(AppError::not_found)?))?;
+        if dst.exists() || dst.is_symlink() {
+            return Err(AppError::new(ErrorCode::OutputExists).into());
+        }
     }
     let watch: Vec<PathBuf> = plan.staged_outputs.iter().map(|s| s.part_path.clone()).collect();
     let out = ctx
@@ -491,23 +505,40 @@ pub(crate) async fn execute_run(ctx: &Ctx) -> FResult<Value> {
         .await?;
 
     let parsed = adapter.parse_output(&out.stdout, &out.stderr_tail, &plan);
+    if tool_id == "seqkit_stats" && parsed["rows"].as_array().is_none_or(Vec::is_empty) {
+        return Err(AppError::new(ErrorCode::EngineFailed).into());
+    }
     let mut registered_file_ids = Vec::new();
     let mut report_ids = Vec::new();
     let mut finalized_outputs = Vec::new();
-    for s in &plan.staged_outputs {
-        if !s.part_path.exists() {
-            continue;
+    for s in &mut plan.staged_outputs {
+        let meta = s.part_path.symlink_metadata().map_err(AppError::from)?;
+        if !meta.is_file() || meta.len() == 0 {
+            return Err(AppError::new(ErrorCode::EngineFailed).into());
         }
-        jobs::finalize(&s.part_path, &s.final_path)?;
+        s.final_path = app
+            .policy
+            .check_new_file(&out_dir.join(s.final_path.file_name().ok_or_else(AppError::not_found)?))?;
+    }
+    ctx.check_cancel()?;
+    // Atomic no-clobber publication on the same volume. Roll back the batch on conflict.
+    for (i, s) in plan.staged_outputs.iter().enumerate() {
+        if let Err(e) = std::fs::hard_link(&s.part_path, &s.final_path) {
+            for prior in &plan.staged_outputs[..i] {
+                let _ = std::fs::remove_file(&prior.final_path);
+            }
+            return Err(AppError::from(e).into());
+        }
+    }
+    for s in &plan.staged_outputs {
         finalized_outputs.push(json!({
             "label": s.label,
             "path_redacted": redact_path(&s.final_path),
             "bytes": std::fs::metadata(&s.final_path).map(|m| m.len()).unwrap_or(0),
         }));
         if s.register_file {
-            if let Ok(rec) = crate::files::register(app, &s.final_path.to_string_lossy(), false).await {
-                registered_file_ids.push(rec.id);
-            }
+            let rec = crate::files::register(app, &s.final_path.to_string_lossy(), false).await?;
+            registered_file_ids.push(rec.id);
         }
         if s.is_html_report {
             let size = std::fs::metadata(&s.final_path).map(|m| m.len()).unwrap_or(0);
@@ -517,13 +548,11 @@ pub(crate) async fn execute_run(ctx: &Ctx) -> FResult<Value> {
                 s.label.clone(),
                 s.final_path.to_string_lossy().to_string(),
             );
-            if let Ok(rep) = app
+            let rep = app
                 .db
                 .call(move |c| genome_storage::reports::insert(c, &jid, &tid, &title, &path, size))
-                .await
-            {
-                report_ids.push(rep.id);
-            }
+                .await?;
+            report_ids.push(rep.id);
         }
     }
     if !registered_file_ids.is_empty() {
@@ -531,6 +560,7 @@ pub(crate) async fn execute_run(ctx: &Ctx) -> FResult<Value> {
     }
     Ok(json!({
         "tool_id": tool_id,
+        "engine_version": eng.version,
         "outputs": finalized_outputs,
         "output_file_id": registered_file_ids.first().cloned(),
         "output_file_ids": registered_file_ids,
