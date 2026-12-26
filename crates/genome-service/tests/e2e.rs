@@ -145,7 +145,8 @@ async fn cram_workflow_end_to_end() {
     )
     .await
     .unwrap();
-    assert_eq!(wait_job(&app, &bad_job.id).await.state, JobState::Completed);
+    let bad_done = wait_job(&app, &bad_job.id).await;
+    assert_eq!(bad_done.state, JobState::Completed, "{:?}", bad_done.error_message);
     let gj = wait_job(&app, &good_job.id).await;
     assert_eq!(gj.state, JobState::Completed, "{:?}", gj.error_message);
     assert_eq!(

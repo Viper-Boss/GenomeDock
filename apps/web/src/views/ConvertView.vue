@@ -71,6 +71,10 @@ onMounted(async () => {
 
 const eligible = computed(() => files.value.filter((f) => def.value.inputs.includes(f.format)))
 const file = computed(() => files.value.find((f) => f.id === fileId.value))
+const estimate = computed(() => {
+  const factor: Record<string, number> = { cram_to_bam: 3, bam_to_cram: 0.8, to_fastq: file.value?.format === 'cram' ? 5 : 2 }
+  return (file.value?.byte_size || 0) * (factor[kind.value] || 0)
+})
 const needsRef = computed(() => def.value.ref === 'required' || (def.value.ref === 'cram' && file.value?.format === 'cram'))
 const match = computed(() => detail.value?.matches.find((m) => m.reference_id === (referenceId.value || file.value?.reference_id)))
 
@@ -80,11 +84,13 @@ watch(kind, () => {
   router.replace({ query: { ...route.query, kind: kind.value } })
 })
 watch(fileId, async (id) => {
+  referenceId.value = ''
   detail.value = null
   error.value = ''
   if (!id) return
   try {
-    detail.value = await api.get<FileDetail>(`/api/v1/files/${id}`)
+    const info = await api.get<FileDetail>(`/api/v1/files/${id}`)
+    if (id === fileId.value) detail.value = info
   } catch (e) {
     app.fail(e)
   }
@@ -159,6 +165,7 @@ async function start() {
           </select>
           <span class="hint">{{ t('convert.requiresRef') }}</span>
           <div v-if="match && match.report.status !== 'exact'" class="notice err small"><CircleAlert :size="16" />{{ t('convert.refMismatchTip') }}</div>
+          <div v-else-if="match && !match.report.md5_verified" class="notice warn small">{{ t('refs.nameOnly') }} · {{ locale === 'en' ? 'Confirm the original reference before encoding.' : '请先核实测序方使用的原始参考版本。' }}</div>
           <div v-else-if="match" class="notice ok small">{{ t('refs.exact') }} · {{ match.report.md5_verified ? t('refs.md5Verified') : t('refs.nameOnly') }}</div>
         </div>
 
@@ -187,6 +194,10 @@ async function start() {
           </div>
         </div>
 
+        <div v-if="file && estimate" class="notice small">
+          {{ locale === 'en' ? 'Approximate output' : '预计输出' }} ≈ {{ bytes(estimate) }} ·
+          {{ locale === 'en' ? 'Allow extra temporary space. Original retained. Cancel and restart from the beginning.' : '另需临时空间。保留原件，取消后需从头运行。' }}
+        </div>
         <div v-if="error" class="notice err"><CircleAlert :size="16" />{{ error }}</div>
         <div class="row">
           <span class="small muted" v-if="detail">{{ t('convert.freeSpace') }}: {{ bytes(detail.volume_available) }}</span>

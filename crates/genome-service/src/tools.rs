@@ -521,15 +521,13 @@ pub(crate) async fn execute_run(ctx: &Ctx) -> FResult<Value> {
             .check_new_file(&out_dir.join(s.final_path.file_name().ok_or_else(AppError::not_found)?))?;
     }
     ctx.check_cancel()?;
-    // Atomic no-clobber publication on the same volume. Roll back the batch on conflict.
-    for (i, s) in plan.staged_outputs.iter().enumerate() {
-        if let Err(e) = std::fs::hard_link(&s.part_path, &s.final_path) {
-            for prior in &plan.staged_outputs[..i] {
-                let _ = std::fs::remove_file(&prior.final_path);
-            }
-            return Err(AppError::from(e).into());
-        }
-    }
+    jobs::publish_batch(
+        &plan
+            .staged_outputs
+            .iter()
+            .map(|s| (s.part_path.as_path(), s.final_path.as_path()))
+            .collect::<Vec<_>>(),
+    )?;
     for s in &plan.staged_outputs {
         finalized_outputs.push(json!({
             "label": s.label,

@@ -240,10 +240,14 @@ pub async fn add(app: &Arc<App>, req: AddRequest) -> AppResult<DownloadRecord> {
         new.name = r.file_name();
         new.resource_id = Some(r.id.clone());
         new.post_action = Some("import_reference".into());
-        if let Some((algo, v)) = fetch_checksum(&r).await {
-            new.checksum_algo = Some(algo);
-            new.checksum_expected = Some(v);
-        }
+        let (algo, v) = fetch_checksum(&r).await.ok_or_else(|| {
+            AppError::new(ErrorCode::ChecksumFailed).with_messages(
+                "无法取得参考文件的校验值，请重试或手动导入已核实的 FASTA",
+                "No reference checksum available. Retry or import a verified FASTA.",
+            )
+        })?;
+        new.checksum_algo = Some(algo);
+        new.checksum_expected = Some(v);
         let t = r.torrent();
         if t.is_some() && settings.prefer_bt && !req.force_http && !bt_blocked {
             new.source_kind = "torrent".into();
@@ -706,7 +710,10 @@ async fn sample_once(app: &Arc<App>) -> AppResult<()> {
 }
 
 async fn on_complete(app: &Arc<App>, mut rec: DownloadRecord) {
-    if rec.post_action.as_deref() != Some("import_reference") {
+    if rec.checksum_expected.is_none()
+        || rec.checksum_algo.is_none()
+        || rec.post_action.as_deref() != Some("import_reference")
+    {
         return;
     }
     let m = manifest::load();

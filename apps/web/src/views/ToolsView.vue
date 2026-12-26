@@ -42,7 +42,7 @@ const app = useApp()
 const live = useLive()
 
 const isEn = computed(() => locale.value === 'en')
-const activeTab = ref<'plugins' | 'builtin' | 'workflows'>((route.query.tab as any) || 'plugins')
+const activeTab = ref<'plugins' | 'builtin' | 'workflows'>((route.query.tab as any) || (route.query.kind ? 'builtin' : 'plugins'))
 const files = ref<FileRecord[]>([])
 const filesTotal = ref(0)
 const fileSearch = ref('')
@@ -76,6 +76,9 @@ async function loadFiles() {
     if (gen !== listGen) return
     files.value = res.items
     filesTotal.value = res.total
+    const id = route.query.file
+    const task = TOOLS.find(t => t.kind === focus.value)
+    if (typeof id === 'string' && task && eligible(task).some(f => f.id === id && f.exists)) chosen.value[task.kind] ??= id
   } catch (e) {
     app.fail(e)
   }
@@ -346,7 +349,7 @@ function tierLabel(tier: string) {
       </section>
     </div>
 
-    <ToolRunnerModal v-if="runningTool" :item="runningTool" :files="files" @close="runningTool = null" />
+    <ToolRunnerModal v-if="runningTool" :item="runningTool" :initial-file="String(route.query.file || '')" :files="files" @close="runningTool = null" />
   </div>
 </template>
 

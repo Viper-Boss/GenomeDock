@@ -6,6 +6,7 @@ import { useRouter } from 'vue-router'
 import {
   ArrowLeftRight, ChartColumn, ChevronRight, Database, Download, FileCode2, FileSearch, Folder, HardDrive, ListChecks, ListTree, PieChart, ShieldCheck,
 } from 'lucide-vue-next'
+import NextStep from '../components/NextStep.vue'
 import Banner from '../components/Banner.vue'
 import JobStateTag from '../components/JobState.vue'
 import JobProgress from '../components/JobProgress.vue'
@@ -62,6 +63,7 @@ const refStatus = (s: string) => ({ verified: 'ok', validating: '', pending: 'wa
       <button class="btn" @click="router.push('/references')"><Download :size="16" />{{ t('banner.downloadRef') }}</button>
     </Banner>
 
+    <NextStep v-if="d" :files="d.recent_files" />
     <div class="stats">
       <button v-for="s in stats" :key="s.label" class="card stat" @click="router.push(s.to)">
         <span class="si" :class="s.cls"><component :is="s.icon" :size="24" /></span>

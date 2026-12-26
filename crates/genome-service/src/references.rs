@@ -171,8 +171,7 @@ pub async fn match_one(app: &App, file_id: &str, reference_id: &str) -> AppResul
 }
 
 /// Match a file against all verified references; bind automatically when
-/// exactly one reference matches exactly (by MD5, or name+length if the
-/// file carries no MD5 and it is not a CRAM).
+/// exactly one verified reference matches all sequence digests.
 pub async fn auto_match(app: &App, file_id: &str) -> AppResult<Vec<FileReferenceMatch>> {
     let (file, _) = file_header_seqs(app, file_id).await?;
     let refs = list(app).await?;
@@ -182,12 +181,7 @@ pub async fn auto_match(app: &App, file_id: &str) -> AppResult<Vec<FileReference
         .filter(|r| r.validation_status == ValidationStatus::Verified)
     {
         let rep = match_one(app, file_id, &r.id).await?;
-        let ok = if file.format == FileFormat::Cram {
-            rep.allows_cram_decode()
-        } else {
-            rep.status == MatchStatus::Exact
-        };
-        if ok {
+        if rep.allows_cram_decode() {
             exact.push(r.id.clone());
         }
     }
