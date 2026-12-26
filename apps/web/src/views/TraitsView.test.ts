@@ -31,7 +31,10 @@ it('keeps the guide offline, resets each illustration and quiz and passes only a
         await example.trigger('click')
         expect(wrapper.get('.illustration p').text().length).toBeGreaterThan(3)
       }
-      expect(wrapper.get('details code').text()).toMatch(/^https:\/\/(www.ncbi.nlm.nih.gov|medlineplus.gov)\//)
+      const sources = wrapper.findAll('details code').map((node) => new URL(node.text()).origin)
+      expect(sources).toEqual(
+        id === 'blood' ? ['https://www.ncbi.nlm.nih.gov', 'https://www.nhs.uk'] : ['https://medlineplus.gov'],
+      )
       expect(wrapper.find('a, [src], input').exists()).toBe(false)
       await wrapper.findAll('.trait-answer')[1].trigger('click')
       expect(wrapper.get('[role="status"]').text().length).toBeGreaterThan(5)
