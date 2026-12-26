@@ -159,8 +159,12 @@ async fn download(ctx: &Ctx, assembly: &str) -> FResult<Download> {
         md5.update(&chunk);
         writer.write_all(&chunk).await?;
         if last.elapsed() >= Duration::from_millis(800) {
-            ctx.update_exact_progress((size > 0).then(|| bytes as f64 / size as f64), bytes)
-                .await;
+            let fraction = if size == 0 {
+                None
+            } else {
+                Some(bytes as f64 / size as f64)
+            };
+            ctx.update_exact_progress(fraction, bytes).await;
             last = Instant::now();
         }
     }

@@ -76,5 +76,5 @@ WSL cargo test 通过，bcftools stats -s - 统计合成 VCF，测试确认 3 �
 | 操作 | 已验证 | 边界 |
 |---|---|---|
 | [下载更新](media/incremental/clinvar-update.png) · [离线](media/incremental/clinvar-offline.png) | Windows 本地服务从 NCBI 下载上述 GRCh38 完整快照，核对 MD5、SHA-256、日期、坐标版本并建立 4,628,437 条索引。再次提交返回已是最新。GRCh37 在下载中取消，无数据库和临时文件残留。离线更新请求返回 403 | 仅主动更新。发布方 MD5 用于传输校验，SHA-256 在本地计算。发布目录布局或校验格式变化会停止更新。失败不续传 |
-| [批量注释](media/incremental/clinvar-batch.png) · [窄屏](media/incremental/clinvar-mobile-batch.png) | Chrome 1440 和 390 像素宽度下，使用合成 VCF 和真实 GRCh38 索引离线运行。两个 ALT 命中一个，ID 3385321，原 GT 为 0/2 并保留。页面未产生外部请求。合成 GRCh37 测试覆盖多 ALT、冲突、未命中、符号变异、版本冲突、重复注释、损坏输入、目录边界和拒绝覆盖。WSL 用 BCFtools 读回 GT 及状态 | 每次一个文件，全文件扫描。仅精确匹配，不判断携带、致病风险或健康状况。拒绝缺少结束标记的 BGZF，普通 gzip 不要求 BGZF 标记。未做个人全量 30× 压力测试 |
+| [批量注释](media/incremental/clinvar-batch.png) · [窄屏](media/incremental/clinvar-mobile-batch.png) | Chrome 1440 和 390 像素宽度下，使用合成 VCF 和真实 GRCh38 索引离线运行。两个 ALT 命中一个，ID 3385321，原 GT 为 0/2 并保留。页面未产生外部请求。合成 GRCh37 测试覆盖多 ALT、冲突、未命中、符号变异、版本冲突、重复注释、损坏输入、目录边界和拒绝覆盖。WSL 用 BCFtools 读回 GT 及状态。Windows 本地服务另测合成 20 万行、40 万 ALT。写入中取消后临时文件清理，重新执行全部完成，20 万个 GT 字段及输入 SHA-256 核对通过 | 每次一个文件，全文件扫描。仅精确匹配，不判断携带、致病风险或健康状况。拒绝缺少结束标记的 BGZF，普通 gzip 不要求 BGZF 标记。未做个人全量 30× 压力测试 |
 | 平台 | Windows x64 共 105 项，WSL Linux x64 共 112 项，Web 14 项。格式、Clippy、前端类型检查和构建通过 | 未做安装版、fnOS、ARM64、Docker 实机或系统级断网验证 |
