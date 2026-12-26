@@ -10,7 +10,8 @@ GenomeDock 是在**你自己的电脑或 NAS 上**运行的开源软件，NAS �
 - CRAM/BAM/SAM/VCF/FASTQ/FASTA 文件只在自己的电脑或 NAS 上处理，**从不上传**，也从不做种或加入 BT。
 - 主数据库保存路径、文件头摘要和任务信息。开启断点后，应用数据目录 local-analysis 会保存含个人读段的分段、校验值和索引。它们未另行加密。成功后清理，取消、失败、中断时保留，可在任务中心清除。强制终止时输出目录也可能留下临时文件。请限制数据目录权限和备份范围。
 - ClinVar 索引只保存导入的公开记录子集及来源版本信息。建库路径会保留在本地任务记录中。查询通过本机或 NAS 的 POST 请求提交，不写入查询历史，不调用第三方服务。浏览器与 NAS 间请使用可信网络及加密连接。移除索引不会删除来源文件或清除任务历史。
-- BAM / CRAM 重新比对在输出目录临时保存私密的输入快照、参考、FASTQ、排序数据和新 BAM。合成的单一读组可保留样本名，结果和索引仍是个人数据。用受保护的本地目录，避免云同步或公开共享。强制退出后请检查 .realign-part- 临时目录。任务历史包含本地文件标识、参考摘要和读段计数。
+- BAM / CRAM 重新比对在输出目录临时保存私密的输入快照、参考、FASTQ、排序数据和新 BAM。合成的单一读组可保留样本名，结果和索引仍是个人数据。用受保护的本地目录，避免云同步或公开共享。强制退出后请检查 .realign-part- 临时目录。任务历史包含本地文件标识、参考摘要、比对前后计数和资源估算。手动导出的 JSON 仅含汇总指标，不含文件路径、样本名和哈希。请自行保管。
+- 重新比对断点默认关闭。开启后会在应用私有目录保存含个人读段的分段 BAM 和 SHA-256 校验信息，应用不另行加密。取消、失败或中断后保留，成功后尝试自动清理，也可在任务中心「清除断点」。清除操作会影响共享同一断点的重试任务。以上处理无需上传。
 - 变异归一化和参考版本转换仅使用本地文件。任务保留输入、参考和映射文件的路径及摘要，输出目录内会暂存参考副本、个人 VCF 和排序文件。迁移新建的拒绝文件仍含源坐标、样本名及基因型，请与输出副本一起保护。强制退出时可能遗留 .vcf-part- 开头的目录。外部工具在本机运行，应用离线开关无法替代系统级网络隔离。
 - 批量注释逐行读取个人 VCF，在本机或 NAS 上查询索引。注释副本和写入中的临时文件含个人位点、样本名及基因型，未另行加密。任务记录包括文件信息、输入 SHA-256、数据库版本和数量汇总。请保护输出目录及备份，强制退出后留意残留临时文件。
 - 日志中的路径会脱敏；样本名（`@RG SM`）和原始命令行（`@PG CL`）不写入日志。
@@ -100,7 +101,8 @@ project; the maintainers never receive your data.
 
 - Optional conversion checkpoints contain sensitive reads in local app storage without extra encryption. Cancellation and failure retain segments until discarded or successfully resumed. Interrupted jobs can leave temporary files. Limit access and backups.
 - On an explicit ClinVar update or retry, the service requests the public checksum and, if needed, a dated VCF over HTTPS from ftp.ncbi.nlm.nih.gov. NCBI can see the requesting IP, application version, assembly and requested public filename. No personal file details or queries are sent. Offline mode blocks updates.
-- Realignment uses private local copies of reads and references, temporary FASTQ and sort files, and a new BAM/CSI. Sample names may be retained. Protect the output folder and check for .realign-part- remnants after crashes.
+- Realignment uses private local copies of reads and references, temporary FASTQ and sort files, and a new BAM/CSI. Sample names may be retained. Protect the output folder and check for .realign-part- remnants after crashes. Jobs stores counts, resource estimates and local identifiers. The optional JSON export contains aggregate metrics only.
+- Realignment checkpoints are off by default. When enabled, BAM batches containing personal reads and SHA-256 metadata remain in private app storage after cancellation, failure or interruption. The app adds no encryption. Success triggers cleanup. Use Discard checkpoints in Jobs to clear the shared retry session manually. No upload is required.
 - Explicit Ensembl chain downloads contact ftp.ensembl.org over HTTPS for the selected public mapping only. The service sees IP, time and direction. No personal file details, variants or reads are sent. Offline mode blocks new requests and allows verified cached copies.
 - Normalization and liftover use local inputs. Installing Picard may also download a missing Java runtime. No automatic chain downloads. Local jobs retain paths and digests. Staging files, outputs and source-coordinate rejects contain personal data. Protect these directories and check for temporary files after a crash.
 - Batch annotation runs locally. Temporary and output VCFs contain private variants, samples and genotypes without additional encryption. Job history includes file information, input SHA-256, release and aggregate counts. Protect the output directory and backups.

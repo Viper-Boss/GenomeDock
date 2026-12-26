@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add optional verified BAM checkpoints for large realignments. Resume after cancellation or failure by re-extracting reads and reusing intact batches. Clear local checkpoints in Jobs.
+- Queue realignments one at a time, size workers and buffers from available CPU and memory, and show before/after mapping metrics with local JSON export.
+- Accept intact unmapped reads without a CIGAR and decode CRAM with the selected reference before computing flagstat.
+
 - Preview local BAM/CRAM short-read realignment with Minimap2 2.31 and samtools. Verify source M5 and primary counts, sort and validate a new BAM, and publish its CSI alongside it.
 - Add explicit GRCh37 ↔ GRCh38 Ensembl chain downloads for VCF liftover. Check fixed SHA-256 digests, direction and primary sequence identities. Reuse verified files offline.
 

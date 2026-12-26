@@ -35,14 +35,25 @@ it('opens on the selected alignment and requires a different target plus confirm
     target.dispatchEvent(new Event('change'))
     await nextTick()
     expect(submit.disabled).toBe(true)
-    host.querySelector<HTMLInputElement>('.cols input[type=checkbox]')!.click()
+    const confirm = host.querySelector<HTMLInputElement>('[data-test=confirm-realign]')!
+    const keep = host.querySelector<HTMLInputElement>('[data-test=save-shards]')!
+    expect(keep.checked).toBe(false)
+    confirm.click()
+    await nextTick()
+    expect(submit.disabled).toBe(false)
+    expect(host.querySelector('[data-test=shard-space]')).toBeNull()
+    keep.click()
+    await nextTick()
+    expect(host.querySelector('[data-test=shard-space]')?.textContent).toContain('84')
+    expect(submit.disabled).toBe(true)
+    confirm.click()
     await nextTick()
     expect(submit.disabled).toBe(false)
     submit.click()
     await nextTick()
     expect(mocks.post).toHaveBeenCalledWith('/api/v1/jobs',expect.objectContaining({
       kind:'realign', file_id:'sample', reference_id:'src', target_reference_id:'dst',
-      resumable:false, create_index:true, quickcheck_after:true,
+      resumable:true, create_index:true, quickcheck_after:true,
     }))
   } finally { vue.unmount(); host.remove() }
 })

@@ -106,3 +106,13 @@ WSL cargo test 通过，bcftools stats -s - 统计合成 VCF，测试确认 3 �
 |---|---:|---|
 | GRCh37_to_GRCh38.chain.gz | 285250 | 351de3cd4a01d9fcffd38881981767b697090d2eba876740891b96d5c546b100 |
 | GRCh38_to_GRCh37.chain.gz | 730394 | 6bee5bfdd6defc0fb2bd388ef51819c32bbfae1d3e7a3345aa5ebbdc3dd492b1 |
+
+## 重新比对断点、资源和报告 · 实验预览
+
+| 范围 | 已验证 | 仍有限制 |
+|---|---|---|
+| 分段恢复 | Windows x64、WSL Linux x64 运行实际 samtools 和 Minimap2。合成双端 CRAM 完成首段后取消，无最终输出，手动清理成功。另测索引冲突、重启服务、拒绝过期身份、破坏两段中的一段再重试，复用一段、重算一段，成功后清理，源文件字节不变 | 每次重新提取读段，最多 256 段。未验证运行中断电、真实 30× 全基因组及长时间压力 |
+| 自动预算 | 内存不足拒绝、低内存缩小批量、并发和用户线程上限。任务结果保存本次计划 | 启动时估算，未测峰值保证、容器限额实机行为或多服务竞争 |
+| [桌面报告](media/incremental/realign-qc.png) · [窄屏报告](media/incremental/realign-qc-mobile.png) | Windows 本地服务开启离线模式，浏览器无外部请求。合成 BAM 的 10 条主读段保留，已比对数从 1 变为 9。验证 390 px 窄屏和 JSON 汇总不含样本名、路径及摘要 | 人工设计的计数变化仅用于测试。未做真实质量评估、系统级断网、安装器、Docker 或 fnOS x86/ARM64 验证 |
+
+操作示例见[断点与资源预算](USER_GUIDE.md#断点与资源预算)。本地 Rust 测试 Windows 114 项、WSL 121 项，Web 18 项。另通过格式、Clippy、前端类型检查及构建。

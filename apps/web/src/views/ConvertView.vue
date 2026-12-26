@@ -46,6 +46,8 @@ const outDir = ref('')
 const outName = ref('')
 const threads = ref(0)
 const resumable = ref(false)
+const keepShards = ref(false)
+const checkpointBytes = computed(() => (file.value?.byte_size ?? 0) * (file.value?.format === 'cram' ? 4 : 2))
 const canResume = computed(() => ['cram_to_bam','bam_to_cram'].includes(kind.value) && file.value?.sort_order === 'coordinate' && file.value.format !== 'sam')
 const createIndex = ref(true)
 const quickcheckAfter = ref(true)
@@ -82,7 +84,7 @@ const eligible = computed(() => files.value.filter((f) => def.value.inputs.inclu
 const file = computed(() => files.value.find((f) => f.id === fileId.value))
 const estimate = computed(() => {
   if (realign.value) return (file.value?.byte_size ?? 0) * (file.value?.format === 'cram' ? 15 : 7)
-    + (refs.value.find(r => r.id === sourceId.value)?.total_bytes ?? 0) + (target.value?.total_bytes ?? 0) + 128 * 1024 ** 2
+    + (refs.value.find(r => r.id === sourceId.value)?.total_bytes ?? 0) + (target.value?.total_bytes ?? 0) * (keepShards.value ? 5 : 1) + 128 * 1024 ** 2
   const factor: Record<string, number> = { cram_to_bam: 3, bam_to_cram: 0.8, to_fastq: file.value?.format === 'cram' ? 5 : 2 }
   return (file.value?.byte_size || 0) * (factor[kind.value] || 0)
 })
@@ -90,7 +92,8 @@ const needsRef = computed(() => def.value.ref === 'required' || (def.value.ref =
 const match = computed(() => detail.value?.matches.find((m) => m.reference_id === (referenceId.value || file.value?.reference_id)))
 
 watch([sourceId, fileId, kind], () => { targetId.value = ''; consent.value = false })
-watch(targetId, () => { consent.value = false })
+watch([targetId, keepShards, threads], () => { consent.value = false })
+watch([fileId, kind], () => { keepShards.value = false })
 watch(kind, () => {
   if (file.value && !def.value.inputs.includes(file.value.format)) fileId.value = ''
   error.value = ''
@@ -127,7 +130,7 @@ async function start() {
       output_dir: outDir.value.trim() || null,
       output_name: outName.value.trim() || null,
       threads: threads.value || null,
-      resumable: canResume.value && resumable.value,
+      resumable: realign.value ? keepShards.value : canResume.value && resumable.value,
       create_index: realign.value || createIndex.value,
       quickcheck_after: realign.value || quickcheckAfter.value,
       client_request_id: requestId(),
@@ -216,26 +219,37 @@ async function start() {
             <input v-model="outName" class="input" :placeholder="t('convert.auto')" />
           </div>
           <div class="field">
-            <label>{{ t('convert.threads') }}</label>
+            <label>{{ realign ? (locale === 'en' ? 'Worker limit' : '工作线程上限') : t('convert.threads') }}</label>
             <select v-model.number="threads" class="select">
               <option :value="0">{{ t('convert.auto') }}</option>
               <option v-for="n in [1, 2, 4, 6, 8, 12, 16]" :key="n" :value="n">{{ n }}</option>
             </select>
           </div>
-          <div v-if="!realign" class="field checks">
+          <div v-if="realign" class="field checks">
+            <label class="row"><input v-model="keepShards" data-test="save-shards" type="checkbox" />{{ locale === 'en' ? 'Save verified batches for recovery' : '保留已校验分段，允许断点恢复' }}</label>
+          </div>
+          <div v-else class="field checks">
             <label class="row"><input v-model="createIndex" type="checkbox" />{{ t('convert.createIndex') }}</label>
             <label v-if="canResume" class="row"><input v-model="resumable" type="checkbox" />{{ locale === 'en' ? 'Keep checkpoints (preview)' : '保留转换断点（预览）' }}</label>
             <label v-if="!canResume || !resumable" class="row"><input v-model="quickcheckAfter" type="checkbox" />{{ t('convert.quickcheckAfter') }}</label>
           </div>
         </div>
 
+        <div v-if="realign" class="stack small">
+          <span class="muted">{{ locale === 'en' ? 'One realignment runs at a time. Available RAM and CPU determine workers, batch size and sort buffers. Low memory can stop a job.' : '每次运行一个重新比对任务。根据可用内存和 CPU 调整线程、批量和排序缓存，内存不足时停止。' }}</span>
+          <div v-if="keepShards" class="notice warn small" role="status">
+            {{ locale === 'en' ? 'Additional private storage in app data' : '应用数据目录另需约' }} {{ bytes(checkpointBytes) }}。
+            {{ locale === 'en' ? 'Partial BAMs contain personal reads. They remain after cancellation or failure. Resume in Jobs to extract reads again and reuse verified alignments. Removed on success or explicit discard.' : '分段 BAM 含个人读段，取消或失败后保留。可在任务中心继续，重新提取读段后复用已校验的比对结果。成功后自动清理，也可手动清除。' }}
+          </div>
+        </div>
         <div v-if="file && estimate" class="notice small">
           {{ realign ? (locale === 'en' ? 'Estimated space including temporary files' : '预计空间（含临时文件）') : (locale === 'en' ? 'Approximate output' : '预计输出') }} ≈ {{ bytes(estimate) }} ·
-          <span v-if="realign">{{ locale === 'en' ? 'Allow additional headroom. Originals retained. Cancelled jobs restart from the beginning.' : '请额外留出余量。保留原件，取消后需从头运行。' }}</span>
+          <span v-if="realign && keepShards">{{ locale === 'en' ? 'Extra checkpoint space in app storage' : '应用数据目录另需断点空间' }} ≈ <b data-test="shard-space">{{ bytes(file.byte_size * (file.format === 'cram' ? 4 : 2)) }}</b> · {{ locale === 'en' ? 'Add both estimates if on the same volume. The unfinished batch restarts on retry.' : '同盘时请合计两项。重试时重新计算未完成的分段。' }}</span>
+          <span v-else-if="realign">{{ locale === 'en' ? 'Allow additional headroom. Originals retained. Cancelled jobs restart from the beginning.' : '请额外留出余量。保留原件，取消后需从头运行。' }}</span>
           <span v-else-if="canResume && resumable">{{ locale === 'en' ? 'Allow another output-sized copy in app storage. Slower full checks. Cancel retains sensitive local segments. Resume or discard in Jobs.' : '应用数据目录还需约一份输出的空间。全量核验较慢。取消后保留含个人数据的本地分段，可在任务中心继续或清除。' }}</span>
           <span v-else>{{ locale === 'en' ? 'Allow extra temporary space. Original retained. Cancel and restart from the beginning.' : '另需临时空间。保留原件，取消后需从头运行。' }}</span>
         </div>
-        <label v-if="realign" class="row small"><input v-model="consent" type="checkbox" />{{ locale === 'en' ? 'I checked the references and have space to create a new BAM.' : '我已核对源和目标参考，并预留了新建 BAM 的空间。' }}</label>
+        <label v-if="realign" class="row small"><input v-model="consent" data-test="confirm-realign" type="checkbox" />{{ locale === 'en' ? 'I checked the references and have space to create a new BAM.' : '我已核对源和目标参考，并预留了新建 BAM 的空间。' }}</label>
         <div v-if="error" class="notice err"><CircleAlert :size="16" />{{ error }}</div>
         <div class="row">
           <span class="small muted" v-if="detail">{{ t('convert.freeSpace') }}: {{ bytes(detail.volume_available) }}</span>
