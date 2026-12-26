@@ -69,7 +69,7 @@ GenomeDock **不检查更新、不上报崩溃、不含广告或第三方分析 
 
 个人变异档案由你手动创建。本地 SQLite 明文保存代号、登记文件与参考的 ID、文件头与元数据摘要、时间、授权状态、收藏目标和笔记。同一账户可访问所有档案，请避免真名并保护 NAS、数据目录和备份。撤销授权暂停档案读取，保留笔记，不限制账户的其他文件功能。删除档案同步删除对应数据库条目，不删除源文件，不保证清除数据库日志、旧备份或其他已打开的页面。
 
-亲子比对只在本机或自管 NAS 处理。逐人授权仅对本次比较生效，涉及未成年人须有合法监护授权。服务端不创建比较历史或持久化报告。选择指数模型后页面会显示逐位点统计，清空或离开后移除。主动导出的 PDF 保存在浏览器下载位置，仍属敏感资料。内置人群频率来自公开汇总。自定义频率库含用户填写的来源和版本，保存在本地服务的 SQLite 中，直至删除。请勿填入个人信息。遗传特征页可跳转到本地基因搜索。经另行同意后只向本地服务请求所选主题的位点分析，返回分型和质量信息。个人预测另行选择，开启后只在本机或自管 NAS 计算该主题的研究估计，切换档案或取消授权后清除页面结果，不创建结果历史。点击文献链接将由浏览器访问外部网站。档案、比对、报告、环形图和科普均未引入新的外部请求。
+亲子比对只在本机或自管 NAS 处理。逐人授权仅对本次比较生效，涉及未成年人须有合法监护授权。服务端不创建比较历史或持久化报告。选择指数模型后页面会显示逐位点统计，清空或离开后移除。主动导出的 PDF 保存在浏览器下载位置，仍属敏感资料。内置人群频率来自公开汇总。自定义频率库含用户填写的来源和版本，保存在本地服务的 SQLite 中，直至删除。请勿填入个人信息。遗传特征页可跳转到本地基因搜索。单项分析经另行同意后只向本地服务请求所选主题的位点分析，返回分型和质量信息。个人预测另行选择，开启后只在本机或自管 NAS 计算该主题的研究估计，切换档案或取消授权后清除页面结果，不创建结果历史。点击文献链接将由浏览器访问外部网站。档案、比对、报告、环形图和科普均未引入新的外部请求。
 
 应用数据目录（Windows：`%LOCALAPPDATA%\io.github.viperboss.genomedock\`；fnOS：应用数据目录；Docker：`/data`）
 中保存数据库、设置、下载状态和 NKN 身份文件。卸载时 Windows 与 fnOS 默认保留这些数据（fnOS 卸载向导可选择删除）；
@@ -122,3 +122,5 @@ project; the maintainers never receive your data.
 Questions: [GitHub Issues](https://github.com/Viper-Boss/GenomeDock/issues).
 
 Profiles, consent timestamps, file and reference IDs, metadata fingerprints, bookmarks and notes are stored in the local unencrypted SQLite database under one account. Deleting a profile leaves originals and backups intact. Pair and trio results are transient unless you explicitly download a sensitive PDF. Trait estimates require a separate opt-in and are computed on the local service without saving result history. These features add no external network requests.
+
+六项综合报告单独授权。浏览器一次请求同一档案的六项本地分析，接收分型、质量和研究估计。浏览器生成的 PDF 省略档案代号、文件路径和原始分型，但研究结果仍可能透露遗传信息。取消会中止浏览器请求、清空预览并阻止迟到结果触发下载，服务端已开始的读取可能继续至结束。清空页面或撤销档案不会删除已下载副本。
