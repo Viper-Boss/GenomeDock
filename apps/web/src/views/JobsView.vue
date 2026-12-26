@@ -154,6 +154,11 @@ async function retry() {
             <span>{{ locale === 'en' ? 'Site matches only. No personal findings.' : '仅统计位点证据，不代表个人携带情况。' }}</span>
             <button v-if="job.result.output_file_id" class="btn sm" @click="router.push('/files?open='+job.result.output_file_id)">{{ locale === 'en' ? 'View output file' : '查看注释文件' }}</button>
           </div>
+          <div v-if="job.kind==='realign' && job.result" class="notice stack small">
+            <b>{{ locale === 'en' ? 'Mapped / primary reads' : '比对成功 / 主读段' }} {{ job.result.mapped_reads.toLocaleString() }} / {{ job.result.primary_reads.toLocaleString() }}</b>
+            <span>{{ locale === 'en' ? 'Unmapped' : '未比对' }} {{ job.result.unmapped_reads.toLocaleString() }} · {{ locale === 'en' ? 'Repeat QC before analysis.' : '分析前请重新质控。' }}</span>
+            <button v-if="job.result.output_file_id" class="btn sm" @click="router.push('/files?open='+job.result.output_file_id)">{{ locale === 'en' ? 'View BAM' : '查看 BAM' }}</button>
+          </div>
           <div v-if="(job.kind==='vcf_normalize' || job.kind==='vcf_liftover') && job.result" class="notice stack small">
             <b>{{ locale === 'en' ? 'Input records' : '输入记录' }} {{ job.result.input_records.toLocaleString() }} · {{ locale === 'en' ? 'Output' : '输出' }} {{ job.result.output_records.toLocaleString() }}</b>
             <span v-if="job.kind === 'vcf_liftover'">
@@ -184,7 +189,7 @@ async function retry() {
             <dt>{{ t('jobs.created') }}</dt><dd>{{ dateTime(job.created_at, locale) }}</dd>
             <dt>{{ t('jobs.elapsed') }}</dt><dd class="num">{{ elapsed(job.started_at, job.finished_at) }}</dd>
             <dt>{{ t('jobs.tools') }}</dt><dd class="small">{{ job.kind.startsWith('clinvar_') ? 'SQLite · ClinVar' : job.result?.tool_id || (job.kind==='vcf_liftover' ? 'Picard · BCFtools' : job.kind==='vcf_stats'||job.kind==='vcf_normalize'||job.kind==='vcf_filter' ? 'bcftools' : job.kind==='sha256' ? 'SHA-256' : 'samtools') }}
-              {{ job.result?.tool_id ? (job.result.engine_version ?? job.result.bcftools) : job.kind.startsWith('vcf_') ? job.tool_versions?.bcftools?.version : job.tool_versions?.samtools?.version }}</dd>
+              {{ job.result?.tool_id ? (job.result.engine_version ?? job.result.minimap2 ?? job.result.bcftools) : job.kind.startsWith('vcf_') ? job.tool_versions?.bcftools?.version : job.tool_versions?.samtools?.version }}</dd>
           </dl>
           <div v-if="job.error_message" class="notice err small"><b>{{ job.error_code }}</b>&nbsp;{{ job.error_message }}</div>
           <template v-if="job.command_summary">

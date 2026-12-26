@@ -108,7 +108,7 @@ export type JobState =
   | 'completed' | 'cancel_requested' | 'cancelling' | 'cancelled' | 'failed' | 'interrupted'
 export type JobKind =
   | 'quickcheck' | 'index' | 'faidx' | 'cram_to_bam' | 'bam_to_cram' | 'to_fastq' | 'bam_to_sam' | 'sam_to_bam'
-  | 'vcf_normalize' | 'vcf_liftover' | 'vcf_stats' | 'vcf_filter' | 'vcf_bgzip' | 'flagstat' | 'stats' | 'coverage' | 'sha256' | 'clinvar_update' | 'clinvar_annotate' | 'clinvar_import' | 'reference_import' | 'extract' | 'tool_run' | 'tool_install'
+  | 'realign' | 'vcf_normalize' | 'vcf_liftover' | 'vcf_stats' | 'vcf_filter' | 'vcf_bgzip' | 'flagstat' | 'stats' | 'coverage' | 'sha256' | 'clinvar_update' | 'clinvar_annotate' | 'clinvar_import' | 'reference_import' | 'extract' | 'tool_run' | 'tool_install'
 export interface Job {
   id: string; kind: JobKind; title: string
   input_file_id: string | null; input_redacted: string | null
@@ -148,7 +148,7 @@ export interface MonitorSample {
 }
 
 export interface EngineInfo { name: string; source: string; version: string | null; detail: string | null; ok: boolean; error: string | null }
-export interface EngineSet { bcftools: EngineInfo; samtools: EngineInfo; bgzip: EngineInfo; tabix: EngineInfo; aria2c: EngineInfo }
+export interface EngineSet { minimap2?: EngineInfo; bcftools: EngineInfo; samtools: EngineInfo; bgzip: EngineInfo; tabix: EngineInfo; aria2c: EngineInfo }
 export interface About {
   name: string; version: string; license: string; copyright: string; source_url: string
   mode: 'desktop' | 'server'; platform: string; engines: EngineSet; schema_version: number

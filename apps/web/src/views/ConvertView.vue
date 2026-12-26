@@ -20,6 +20,7 @@ interface KindDef { kind: JobKind; inputs: string[]; ref: 'required' | 'cram' | 
 const KINDS: KindDef[] = [
   { kind: 'cram_to_bam', inputs: ['cram'], ref: 'required', outputs: '.bam + .bai' },
   { kind: 'bam_to_cram', inputs: ['bam', 'sam'], ref: 'required', outputs: '.cram + .crai' },
+  { kind: 'realign', inputs: ['bam','cram'], ref:'required', outputs: '.realigned.bam + .csi' },
   { kind: 'to_fastq', inputs: ['bam', 'cram', 'sam'], ref: 'cram', outputs: '_R1 / _R2 / _singleton / _other .fastq.gz' },
   { kind: 'bam_to_sam', inputs: ['bam', 'cram'], ref: 'cram', outputs: '.sam' },
   { kind: 'sam_to_bam', inputs: ['sam'], ref: 'none', outputs: '.bam (+ .bai)' },
@@ -35,6 +36,12 @@ const fileSearch = ref('')
 const refs = ref<ReferenceRecord[]>([])
 const fileId = ref<string>((route.query.file as string) || '')
 const referenceId = ref('')
+const realign = computed(() => kind.value === 'realign')
+const targetId = ref('')
+const consent = ref(false)
+const engineReady = computed(() => app.about?.engines.minimap2?.ok && app.about.engines.minimap2.version === '2.31-r1302')
+const sourceId = computed(() => referenceId.value || file.value?.reference_id)
+const target = computed(() => refs.value.find(r => r.id === targetId.value && r.id !== sourceId.value))
 const outDir = ref('')
 const outName = ref('')
 const threads = ref(0)
@@ -74,12 +81,16 @@ onMounted(async () => {
 const eligible = computed(() => files.value.filter((f) => def.value.inputs.includes(f.format)))
 const file = computed(() => files.value.find((f) => f.id === fileId.value))
 const estimate = computed(() => {
+  if (realign.value) return (file.value?.byte_size ?? 0) * (file.value?.format === 'cram' ? 15 : 7)
+    + (refs.value.find(r => r.id === sourceId.value)?.total_bytes ?? 0) + (target.value?.total_bytes ?? 0) + 128 * 1024 ** 2
   const factor: Record<string, number> = { cram_to_bam: 3, bam_to_cram: 0.8, to_fastq: file.value?.format === 'cram' ? 5 : 2 }
   return (file.value?.byte_size || 0) * (factor[kind.value] || 0)
 })
 const needsRef = computed(() => def.value.ref === 'required' || (def.value.ref === 'cram' && file.value?.format === 'cram'))
 const match = computed(() => detail.value?.matches.find((m) => m.reference_id === (referenceId.value || file.value?.reference_id)))
 
+watch([sourceId, fileId, kind], () => { targetId.value = ''; consent.value = false })
+watch(targetId, () => { consent.value = false })
 watch(kind, () => {
   if (file.value && !def.value.inputs.includes(file.value.format)) fileId.value = ''
   error.value = ''
@@ -98,22 +109,27 @@ watch(fileId, async (id) => {
   }
 }, { immediate: true })
 
-const step = computed(() => (!file.value ? 1 : needsRef.value && !(referenceId.value || file.value.reference_id) ? 2 : 3))
+const ready = computed(() => file.value && !busy.value && (!realign.value || (
+  file.value.exists && target.value && match.value?.report.status === 'exact' && match.value.report.md5_verified && engineReady.value && consent.value
+)))
+const step = computed(() => (!file.value ? 1 : needsRef.value && (!sourceId.value || (realign.value && !target.value)) ? 2 : 3))
 
 async function start() {
+  if (!ready.value) return
   busy.value = true
   error.value = ''
   try {
     const j = await api.post<Job>('/api/v1/jobs', {
       kind: kind.value,
       file_id: fileId.value,
-      reference_id: referenceId.value || null,
+      reference_id: (realign.value ? sourceId.value : referenceId.value) || null,
+      ...(realign.value ? { target_reference_id:targetId.value } : {}),
       output_dir: outDir.value.trim() || null,
       output_name: outName.value.trim() || null,
       threads: threads.value || null,
       resumable: canResume.value && resumable.value,
-      create_index: createIndex.value,
-      quickcheck_after: quickcheckAfter.value,
+      create_index: realign.value || createIndex.value,
+      quickcheck_after: realign.value || quickcheckAfter.value,
       client_request_id: requestId(),
     })
     app.toast(t('convert.started'), 'ok')
@@ -161,7 +177,7 @@ async function start() {
         </div>
 
         <div v-if="needsRef" class="field">
-          <label>{{ t('convert.reference') }}</label>
+          <label>{{ realign ? (locale === 'en' ? 'Original reference FASTA' : '原始参考 FASTA') : t('convert.reference') }}</label>
           <select v-model="referenceId" class="select">
             <option value="">{{ t('convert.refAuto') }}{{ file?.reference_id ? ` (${refs.find((r) => r.id === file?.reference_id)?.name ?? ''})` : ' — ' + t('common.none') }}</option>
             <option v-for="r in refs" :key="r.id" :value="r.id">{{ r.name }}</option>
@@ -170,6 +186,21 @@ async function start() {
           <div v-if="match && match.report.status !== 'exact'" class="notice err small"><CircleAlert :size="16" />{{ t('convert.refMismatchTip') }}</div>
           <div v-else-if="match && !match.report.md5_verified" class="notice warn small">{{ t('refs.nameOnly') }} · {{ locale === 'en' ? 'Confirm the original reference before encoding.' : '请先核实测序方使用的原始参考版本。' }}</div>
           <div v-else-if="match" class="notice ok small">{{ t('refs.exact') }} · {{ match.report.md5_verified ? t('refs.md5Verified') : t('refs.nameOnly') }}</div>
+        </div>
+
+        <div v-if="realign" class="field realign">
+          <label for="realign-target">{{ locale === 'en' ? 'Target reference FASTA' : '目标参考 FASTA' }} · {{ locale === 'en' ? 'Experimental' : '实验预览' }}</label>
+          <select id="realign-target" v-model="targetId" class="select" :disabled="!sourceId || busy">
+            <option value="">{{ locale === 'en' ? 'Choose a different verified reference' : '请选择另一份已校验的参考基因组' }}</option>
+            <option v-for="r in refs.filter(r => r.id !== sourceId)" :key="r.id" :value="r.id">{{ r.name }} · {{ r.id.slice(0,8) }}</option>
+          </select>
+          <div v-if="!engineReady" class="notice err small">{{ locale === 'en' ? 'Requires local Minimap2 2.31-r1302.' : '需要本机安装 Minimap2 2.31-r1302。' }}</div>
+          <div v-if="!match?.report.md5_verified" class="hint">{{ locale === 'en' ? 'Each source sequence requires an exact name, length and M5.' : '每条源序列都需名称、长度和 M5 一致，缺少 M5 无法开始。' }}</div>
+          <div class="notice stack small">
+            <b>{{ locale === 'en' ? 'Recover reads → Minimap2 → sorted BAM + CSI' : '恢复读段 → Minimap2 重新比对 → 排序 BAM 与 CSI 索引' }}</b>
+            <span>{{ locale === 'en' ? 'For one sample of short DNA reads (30–1,000 bp), single-end or complete pairs. No chain required. Missing qualities, hard clips or orphan mates stop the job.' : '适用于单样本 DNA 短读段（30–1000 bp），单端或完整双端。无需映射文件。缺质量值、硬剪切或孤立端会停止任务。' }}</span>
+            <span>{{ locale === 'en' ? 'Lost bases cannot be recovered. Read groups are combined. Original tags, duplicate flags and alignments are lost. Repeat QC. Whole genomes can take hours and require substantial memory and private temporary space.' : '无法恢复已丢失的碱基。会合并读组，丢弃原有标签、重复标记和旧比对，请重新质控。全基因组可能耗时数小时，需要大量内存和私密的临时空间。' }}</span>
+          </div>
         </div>
 
         <div class="grid2">
@@ -191,7 +222,7 @@ async function start() {
               <option v-for="n in [1, 2, 4, 6, 8, 12, 16]" :key="n" :value="n">{{ n }}</option>
             </select>
           </div>
-          <div class="field checks">
+          <div v-if="!realign" class="field checks">
             <label class="row"><input v-model="createIndex" type="checkbox" />{{ t('convert.createIndex') }}</label>
             <label v-if="canResume" class="row"><input v-model="resumable" type="checkbox" />{{ locale === 'en' ? 'Keep checkpoints (preview)' : '保留转换断点（预览）' }}</label>
             <label v-if="!canResume || !resumable" class="row"><input v-model="quickcheckAfter" type="checkbox" />{{ t('convert.quickcheckAfter') }}</label>
@@ -199,15 +230,17 @@ async function start() {
         </div>
 
         <div v-if="file && estimate" class="notice small">
-          {{ locale === 'en' ? 'Approximate output' : '预计输出' }} ≈ {{ bytes(estimate) }} ·
-          <span v-if="canResume && resumable">{{ locale === 'en' ? 'Allow another output-sized copy in app storage. Slower full checks. Cancel retains sensitive local segments. Resume or discard in Jobs.' : '应用数据目录还需约一份输出的空间。全量核验较慢。取消后保留含个人数据的本地分段，可在任务中心继续或清除。' }}</span>
+          {{ realign ? (locale === 'en' ? 'Estimated space including temporary files' : '预计空间（含临时文件）') : (locale === 'en' ? 'Approximate output' : '预计输出') }} ≈ {{ bytes(estimate) }} ·
+          <span v-if="realign">{{ locale === 'en' ? 'Allow additional headroom. Originals retained. Cancelled jobs restart from the beginning.' : '请额外留出余量。保留原件，取消后需从头运行。' }}</span>
+          <span v-else-if="canResume && resumable">{{ locale === 'en' ? 'Allow another output-sized copy in app storage. Slower full checks. Cancel retains sensitive local segments. Resume or discard in Jobs.' : '应用数据目录还需约一份输出的空间。全量核验较慢。取消后保留含个人数据的本地分段，可在任务中心继续或清除。' }}</span>
           <span v-else>{{ locale === 'en' ? 'Allow extra temporary space. Original retained. Cancel and restart from the beginning.' : '另需临时空间。保留原件，取消后需从头运行。' }}</span>
         </div>
+        <label v-if="realign" class="row small"><input v-model="consent" type="checkbox" />{{ locale === 'en' ? 'I checked the references and have space to create a new BAM.' : '我已核对源和目标参考，并预留了新建 BAM 的空间。' }}</label>
         <div v-if="error" class="notice err"><CircleAlert :size="16" />{{ error }}</div>
         <div class="row">
           <span class="small muted" v-if="detail">{{ t('convert.freeSpace') }}: {{ bytes(detail.volume_available) }}</span>
           <span class="spacer" />
-          <button class="btn primary" :disabled="!file || busy" @click="start"><Play :size="16" />{{ t('convert.start') }}</button>
+          <button class="btn primary" :disabled="!ready" @click="start"><Play :size="16" />{{ t('convert.start') }}</button>
         </div>
       </section>
 
@@ -219,7 +252,8 @@ async function start() {
           <dt>{{ t('convert.expected') }}</dt><dd class="small">{{ def.outputs }}</dd>
           <dt>{{ t('convert.reference') }}</dt><dd class="small">{{ def.ref === 'none' ? t('common.none') : def.ref === 'cram' ? 'CRAM: ' + t('convert.requiresRef') : t('convert.requiresRef') }}</dd>
         </dl>
-        <div class="notice small">{{ t('convert.notVcfCall') }}</div>
+        <div v-if="realign" class="notice small">{{ locale === 'en' ? 'Only reads in the source can be recovered. The new BAM includes unmapped reads. Check the mapped count in Jobs.' : '只能恢复文件中仍保留的读段。新 BAM 包含未比对读段，请在任务中心查看比对成功数。' }}</div>
+        <div v-else class="notice small">{{ t('convert.notVcfCall') }}</div>
       </aside>
     </div>
     <PathPicker v-if="picking" mode="dir" @pick="(p) => (outDir = p[0] ?? outDir)" @close="picking = false" />

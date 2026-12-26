@@ -27,6 +27,8 @@ beforeEach(async () => {
   vi.clearAllMocks()
   mocks.get.mockImplementation(async (path: string) => path === '/api/v1/references'
     ? [{ id:'source', name:'Source', validation_status:'verified' }, { id:'target', name:'Target', validation_status:'verified' }, { id:'pending', validation_status:'pending' }]
+    : path === '/api/v1/references/chains'
+    ? [{id:'GRCh37_to_GRCh38', from:'GRCh37', to:'GRCh38', ready:false, bytes:285250}]
     : path === '/api/v1/tools/catalog'
     ? { backends:{jvm:{ok:true, version:'17.0'}}, runtimes:[{package:{id:'picard'}, engine:{ok:true}}] }
     : path === '/api/v1/clinvar'
@@ -69,6 +71,35 @@ describe('VCF workbench interactions', () => {
     expect(button('Choose chain').disabled).toBe(false)
     await change(source, 'target')
     expect(button('Choose chain').disabled).toBe(true)
+  })
+  it('permits only explicit public chain download and reuses its ID offline', async () => {
+    button('Lift over VCF').click()
+    await tick()
+    const [source, target] = host.querySelectorAll<HTMLSelectElement>('.transform select')
+    await change(source, 'source')
+    await change(target, 'target')
+    const app = useApp()
+    app.usage = {offline:true} as NonNullable<typeof app.usage>
+    await tick()
+    expect(button('Download and use').disabled).toBe(true)
+    expect(mocks.post).not.toHaveBeenCalled()
+    app.usage.offline = false
+    await tick()
+    mocks.post.mockResolvedValueOnce({id:'GRCh37_to_GRCh38', ready:true})
+    button('Download and use').click()
+    await tick()
+    expect(mocks.post).toHaveBeenCalledWith('/api/v1/references/chains/GRCh37_to_GRCh38', {})
+    app.usage.offline = true
+    await tick()
+    button('Create lifted VCF').click()
+    await tick()
+    expect(mocks.post).toHaveBeenLastCalledWith('/api/v1/jobs', {
+      file_id:'fixture', reference_id:'source', target_reference_id:'target', output_dir:null, client_request_id:'test-id',
+      kind:'vcf_liftover', chain_id:'GRCh37_to_GRCh38',
+    })
+    await change(target, '')
+    await change(target, 'target')
+    expect(button('Create lifted VCF').disabled).toBe(true)
   })
   it('requires explicit assembly and submits local IDs only for annotation', async () => {
     const submit = button('Create annotated copy')

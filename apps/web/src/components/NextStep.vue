@@ -68,7 +68,8 @@ const cram = computed(() => file.value?.format === 'cram')
         <router-link v-else class="btn" :to="{path:'/files',query:{open:file.id}}">{{ l('查看文件详情','View file details') }}</router-link>
       </div>
       <details v-if="align" class="small muted">
-        <summary>{{ l('转换参考版本 · 暂不支持','Change reference assembly · Unavailable') }}</summary>
+        <summary>{{ l('跨参考重新比对 · 实验预览','Realign to another reference · Experimental') }}</summary>
+        <router-link v-if="file" class="btn sm" :to="{path:'/convert',query:{file:file.id,kind:'realign'}}">{{ l('选择目标参考','Choose target reference') }}</router-link>
         {{ l('跨版本须用可恢复的读段重新比对，需额外磁盘和计算时间。修改文件头无法完成迁移。','Realignment needs recoverable reads, extra disk and CPU. Editing a header cannot migrate data.') }}
       </details>
     </template>

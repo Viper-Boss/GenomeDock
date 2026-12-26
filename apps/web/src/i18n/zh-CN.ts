@@ -112,6 +112,7 @@ export default {
     freeSpace: '所在卷可用', estSize: '预计输出（估算）',
   },
   kinds: {
+    realign: '跨参考重新比对',
     vcf_normalize: '变异归一化', vcf_liftover: '转换参考版本',
     vcf_stats: 'VCF 统计', vcf_filter: 'VCF 筛选导出',
     cram_to_bam: 'CRAM → BAM', bam_to_cram: 'BAM → CRAM', to_fastq: '提取 FASTQ', bam_to_sam: 'BAM → SAM', sam_to_bam: 'SAM → BAM',
@@ -120,6 +121,7 @@ export default {
     clinvar_update: '更新 ClinVar', clinvar_annotate: 'VCF 批量注释', clinvar_import: 'ClinVar 本地建库', tool_run: '生信插件', tool_install: '安装工具',
   },
   kindDesc: {
+    realign: '在本机恢复主读段，重新比对到新参考。需要两份已校验的 FASTA，目标总长度上限为 40 亿碱基。',
     vcf_stats: '使用 BCFtools 汇总 VCF 统计。', vcf_filter: '将筛选结果另存为 VCF。',
     cram_to_bam: '把 CRAM 解码为 BAM（体积约增大 2–3 倍）。必须使用当初编码时的参考序列。',
     bam_to_cram: '把 BAM/SAM 压缩为 CRAM，通常可节省 40–60% 空间。',

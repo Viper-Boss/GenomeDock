@@ -83,7 +83,7 @@ const lowWaterGb = computed({
   get: () => (storage.value ? +(storage.value.low_water_bytes / 1024 ** 3).toFixed(1) : 0),
   set: (v: number) => storage.value && (storage.value.low_water_bytes = Math.round(v * 1024 ** 3)),
 })
-const engineList = computed(() => (engines.value ? [engines.value.bcftools, engines.value.samtools, engines.value.bgzip, engines.value.tabix, engines.value.aria2c] : []))
+const engineList = computed(() => (engines.value ? [engines.value.bcftools, engines.value.samtools, ...(engines.value.minimap2 ? [engines.value.minimap2] : []), engines.value.bgzip, engines.value.tabix, engines.value.aria2c] : []))
 async function setLang(l: 'zh-CN' | 'en') {
   setLocale(l)
   await api.put('/api/v1/settings/general', { language: l, theme: app.theme }).catch(() => {})

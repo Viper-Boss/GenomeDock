@@ -116,6 +116,7 @@ const en: Shape<typeof zh> = {
     freeSpace: 'Free on volume', estSize: 'Estimated output',
   },
   kinds: {
+    realign: 'Realign to another reference',
     vcf_normalize: 'Normalize VCF', vcf_liftover: 'Lift over VCF',
     vcf_stats: 'VCF statistics', vcf_filter: 'Filter VCF',
     cram_to_bam: 'CRAM → BAM', bam_to_cram: 'BAM → CRAM', to_fastq: 'Extract FASTQ', bam_to_sam: 'BAM → SAM', sam_to_bam: 'SAM → BAM',
@@ -124,6 +125,7 @@ const en: Shape<typeof zh> = {
     clinvar_update: 'Update ClinVar', clinvar_annotate: 'Annotate VCF', clinvar_import: 'Build ClinVar index', tool_run: 'Tool plugin', tool_install: 'Install tool',
   },
   kindDesc: {
+    realign: 'Recover primary DNA reads locally and align to the new reference. Requires two verified FASTAs. Target limit is 4 billion bases.',
     vcf_stats: 'Summarize a VCF using BCFtools.', vcf_filter: 'Save a filtered VCF copy.',
     cram_to_bam: 'Decode CRAM into BAM (2–3× larger). Needs the exact reference used for encoding.',
     bam_to_cram: 'Compress BAM/SAM into CRAM, typically 40–60% smaller.',
