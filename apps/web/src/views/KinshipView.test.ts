@@ -5,6 +5,7 @@ import KinshipView from './KinshipView.vue'
 import { summary } from '../components/KinshipReport'
 import { i18n } from '../i18n'
 import { fixedPair, parsePanel, template, type Model } from '../components/KinshipModel'
+import { linkageTemplate, parseLinkage, type LinkageInput, type LinkageResult } from '../components/KinshipLinkage'
 import { pdf } from '../components/KinshipPdf'
 import { PDFDocument } from 'pdf-lib'
 
@@ -145,6 +146,32 @@ const gdReport = {
     ibs1: 5,
   })),
 }
+const ldPanel = { ...gd110, population: 'CHB' }
+const ldCore = { ...gd22, population: 'CHB' }
+const ldPair = fixedPair(ldPanel, [ldPanel, ldCore])!
+const ldInput: LinkageInput = {
+  panel_sha256: ldPanel.sha256,
+  population: ldPanel.population,
+  rsids: [ldPanel.markers[0].rsid, ldPanel.markers[1].rsid],
+  counts: [110, 40, 40, 10],
+  source: 'private-test',
+  release: 'private-v1',
+  map_source: 'private-map',
+  recombination: 0.05,
+}
+const ldResult: LinkageResult = {
+  rsids: ldInput.rsids,
+  n: 200,
+  sha256: 'e'.repeat(64),
+  d: -0.0125,
+  d_prime: -0.2,
+  r2: 1 / 225,
+  recombination: 0.05,
+  numerator: 0.15,
+  denominator: 0.1,
+  pi: 1.5,
+}
+const ldReport = { ...gdReport, model: { ...gdModel, population: ldPanel.population, linkage: ldResult } }
 let app: ReturnType<typeof createApp>, host: HTMLDivElement
 const el = (id: string) => host.querySelector<HTMLInputElement>('#kin-' + id)!
 const change = (id: string, value: string) => {
@@ -294,34 +321,37 @@ it('renders two PDF pages for a full 22-autosome trio without exposing private i
     )
   try {
     for (const english of [true, false])
-      for (const mode of ['single', 'multi', 'none', 'gd110']) {
+      for (const mode of ['single', 'multi', 'none', 'gd110', 'linkage']) {
         const enabled = mode !== 'none'
         fake.fillText.mockClear()
         const data = summary(
-          mode === 'gd110'
-            ? gdReport
-            : mode === 'multi'
-              ? expandedData
-              : enabled
-                ? panelData
-                : {
-                    ...trio,
-                    chromosomes: 22,
-                    per_chromosome: [
-                      ...trio.per_chromosome,
-                      ...Array.from({ length: 21 }, (_, index) => ({
-                        chrom: String(index + 2),
-                        comparable: 0,
-                        ibs0: 0,
-                        trio_comparable: 0,
-                        mendel_errors: 0,
-                        known_ibs0: 0,
-                      })),
-                    ],
-                  },
+          mode === 'linkage'
+            ? ldReport
+            : mode === 'gd110'
+              ? gdReport
+              : mode === 'multi'
+                ? expandedData
+                : enabled
+                  ? panelData
+                  : {
+                      ...trio,
+                      chromosomes: 22,
+                      per_chromosome: [
+                        ...trio.per_chromosome,
+                        ...Array.from({ length: 21 }, (_, index) => ({
+                          chrom: String(index + 2),
+                          comparable: 0,
+                          ibs0: 0,
+                          trio_comparable: 0,
+                          mendel_errors: 0,
+                          known_ibs0: 0,
+                        })),
+                      ],
+                    },
           english,
           new Date(),
-          mode === 'gd110' ? fixed : undefined,
+          mode === 'linkage' ? ldPair : mode === 'gd110' ? fixed : undefined,
+          mode === 'linkage' ? ldInput : undefined,
         )
         const blob = await pdf(data)
         const doc = await PDFDocument.load(
@@ -334,13 +364,19 @@ it('renders two PDF pages for a full 22-autosome trio without exposing private i
             }),
           ),
         )
-        expect(doc.getPageCount()).toBe(2)
+        expect(doc.getPageCount()).toBe(mode === 'linkage' ? 3 : 2)
         expect(fake.fillText.mock.calls.map((c) => c[0]).join('')).not.toContain('private-')
         expect(fake.fillText.mock.calls.some((c) => c[0].includes('ISFG'))).toBe(true)
         const page = fake.fillText.mock.calls.map((c) => c[0]).join(' ')
         expect(page.includes('Panel SHA-256')).toBe(enabled)
         if (enabled) {
-          if (mode === 'gd110') {
+          if (mode === 'linkage') {
+            expect(page).toContain('LD SHA-256')
+            expect(page).toContain(english ? 'Joint PI' : '两位点联合 PI')
+            expect(page).toContain('GD22 CPI')
+            expect(page).not.toContain(ldPanel.population)
+            expect(page).not.toContain(ldInput.rsids[0])
+          } else if (mode === 'gd110') {
             expect(page).toContain('GD22 CPI')
             expect(page).toContain('GD22 SHA-256')
             expect(page).toContain('88')
@@ -593,4 +629,86 @@ it('withholds GD22 with identical profiles and rejects substituted or premature 
   expect(
     run({ ...gdModel, subset: undefined, complete: 109, status: 'missing', rows: [] }).model?.metrics,
   ).toHaveLength(0)
+})
+
+it('only enables linkage for a single cohort after validated aggregate input and separate authorization', async () => {
+  mocks.post.mockResolvedValueOnce([gd110, gd22])
+  await click('model')
+  await vi.waitFor(() => expect(el('panel').querySelector('option[value="' + gd110.id + '"]')).toBeTruthy())
+  change('panel', gd110.id)
+  await nextTick()
+  expect(el('ld')).toBeNull()
+  await click('model')
+  mocks.post.mockResolvedValueOnce([ldPanel, ldCore])
+  await click('model')
+  await vi.waitFor(() => expect(el('panel').querySelector('option[value="' + ldPanel.id + '"]')).toBeTruthy())
+  change('panel', ldPanel.id)
+  await nextTick()
+  await click('ld')
+  expect(el('ld-consent').disabled).toBe(true)
+  const file = el('ld-file')
+  Object.defineProperty(file, 'files', {
+    value: [{ name: 'private-input.json', size: 700, text: async () => JSON.stringify(ldInput) }],
+  })
+  file.dispatchEvent(new Event('change'))
+  await vi.waitFor(() => expect(el('ld-consent').disabled).toBe(false))
+  await click('consent-a', 'consent-b', 'adult', 'purpose', 'population-consent', 'model-consent', 'run')
+  expect(mocks.post).toHaveBeenCalledTimes(2)
+  mocks.post.mockResolvedValueOnce(ldReport)
+  await click('ld-consent', 'run')
+  await vi.waitFor(() => expect(el('ld-report')).toBeTruthy())
+  expect(mocks.post).toHaveBeenLastCalledWith(
+    '/api/v1/kinship',
+    expect.objectContaining({ linkage: ldInput, confirm_linkage: true }),
+    expect.any(AbortSignal),
+  )
+  expect(el('ld-report').textContent).toContain('1.5')
+  expect(el('report').textContent).not.toContain('private-')
+  await vi.waitFor(() => expect(el('ld').disabled).toBe(false))
+  await click('ld')
+  expect(el('ld-report')).toBeNull()
+  expect(el('run').disabled).toBe(true)
+})
+it('rejects placeholder data, pooled groups, mismatched counts, unsupported markers and unlicensed payload fields', () => {
+  const parse = (x: unknown) => parseLinkage(JSON.stringify(x), ldPair)
+  expect(parse(ldInput)).toEqual(ldInput)
+  expect(() => parse(linkageTemplate(ldPair))).toThrow()
+  expect(() => linkageTemplate(fixed)).toThrow()
+  for (const patch of [
+    { counts: [110, 41, 39, 10] },
+    { counts: [100, 50, 50, 0] },
+    { population: 'AFR' },
+    { panel_sha256: 'a'.repeat(64) },
+    { rsids: [...ldInput.rsids].reverse() },
+    { rsids: [ldInput.rsids[0], ldPanel.markers[5].rsid] },
+    { source: '' },
+    { recombination: 0.50001 },
+    { recombination: -0.1 },
+    { sample: 'private' },
+  ])
+    expect(() => parse({ ...ldInput, ...patch })).toThrow()
+})
+it('checks linkage metrics, only with full-panel and subset QC, and never changes the GD22 total', () => {
+  const joint = summary(ldReport, true, new Date(), ldPair, ldInput)
+  expect(joint.model?.metrics).toEqual(summary(gdReport, true, new Date(), fixed).model?.metrics)
+  expect(joint.linkage?.metrics[0]).toEqual(['Joint PI', '1.5'])
+  expect(() => summary(ldReport, true, new Date(), ldPair)).toThrow()
+  for (const patch of [
+    { sha256: 'private' },
+    { n: 201 },
+    { d: 0 },
+    { d_prime: 0.2 },
+    { r2: 0 },
+    { pi: 1.6 },
+    { recombination: 0.1 },
+  ]) {
+    const unsafe = { ...ldReport, model: { ...ldReport.model, linkage: { ...ldResult, ...patch } } }
+    expect(() => summary(unsafe, true, new Date(), ldPair, ldInput)).toThrow()
+  }
+  const fail = { ...ldReport.model, subset: undefined, subset_status: 'identical' as const }
+  expect(() => summary({ ...ldReport, model: fail }, true, new Date(), ldPair, ldInput)).toThrow()
+  expect(
+    summary({ ...ldReport, model: { ...fail, linkage: undefined } }, true, new Date(), ldPair, ldInput).linkage
+      ?.metrics,
+  ).toEqual([])
 })

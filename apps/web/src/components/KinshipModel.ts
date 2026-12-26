@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import type { LinkageResult } from './KinshipLinkage'
 interface Marker {
   rsid: string
   chromosome: number
@@ -124,6 +125,7 @@ export function fixedPair(full: Panel, library: Panel[]): FixedPair | undefined 
 }
 type Status = 'ok' | 'individual_only' | 'missing' | 'mismatch' | 'identical' | 'incompatible' | 'insufficient'
 export interface Model extends Omit<Panel, 'markers' | 'builtin'> {
+  linkage?: LinkageResult
   subset?: Subset
   subset_status?: 'identical'
   multiple_per_chromosome: boolean

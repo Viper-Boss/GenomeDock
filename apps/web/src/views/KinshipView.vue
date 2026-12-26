@@ -6,6 +6,8 @@ import { Download, ShieldCheck, Play, Eraser, UsersRound } from 'lucide-vue-next
 import { api, ApiError } from '../api/client'
 import type { FileRecord, ReferenceRecord } from '../api/types'
 import { summary, type Comparison } from '../components/KinshipReport'
+import KinshipLinkage from '../components/KinshipLinkage.vue'
+import { permitsLinkage, type LinkageInput } from '../components/KinshipLinkage'
 import FrequencyLibrary from '../components/FrequencyLibrary.vue'
 import { sharesChromosome, type Panel, type FixedPair } from '../components/KinshipModel'
 
@@ -22,7 +24,17 @@ const consent = ref([false, false, false]),
 const modelEnabled = ref(false)
 const panel = ref<Panel>()
 const fixed = ref<FixedPair>()
+const linked = ref(false),
+  linkConsent = ref(false)
+const linkage = ref<LinkageInput>()
+function setLinkage(data?: LinkageInput) {
+  linkage.value = data
+  linkConsent.value = false
+}
+watch(linked, () => setLinkage(), { flush: 'sync' })
 function selectPanel(p?: Panel, pair?: FixedPair) {
+  linked.value = false
+  setLinkage()
   panel.value = p
   fixed.value = pair
 }
@@ -39,9 +51,11 @@ const loading = ref(false),
   saving = ref(false)
 const failure = ref(''),
   pdfFailure = ref(false)
-const result = ref<{ data: Comparison; date: Date; fixed?: FixedPair }>()
+const result = ref<{ data: Comparison; date: Date; fixed?: FixedPair; linkage?: LinkageInput }>()
 const report = computed(
-  () => result.value && summary(result.value.data, locale.value === 'en', result.value.date, result.value.fixed),
+  () =>
+    result.value &&
+    summary(result.value.data, locale.value === 'en', result.value.date, result.value.fixed, result.value.linkage),
 )
 const ready = computed(
   () =>
@@ -53,6 +67,7 @@ const ready = computed(
       selected.value.every((id, i) => !id || consent.value[i]) &&
       (minor.value === 'none' || (minor.value === 'child' && guardian.value)) &&
       purpose.value &&
+      (!linked.value || (permitsLinkage(fixed.value) && linkage.value && linkConsent.value)) &&
       (!modelEnabled.value || (panel.value && modelConsent.value && populationConsent.value))
     ),
 )
@@ -72,6 +87,7 @@ function revoke() {
   minor.value = ''
   guardian.value = false
   purpose.value = false
+  linkConsent.value = false
   modelConsent.value = false
   populationConsent.value = false
   invalidate()
@@ -90,7 +106,7 @@ watch(
   },
   { flush: 'sync' },
 )
-watch([selected, reference, modelEnabled, panel], revoke, { deep: true, flush: 'sync' })
+watch([selected, reference, modelEnabled, panel, linked, linkage], revoke, { deep: true, flush: 'sync' })
 watch(
   minor,
   () => {
@@ -98,7 +114,7 @@ watch(
   },
   { flush: 'sync' },
 )
-watch([consent, minor, guardian, purpose, modelConsent, populationConsent], invalidate, {
+watch([consent, minor, guardian, purpose, modelConsent, populationConsent, linkConsent], invalidate, {
   deep: true,
   flush: 'sync',
 })
@@ -158,6 +174,7 @@ async function run() {
         ...(third_id ? { third_id, consent_third: consent.value[2] } : {}),
         minor: minor.value === 'none' ? 'none' : 'authorized',
         research_only: purpose.value,
+        ...(linked.value && linkage.value ? { linkage: linkage.value, confirm_linkage: linkConsent.value } : {}),
         ...(modelEnabled.value && panel.value
           ? { panel_id: panel.value.id, confirm_model: modelConsent.value && populationConsent.value }
           : {}),
@@ -194,8 +211,8 @@ async function run() {
           )))
     )
       throw new Error()
-    summary(data, false, date, fixed.value)
-    result.value = { data, date, fixed: fixed.value }
+    summary(data, false, date, fixed.value, linkage.value)
+    result.value = { data, date, fixed: fixed.value, linkage: linkage.value }
     await nextTick()
     if (ticket === generation) document.getElementById('kin-report')?.focus()
   } catch (e) {
@@ -345,6 +362,34 @@ async function download() {
               }}
             </div>
             <FrequencyLibrary :disabled="busy || saving" @select="selectPanel" />
+            <template v-if="fixed">
+              <template v-if="permitsLinkage(fixed)">
+                <label class="check">
+                  <input id="kin-ld" v-model="linked" type="checkbox" :disabled="busy || saving" />
+                  {{
+                    l(
+                      '两位点连锁研究（LD 与重组率，可选）',
+                      'Two-locus linkage study (LD and recombination, optional)',
+                    )
+                  }}
+                </label>
+                <KinshipLinkage
+                  v-if="linked"
+                  :key="fixed.full.id"
+                  :pair="fixed"
+                  :disabled="busy || saving"
+                  @change="setLinkage"
+                />
+              </template>
+              <div class="muted small" v-else>
+                {{
+                  l(
+                    '两位点连锁研究仅适用于 GD110 单个人群，合并人群不支持。',
+                    'Linkage requires a single GD110 cohort. Pooled populations are unsupported.',
+                  )
+                }}
+              </div>
+            </template>
           </template>
         </template>
       </section>
@@ -417,6 +462,15 @@ async function download() {
                         '我同意使用简化模型。假设位点独立、随机婚配、替代家长无亲缘关系。未考虑突变、分型错误和人群分层。指数不能作为亲子概率。',
                         'I agree to the simplified model assuming independent markers, random mating and an unrelated alternative parent. Mutation, calling error and population structure are unmodeled. Indices are not parentage probabilities.',
                       )
+              }}
+            </label>
+            <label class="check" v-if="linked">
+              <input id="kin-ld-consent" type="checkbox" :disabled="!linkage" v-model="linkConsent" />
+              {{
+                l(
+                  '已获许可并核实相同人群、样本、位点与图谱来源，同意采用双亲相同重组率的简化模型。联合 PI 独立解读。',
+                  'I have permission and verified the cohort, sample set, loci and map sources. I accept a shared parental recombination fraction and will interpret joint PI separately.',
+                )
               }}
             </label>
           </template>
@@ -500,6 +554,18 @@ async function download() {
             )
           }}</small>
         </details>
+      </section>
+      <section class="model-card stack" v-if="report.linkage" id="kin-ld-report">
+        <h3>{{ report.linkage.title }}</h3>
+        <strong class="notice warn">{{ report.linkage.warning }}</strong>
+        <div v-if="report.linkage.metrics.length" class="counts">
+          <div v-for="[name, value] in report.linkage.metrics" :key="name">
+            <span>{{ name }}</span
+            ><b>{{ value }}</b>
+          </div>
+        </div>
+        <div v-for="line in report.linkage.notes" :key="line" class="small">{{ line }}</div>
+        <code v-if="report.linkage.sha256">LD SHA-256 {{ report.linkage.sha256 }}</code>
       </section>
       <template v-for="(counts, i) in [report.counts, report.trioCounts]" :key="i">
         <template v-if="counts.length">

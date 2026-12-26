@@ -20,6 +20,7 @@ use tokio::{
     process::{Child, ChildStdout, Command},
 };
 
+mod linkage;
 mod model;
 #[cfg(test)]
 mod tests;
@@ -48,6 +49,9 @@ pub struct Request {
     panel_id: Option<String>,
     #[serde(default)]
     confirm_model: bool,
+    linkage: Option<linkage::Input>,
+    #[serde(default)]
+    confirm_linkage: bool,
 }
 
 fn invalid() -> AppError {
@@ -68,6 +72,8 @@ impl Request {
             || !self.consent_right
             || !self.research_only
             || self.panel_id.is_some() != self.confirm_model
+            || self.linkage.is_some() != self.confirm_linkage
+            || (self.confirm_linkage && !self.confirm_model)
             || matches!(self.minor, Minor::Unauthorized)
             || (self.third_id.is_some() && !self.consent_third)
         {
@@ -400,7 +406,13 @@ async fn scan(
     Ok(out)
 }
 
-async fn analyze(app: &App, ids: &[&str], reference_id: &str, panel_id: Option<&str>) -> AppResult<Value> {
+async fn analyze(
+    app: &App,
+    ids: &[&str],
+    reference_id: &str,
+    panel_id: Option<&str>,
+    linkage: Option<&linkage::Input>,
+) -> AppResult<Value> {
     let reference = references::get(app, reference_id).await?;
     if reference.validation_status != ValidationStatus::Verified {
         return Err(mismatch());
@@ -419,7 +431,7 @@ async fn analyze(app: &App, ids: &[&str], reference_id: &str, panel_id: Option<&
     } else {
         None
     };
-    let mut evidence = model::Evidence::for_panel(panel.as_ref())?;
+    let mut evidence = model::Evidence::for_panel(panel.as_ref(), linkage)?;
     let engine = crate::vcf::engine(app).await?;
     let mut samples = Vec::new();
     let mut paths = Vec::new();
@@ -488,7 +500,13 @@ async fn analyze(app: &App, ids: &[&str], reference_id: &str, panel_id: Option<&
 pub async fn compare(app: &App, req: Request) -> AppResult<Value> {
     let ids = req.consent()?;
     let _slot = SLOTS.try_acquire().map_err(|_| AppError::new(ErrorCode::Conflict))?;
-    let scan = analyze(app, &ids, &req.reference_id, req.panel_id.as_deref());
+    let scan = analyze(
+        app,
+        &ids,
+        &req.reference_id,
+        req.panel_id.as_deref(),
+        req.linkage.as_ref(),
+    );
     tokio::select! {
         _ = app.shutdown.cancelled() => Err(AppError::new(ErrorCode::JobInterrupted)),
         res = tokio::time::timeout(Duration::from_secs(180), scan) =>
