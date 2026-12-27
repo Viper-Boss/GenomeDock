@@ -18,10 +18,32 @@ export class ApiError extends Error {
 let base = ''
 let token: string | null = null
 let ready: Promise<void> | null = null
-const unauthorizedHandlers: (() => void)[] = []
+const unauthorizedHandlers = new Set<() => void>()
+let sessionEpoch = 0
+
+// Ignore both successes and errors from an older browser session.
+export function invalidateSession() {
+  sessionEpoch++
+}
+
+function checkSession(epoch: number) {
+  if (sessionEpoch !== epoch) {
+    throw new ApiError(401, {
+      code: 'SESSION_ENDED',
+      message_zh: '会话已结束',
+      message_en: 'This session has ended',
+      retryable: false,
+    })
+  }
+}
+
+function unauthorized() {
+  unauthorizedHandlers.forEach((handler) => handler())
+}
 
 export function onUnauthorized(fn: () => void) {
-  unauthorizedHandlers.push(fn)
+  unauthorizedHandlers.add(fn)
+  return () => unauthorizedHandlers.delete(fn)
 }
 
 export function init(): Promise<void> {
@@ -45,8 +67,12 @@ function headers(json: boolean): Record<string, string> {
 }
 
 export async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const epoch = sessionEpoch
   await init()
+  checkSession(epoch)
   let res: Response
+  let text = ''
+
   try {
     res = await fetch(base + path, {
       method,
@@ -55,17 +81,19 @@ export async function request<T>(method: string, path: string, body?: unknown, s
       body: body === undefined ? undefined : JSON.stringify(body),
       credentials: 'same-origin',
     })
-  } catch (e) {
+    checkSession(epoch)
+    if (res.status === 401 && !path.startsWith('/api/v1/auth/')) unauthorized()
+    text = await res.text()
+  } catch {
+    checkSession(epoch)
     throw new ApiError(0, {
       code: 'OFFLINE',
       message_zh: '无法连接到 GenomeDock 服务',
       message_en: 'Cannot reach the GenomeDock service',
       retryable: true,
-      detail: String(e),
     })
   }
-  const text = await res.text()
-  if (res.status === 401 && !path.startsWith('/api/v1/auth/')) unauthorizedHandlers.forEach((f) => f())
+  checkSession(epoch)
   let data: unknown = null
   if (text) {
     try {
@@ -76,7 +104,10 @@ export async function request<T>(method: string, path: string, body?: unknown, s
         message_zh: '服务返回了无法解析的响应',
         message_en: 'The service returned an unreadable response',
         retryable: !res.ok,
-        detail: text.slice(0, 300),
+        // Legacy API versions used a few fixed English errors. Arbitrary
+        // proxy bodies and exception strings can include paths or cookies.
+        detail: !res.ok && /^Failed to (?:remove|start|cancel|pause|resume|retry) download[.]?$/u.test(text.trim())
+          ? text.trim() : undefined,
       })
     }
   }
@@ -89,13 +120,21 @@ export async function request<T>(method: string, path: string, body?: unknown, s
 }
 
 export async function requestText(path: string): Promise<string> {
+  const epoch = sessionEpoch
   await init()
-  const res = await fetch(base + path, {
-    method: 'GET',
-    headers: headers(false),
-    credentials: 'same-origin',
-  })
-  if (res.status === 401 && !path.startsWith('/api/v1/auth/')) unauthorizedHandlers.forEach((f) => f())
+  checkSession(epoch)
+  let res: Response
+  try {
+    res = await fetch(base + path, {
+      method: 'GET',
+      headers: headers(false),
+      credentials: 'same-origin',
+    })
+  } catch {
+    throw new ApiError(0, {code: 'OFFLINE', message_zh: '无法加载报告内容', message_en: 'Failed to load report content', retryable: true})
+  }
+  checkSession(epoch)
+  if (res.status === 401 && !path.startsWith('/api/v1/auth/')) unauthorized()
   if (!res.ok) {
     throw new ApiError(res.status, {
       code: 'HTTP_' + res.status,
@@ -104,11 +143,13 @@ export async function requestText(path: string): Promise<string> {
       retryable: false,
     })
   }
-  return await res.text()
+  const text = await res.text()
+  checkSession(epoch)
+  return text
 }
 
 export const api = {
-  get: <T>(p: string) => request<T>('GET', p),
+  get: <T>(p: string, signal?: AbortSignal) => request<T>('GET', p, undefined, signal),
   getText: (p: string) => requestText(p),
   post: <T>(p: string, b: unknown = {}, signal?: AbortSignal) => request<T>('POST', p, b, signal),
   put: <T>(p: string, b: unknown) => request<T>('PUT', p, b),
@@ -128,6 +169,7 @@ export type ServerEvent = { type: string; data: any }
 /** Server-sent events over fetch (so the bearer token can be sent). */
 export function subscribeEvents(onEvent: (e: ServerEvent) => void, onState?: (connected: boolean) => void): () => void {
   let stopped = false
+  let wake: (() => void) | undefined
   let ctrl: AbortController | null = null
   let delay = 1000
   const loop = async () => {
@@ -136,18 +178,26 @@ export function subscribeEvents(onEvent: (e: ServerEvent) => void, onState?: (co
       ctrl = new AbortController()
       try {
         const res = await fetch(base + '/api/v1/events', { headers: headers(false), credentials: 'same-origin', signal: ctrl.signal })
+        if (stopped) return
+        if (res.status === 401) {
+          stopped = true
+          onState?.(false)
+          unauthorized()
+          return
+        }
         if (!res.ok || !res.body) throw new Error('HTTP ' + res.status)
         onState?.(true)
         delay = 1000
         const reader = res.body.getReader()
         const dec = new TextDecoder()
         let buf = ''
-        for (;;) {
+        while (!stopped) {
           const { value, done } = await reader.read()
+          if (stopped) return
           if (done) break
           buf += dec.decode(value, { stream: true })
           let idx
-          while ((idx = buf.indexOf('\n\n')) >= 0) {
+          while (!stopped && (idx = buf.indexOf('\n\n')) >= 0) {
             const chunk = buf.slice(0, idx)
             buf = buf.slice(idx + 2)
             const data = chunk
@@ -167,9 +217,17 @@ export function subscribeEvents(onEvent: (e: ServerEvent) => void, onState?: (co
       } catch {
         /* reconnect below */
       }
+      if (stopped) return
       onState?.(false)
-      if (stopped) break
-      await new Promise((r) => setTimeout(r, delay))
+      if (stopped) return
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, delay)
+        wake = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+      })
+      wake = undefined
       delay = Math.min(delay * 2, 15000)
     }
   }
@@ -177,6 +235,7 @@ export function subscribeEvents(onEvent: (e: ServerEvent) => void, onState?: (co
   return () => {
     stopped = true
     ctrl?.abort()
+    wake?.()
   }
 }
 

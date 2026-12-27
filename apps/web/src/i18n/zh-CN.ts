@@ -47,6 +47,7 @@ export default {
     localOnly: '本地运行，不上传私人数据',
   },
   nav: {
+    gaps: '覆盖盲区', watch: '收藏复查', annual: '年度回顾',
     personal: '我的基因组', delivery: '交付验收', locus: '位点证据', changes: '证据变化',
     profiles: '个人变异档案', kinship: '亲子比对', traits: '遗传特征',
     dashboard: '首页', files: '基因组文件', convert: '格式转换', references: '参考基因组',
@@ -114,6 +115,9 @@ export default {
     freeSpace: '所在卷可用', estSize: '预计输出（估算）',
   },
   kinds: {
+    pack_verify: '归档复查',
+    instrument_zip: '测序仪原始目录 → ZIP',
+    reads_pack: 'FASTQ 归档与压缩', reads_zip: 'FASTQ → ZIP 归档', reads_cram: 'FASTQ → CRAM 压缩',
     realign: '跨参考重新比对',
     vcf_normalize: '变异归一化', vcf_liftover: '转换参考版本',
     vcf_stats: 'VCF 统计', vcf_filter: 'VCF 筛选导出',

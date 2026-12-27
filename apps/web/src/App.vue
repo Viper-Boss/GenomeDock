@@ -35,9 +35,14 @@ watch(menu, async (opened) => {
 const vol = ref<{ total: number | null; avail: number | null }>({ total: null, avail: null })
 
 async function loadVolume() {
-  if (!app.auth?.authenticated) return
+  const session = app.auth
+  if (!session?.authenticated) {
+    vol.value = { total: null, avail: null }
+    return
+  }
   try {
     const d = await api.get<Dashboard>('/api/v1/dashboard')
+    if (app.auth !== session) return
     vol.value = { total: d.volume_total, avail: d.volume_available }
   } catch {
     /* ignore */
@@ -48,8 +53,8 @@ watch(() => [route.path, live.filesTick, app.auth?.authenticated], loadVolume, {
 
 <template>
   <Toasts />
-  <router-view v-if="bare" />
-  <div v-else class="shell" @keydown.esc="menu = false">
+  <router-view v-if="bare && (route.meta.public || app.auth?.authenticated)" />
+  <div v-else-if="app.auth?.authenticated" class="shell" @keydown.esc="menu = false">
     <Sidebar :volume-total="vol.total" :volume-available="vol.avail" :open="menu" @navigate="menu = false" />
     <div v-if="menu" class="scrim" @click="menu = false" />
     <main class="main" :inert="menu">

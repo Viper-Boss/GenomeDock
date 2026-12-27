@@ -1,0 +1,1080 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<script setup lang="ts">
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
+import {
+  ArrowRight,
+  Check,
+  Dna,
+  FileArchive,
+  FileText,
+  FolderOpen,
+  HardDrive,
+  Library,
+  Play,
+  Search,
+  ShieldCheck,
+} from 'lucide-vue-next'
+import { api, requestId, type ApiError } from '../api/client'
+import { searchError, useFileSearch } from '../api/fileSearch'
+import type { EngineSet, FileDetail, FileRecord, Job, ReferenceRecord } from '../api/types'
+import { useApp } from '../stores/app'
+import { useLive } from '../stores/live'
+import { bytes, num } from '../utils/format'
+import PathPicker from './PathPicker.vue'
+
+const props = defineProps<{ initialFile?: string }>()
+const { t, locale } = useI18n()
+const en = computed(() => locale.value === 'en')
+const app = useApp()
+const live = useLive()
+const router = useRouter()
+const mode = ref<'reads_zip' | 'reads_cram'>('reads_zip')
+const cram = computed(() => mode.value === 'reads_cram')
+const layout = ref<'single' | 'paired' | ''>('')
+const paired = computed(() => layout.value === 'paired')
+const first = ref<FileRecord | null>(null)
+const second = ref<FileRecord | null>(null)
+const term = ref('')
+const beginSearch = useFileSearch(term)
+const matches = ref<FileRecord[]>([])
+const limited = ref(false)
+const loading = ref(false)
+const searchFailed = ref(false)
+const stale = ref(false)
+const initialLoading = ref(false)
+const checking = ref(false)
+const importing = ref(false)
+const registering = ref(false)
+const importNote = ref('')
+const reveal = ref(false)
+const references = ref<ReferenceRecord[]>([])
+const refsFailed = ref(false)
+const loadingRefs = ref(true)
+const referenceId = ref('')
+const reference = computed(() => references.value.find((r) => r.id === referenceId.value))
+const engines = ref<EngineSet | null>(null)
+const enginesReady = computed(
+  () =>
+    engines.value?.minimap2?.ok &&
+    engines.value.minimap2.version === '2.31-r1302' &&
+    engines.value.samtools?.ok,
+)
+const toolIssue = computed(() => {
+  if (!engines.value) return en.value ? 'Tool status unavailable' : '尚未确认工具状态'
+  if (!engines.value.minimap2?.ok) return en.value ? 'Minimap2 unavailable' : 'Minimap2 不可用'
+  if (engines.value.minimap2.version !== '2.31-r1302')
+    return en.value ? 'Minimap2 version mismatch' : 'Minimap2 版本不符'
+  return en.value ? 'samtools unavailable' : 'samtools 不可用'
+})
+const threads = ref(0)
+const directory = ref('')
+const picking = ref(false)
+const names = ref({ reads_zip: '', reads_cram: '' })
+const consent = ref(false)
+const busy = ref(false)
+const errorCode = ref('')
+let requestKey = ''
+let alive = true
+let visible = true
+let refsVersion = 0
+let engineVersion = 0
+let fileVersion = 0
+let checkVersion = 0
+onBeforeUnmount(() => {
+  alive = false
+})
+onDeactivated(() => {
+  visible = false
+  reveal.value = false
+  consent.value = false
+})
+onActivated(() => {
+  visible = true
+})
+
+function usable(f: FileRecord) {
+  return f.exists && f.byte_size > 0 && (f.format === 'fastq' || f.format === 'fastq_gz')
+}
+function same(a: FileRecord | null, b: FileRecord | null) {
+  return !!a && !!b && (a.id === b.id || (!!a.path && a.path === b.path))
+}
+const options = computed(() => {
+  const selected = [first.value, second.value].filter((f): f is FileRecord => !!f)
+  return [...new Map([...matches.value, ...selected].map((f) => [f.id, f])).values()]
+})
+// Distinguish identical file names without exposing paths by default. Include only
+// enough parent directories to disambiguate when explicitly requested.
+const duplicates = computed(() => {
+  const groups = new Map<string, FileRecord[]>()
+  for (const file of options.value) {
+    const group = groups.get(file.display_name) ?? []
+    group.push(file)
+    groups.set(file.display_name, group)
+  }
+  const result = new Map<string, string>()
+  for (const group of groups.values()) {
+    if (group.length < 2) continue
+    group.sort((a, b) => a.id.localeCompare(b.id))
+    const dirs = group.map((file) => file.path?.split(/[\\/]/).filter(Boolean).slice(0, -1) ?? [])
+    group.forEach((file, i) => {
+      let label = '#' + (i + 1)
+      if (reveal.value) {
+        const parts = dirs[i]
+        let depth = 1
+        while (
+          depth < parts.length &&
+          dirs.some((other, j) => i !== j && other.slice(-depth).join('/') === parts.slice(-depth).join('/'))
+        )
+          depth++
+        label += ' · …/' + parts.slice(-depth).join('/')
+      }
+      result.set(file.id, label)
+    })
+  }
+  return result
+})
+function fileLabel(f: FileRecord) {
+  const marker = duplicates.value.get(f.id)
+  return [marker, f.display_name, bytes(f.byte_size)].filter(Boolean).join(' · ')
+}
+function choose(e: Event, slot: 'first' | 'second') {
+  const file = options.value.find((f) => f.id === (e.target as HTMLSelectElement).value) ?? null
+  if (slot === 'first') first.value = file
+  else second.value = file
+  stale.value = false
+}
+function clearInputs() {
+  first.value = null
+  second.value = null
+  stale.value = false
+  importNote.value = ''
+  reveal.value = false
+}
+async function search() {
+  const { list, signal } = beginSearch()
+  loading.value = true
+  searchFailed.value = false
+  limited.value = false
+  matches.value = []
+  try {
+    const pages = await Promise.all(['fastq', 'fastq_gz'].map((format) => list({ format, page_size: 200 })))
+    if (signal.aborted) return
+    matches.value = pages.flatMap((p) => p.items).filter(usable)
+    limited.value = pages.some((p) => p.total > p.items.length)
+  } catch {
+    if (!signal.aborted) searchFailed.value = true
+  } finally {
+    if (!signal.aborted) loading.value = false
+  }
+}
+watch(term, (_, __, cleanup) => {
+  reveal.value = false
+  matches.value = []
+  loading.value = true
+  searchFailed.value = false
+  clearTimeout(debounce)
+  debounce = window.setTimeout(search, 250)
+  cleanup(() => clearTimeout(debounce))
+})
+let debounce: number | undefined
+function submitSearch() {
+  clearTimeout(debounce)
+  search()
+}
+async function register(paths: string[]) {
+  if (!paths.length || registering.value || !alive) return
+  if (paths.length > 2 || paths.some((path) => !/\.(?:fastq|fq)(?:\.gz)?$/i.test(path))) {
+    importNote.value = en.value
+      ? 'Choose one or two FASTQ/FQ files, optionally gzipped.'
+      : '请选择一到两份 FASTQ、FQ 或其 .gz 文件。'
+    return
+  }
+  registering.value = true
+  importNote.value = ''
+  try {
+    const data = await api.post<{ registered: FileRecord[]; errors: unknown[] }>('/api/v1/files/register', {
+      paths,
+    })
+    if (!alive) return
+    const available = [...new Map(data.registered.filter(usable).map((file) => [file.id, file])).values()]
+    const count = available.length
+    const skipped = paths.length - count
+    importNote.value = en.value
+      ? `Available FASTQ files: ${count}. Unavailable: ${skipped}. Check the selection below.`
+      : `可用 FASTQ 文件 ${count} 份，不可用 ${skipped} 份，请核对下方选择。`
+    if (
+      !first.value &&
+      !initialLoading.value &&
+      count === 1 &&
+      paths.length === 1 &&
+      !same(available[0], second.value)
+    ) {
+      first.value = available[0]
+      stale.value = false
+    }
+    if (term.value) term.value = ''
+    else submitSearch()
+  } catch {
+    if (alive)
+      importNote.value = en.value
+        ? 'Registration not confirmed. Check the file library.'
+        : '无法确认登记结果，请检查文件库。'
+  } finally {
+    if (alive) registering.value = false
+  }
+}
+async function prefill(id: string) {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
+    stale.value = true
+    return
+  }
+  const version = ++fileVersion
+  initialLoading.value = true
+  try {
+    const { file } = await api.get<FileDetail>('/api/v1/files/' + id)
+    if (!alive || version !== fileVersion) return
+    if (file.id === id && usable(file)) first.value = file
+    else stale.value = true
+  } catch {
+    if (alive && version === fileVersion) stale.value = true
+  } finally {
+    if (alive && version === fileVersion) initialLoading.value = false
+  }
+}
+async function loadReferences() {
+  const version = ++refsVersion
+  refsFailed.value = false
+  loadingRefs.value = true
+  references.value = []
+  try {
+    const records = await api.get<ReferenceRecord[]>('/api/v1/references')
+    if (alive && refsVersion === version)
+      references.value = records.filter((r) => r.validation_status === 'verified')
+  } catch {
+    if (alive && refsVersion === version) refsFailed.value = true
+  } finally {
+    if (alive && refsVersion === version) loadingRefs.value = false
+  }
+}
+async function loadEngines() {
+  const version = ++engineVersion
+  engines.value = null
+  try {
+    const data = await api.get<EngineSet>('/api/v1/engines')
+    if (alive && engineVersion === version) engines.value = data
+  } catch {
+    /* Fail closed. ZIP does not require alignment tools. */
+  }
+}
+onMounted(() => {
+  if (props.initialFile) prefill(props.initialFile)
+  search()
+  loadReferences()
+})
+watch(
+  () => live.filesTick,
+  async () => {
+    if (initialLoading.value && props.initialFile) prefill(props.initialFile)
+    submitSearch()
+    if (!first.value && !second.value) return
+    const version = ++checkVersion
+    checking.value = true
+    await Promise.all(
+      [first, second].map(async (slot) => {
+        const picked = slot.value
+        if (!picked) return
+        try {
+          const { file } = await api.get<FileDetail>('/api/v1/files/' + encodeURIComponent(picked.id))
+          if (
+            usable(file) &&
+            file.id === picked.id &&
+            file.format === picked.format &&
+            file.byte_size === picked.byte_size &&
+            file.mtime === picked.mtime &&
+            file.path === picked.path
+          )
+            return
+        } catch {
+          /* Missing or revoked files cannot be submitted. */
+        }
+        if (alive && version === checkVersion && slot.value === picked) {
+          slot.value = null
+          stale.value = true
+        }
+      }),
+    )
+    if (alive && version === checkVersion) checking.value = false
+  },
+)
+watch(() => live.refsTick, loadReferences)
+watch([cram, () => live.enginesTick], () => {
+  if (cram.value) loadEngines()
+})
+watch(layout, () => {
+  second.value = null
+})
+
+const selected = computed(() =>
+  [first.value, paired.value ? second.value : null].filter((f): f is FileRecord => !!f),
+)
+const complete = computed(
+  () =>
+    !!layout.value &&
+    !!first.value &&
+    (!paired.value || (!!second.value && !same(first.value, second.value))),
+)
+const total = computed(() => selected.value.reduce((sum, f) => sum + f.byte_size, 0))
+const estimate = computed(() => {
+  if (!complete.value) return null
+  if (!cram.value) return Math.ceil(total.value * 1.02) + 16 * 1024 ** 2
+  if (!reference.value) return null
+  return (
+    selected.value.reduce((sum, f) => sum + f.byte_size * (f.format === 'fastq_gz' ? 16 : 4), 0) +
+    reference.value.total_bytes +
+    128 * 1024 ** 2
+  )
+})
+const suffix = computed(() => (cram.value ? '.cram' : '.zip'))
+const defaultName = computed(
+  () =>
+    (first.value?.display_name.replace(/\.(fastq|fq)(\.gz)?$|\.gz$/i, '') ?? 'FASTQ') +
+    '.reads' +
+    suffix.value,
+)
+const name = computed(() => names.value[mode.value].trim())
+const outputName = computed(() => name.value || defaultName.value)
+const invalidName = computed(() => {
+  const v = outputName.value
+  return (
+    !v.endsWith(suffix.value) ||
+    v.includes('##idx##') ||
+    v.length <= suffix.value.length ||
+    new TextEncoder().encode(v).length > 200 ||
+    /^-|[\\/:*?"<>|\x00-\x1f\x7f-\x9f]|^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(v)
+  )
+})
+const ready = computed(
+  () =>
+    !busy.value &&
+    !checking.value &&
+    !registering.value &&
+    !importing.value &&
+    complete.value &&
+    !invalidName.value &&
+    !picking.value &&
+    (!referenceId.value || !!reference.value) &&
+    (!cram.value || (!!reference.value && enginesReady.value && consent.value)),
+)
+watch([mode, layout, first, second, referenceId, reference, threads, directory, name, engines], () => {
+  consent.value = false
+  requestKey = ''
+  errorCode.value = ''
+})
+const failure = computed(() => {
+  switch (errorCode.value) {
+    case 'OUTPUT_EXISTS':
+      return en.value ? 'That output exists. Choose a new name.' : '输出文件已存在，请换一个名称。'
+    case 'PATH_FORBIDDEN':
+      return en.value ? 'Choose an authorized output folder.' : '请选择已授权的输出目录。'
+    case 'DISK_SPACE_LOW':
+      return en.value ? 'Not enough free space. Choose another drive.' : '可用空间不足，请更换磁盘。'
+    case 'REFERENCE_MISSING':
+    case 'REFERENCE_MISMATCH':
+      return en.value ? 'Check the reference file in the library.' : '请在参考库中核对所选参考文件。'
+    case 'SAME_FILE':
+      return en.value ? 'Choose two different files.' : '请选择两份不同的文件。'
+    case 'ENGINE_NOT_FOUND':
+      return en.value
+        ? 'Check Minimap2 and samtools in engine settings.'
+        : '请在工具设置中检查 Minimap2 和 samtools。'
+    case 'INVALID_INPUT':
+    case 'FORMAT_UNSUPPORTED':
+      return en.value
+        ? 'Check the FASTQ files, layout and output name.'
+        : '请核对 FASTQ 文件、单双端选择和输出名称。'
+    default:
+      return en.value
+        ? 'Submission not confirmed. Check Jobs before retrying.'
+        : '无法确认提交结果，请先到任务中心核实再重试。'
+  }
+})
+async function start() {
+  if (!ready.value || !first.value) return
+  busy.value = true
+  errorCode.value = ''
+  requestKey ||= requestId()
+  try {
+    const job = await api.post<Job>('/api/v1/jobs', {
+      kind: mode.value,
+      file_id: first.value.id,
+      second_file_id: paired.value ? second.value?.id : null,
+      reference_id: reference.value?.id ?? null,
+      output_dir: directory.value.trim() || null,
+      output_name: name.value || null,
+      threads: cram.value && threads.value ? threads.value : null,
+      client_request_id: requestKey,
+    })
+    if (!job?.id) throw new Error()
+    if (!alive) return
+    app.toast(t('convert.started'), 'ok')
+    if (visible) router.push('/jobs?id=' + encodeURIComponent(job.id))
+  } catch (error) {
+    if (alive) errorCode.value = (error as ApiError | null)?.body?.code || 'UNKNOWN'
+  } finally {
+    if (alive) busy.value = false
+  }
+}
+</script>
+
+<template>
+  <fieldset class="packing" :disabled="busy" :aria-busy="busy">
+    <legend class="sr">{{ en ? 'Pack FASTQ reads' : 'FASTQ 归档与压缩' }}</legend>
+    <div class="modes">
+      <label class="card choice" :class="{ chosen: !cram }">
+        <input v-model="mode" name="read-mode" type="radio" value="reads_zip" />
+        <FileArchive :size="24" aria-hidden="true" />
+        <span>
+          <b>{{ en ? 'Original files · ZIP' : '原样归档 · ZIP' }}</b>
+          <small>{{
+            en
+              ? 'Keep every byte. Existing .gz files are stored as-is and may not shrink further.'
+              : '原文件可逐字节还原。已有 .gz 直接存入，不会再次压缩。'
+          }}</small>
+        </span>
+      </label>
+      <label class="card choice" :class="{ chosen: cram }">
+        <input v-model="mode" name="read-mode" type="radio" value="reads_cram" />
+        <Dna :size="24" aria-hidden="true" />
+        <span>
+          <b>{{ en ? 'Align & compress · CRAM' : '参考压缩 · CRAM' }}</b>
+          <small>{{
+            en
+              ? 'Align short reads locally for analysis. Not a byte-for-byte backup.'
+              : '本地比对短读段，生成分析用文件。无法逐字节还原。'
+          }}</small>
+        </span>
+      </label>
+    </div>
+    <div class="pack-grid">
+      <section class="card stack inputs">
+        <div class="row wrap">
+          <h2><span>1</span>{{ en ? 'Your sequencing files' : '选择测序文件' }}</h2>
+          <span class="spacer" />
+          <button
+            type="button"
+            class="btn sm"
+            data-test="import-reads"
+            :disabled="registering"
+            @click="importing = true"
+          >
+            <FolderOpen :size="15" />{{ en ? 'Import FASTQ' : '导入 FASTQ' }}
+          </button>
+        </div>
+        <p v-if="importNote || registering" class="notice small" role="status">
+          {{ registering ? (en ? 'Registering files…' : '正在登记文件…') : importNote }}
+        </p>
+        <fieldset class="layout">
+          <legend class="small muted">
+            {{ en ? 'Check your delivery sheet for the layout.' : '请根据测序交付说明选择读段类型。' }}
+          </legend>
+          <label v-for="choice in ['single', 'paired']" :key="choice" :class="{ chosen: layout === choice }">
+            <input v-model="layout" type="radio" name="read-layout" :value="choice" />
+            {{
+              choice === 'single'
+                ? en
+                  ? 'Single-end · 1 file'
+                  : '单端 · 1 份文件'
+                : en
+                  ? 'Paired · R1 + R2'
+                  : '双端 · R1 + R2'
+            }}
+          </label>
+        </fieldset>
+        <form class="row" @submit.prevent="submitSearch">
+          <input
+            v-model="term"
+            type="search"
+            class="input grow"
+            autocomplete="off"
+            spellcheck="false"
+            :aria-label="en ? 'Search registered FASTQ files' : '搜索已登记的 FASTQ 文件'"
+            :placeholder="en ? 'Search FASTQ, FQ and .gz files' : '搜索 FASTQ、FQ 及其 .gz 文件'"
+          />
+          <button type="submit" class="btn"><Search :size="15" />{{ t('common.search') }}</button>
+        </form>
+        <div v-if="searchFailed" class="notice err small" role="alert">{{ searchError(locale) }}</div>
+        <div v-else-if="loading" class="small muted" role="status">{{ en ? 'Searching…' : '正在搜索…' }}</div>
+        <p v-else-if="!matches.length && term.trim()" role="status" class="small muted">
+          {{
+            en
+              ? 'No available matches. Check the name or import files.'
+              : '没有找到可用文件，请检查名称或先导入文件。'
+          }}
+        </p>
+        <p v-else-if="!matches.length && !first && !second" class="notice small" role="status">
+          {{
+            app.auth?.mode === 'server'
+              ? en
+                ? 'No FASTQ registered here. Use Import FASTQ to select files in an authorized folder on the server. This does not upload files from your device.'
+                : '暂无可用的 FASTQ。点击“导入 FASTQ”选择 NAS 或服务器的已授权目录中的文件，不会从当前设备上传。'
+              : en
+                ? 'Use Import FASTQ to register one file or a pair. Originals stay in place.'
+                : '点击“导入 FASTQ”登记一份文件或一对文件，原件会留在原位置。'
+          }}
+        </p>
+        <p v-if="limited" class="small muted">
+          {{
+            en
+              ? 'Up to 200 files per format. Narrow the search to see more.'
+              : '每种格式最多列出 200 份，请缩小搜索范围。'
+          }}
+        </p>
+        <p v-if="stale" class="notice warn small" role="alert">
+          {{
+            en
+              ? 'The file list changed or the file is unavailable. Select again.'
+              : '文件库已变动或文件不可用，请重新选择。'
+          }}
+        </p>
+        <div v-if="duplicates.size" class="row wrap small">
+          <span>{{ en ? 'Same name, different folders' : '不同目录有同名文件' }}</span>
+          <button
+            type="button"
+            class="btn sm"
+            data-test="reveal-folders"
+            :aria-pressed="reveal"
+            @click="reveal = !reveal"
+          >
+            {{ reveal ? (en ? 'Hide folders' : '隐藏目录') : en ? 'Show folder names' : '核对目录' }}
+          </button>
+        </div>
+        <div class="read-files" :class="{ two: paired }">
+          <label class="field"
+            ><b>{{ paired ? 'R1' : en ? 'FASTQ file' : 'FASTQ 文件' }}</b>
+            <select
+              class="select"
+              data-test="read-first"
+              :value="first?.id || ''"
+              :disabled="initialLoading"
+              @change="choose($event, 'first')"
+            >
+              <option value="">{{ t('convert.chooseFile') }}</option>
+              <option v-for="item in options" :key="item.id" :value="item.id" :disabled="same(item, second)">
+                {{ fileLabel(item) }}
+              </option>
+            </select>
+            <small v-if="first && (duplicates.has(first.id) || first.display_name.length > 28)">{{
+              fileLabel(first)
+            }}</small>
+          </label>
+          <label v-if="paired" class="field"
+            ><b>R2</b>
+            <select
+              class="select"
+              data-test="read-second"
+              :value="second?.id || ''"
+              :disabled="initialLoading"
+              @change="choose($event, 'second')"
+            >
+              <option value="">{{ t('convert.chooseFile') }}</option>
+              <option v-for="item in options" :key="item.id" :value="item.id" :disabled="same(item, first)">
+                {{ fileLabel(item) }}
+              </option>
+            </select>
+            <small v-if="second && (duplicates.has(second.id) || second.display_name.length > 28)">{{
+              fileLabel(second)
+            }}</small>
+          </label>
+        </div>
+        <div v-if="first || second" class="row wrap small muted">
+          <span v-if="paired && !complete" role="status"
+            >{{ en ? 'Still needed' : '还需选择' }} {{ first ? 'R2' : 'R1' }}</span
+          >
+          <span class="spacer" />
+          <button
+            type="button"
+            class="btn sm ghost"
+            data-test="clear-reads"
+            :disabled="initialLoading || registering"
+            @click="clearInputs"
+          >
+            {{ en ? 'Clear file selection' : '清空文件选择' }}
+          </button>
+        </div>
+        <p v-if="paired" class="small muted">
+          {{
+            en
+              ? 'Check the run and order. Both files need the same number of records with matching read names. File names do not prove pairing.'
+              : '请核对两端的批次、顺序和记录数，读段名称需逐条对应。文件名不能证明配对。'
+          }}
+        </p>
+        <div class="row wrap divider">
+          <h2>
+            <span>2</span>{{ en ? 'Reference' : '参考基因组' }}
+            <small>{{ cram ? (en ? 'Required' : '必选') : en ? 'Optional' : '可选' }}</small>
+          </h2>
+          <span class="spacer" />
+          <router-link class="row small" to="/references"
+            ><Library :size="15" />{{ en ? 'Reference library' : '打开参考库' }}</router-link
+          >
+        </div>
+        <select
+          v-model="referenceId"
+          class="select"
+          data-test="pack-reference"
+          :aria-label="t('convert.reference')"
+        >
+          <option value="">
+            {{
+              cram
+                ? en
+                  ? 'Select a verified FASTA'
+                  : '请选择已验证的 FASTA'
+                : en
+                  ? 'No reference metadata'
+                  : '不记录参考信息'
+            }}
+          </option>
+          <option v-if="referenceId && !reference" :value="referenceId" disabled>
+            {{ en ? 'Reference unavailable' : '参考不可用' }}
+          </option>
+          <option v-for="r in references" :key="r.id" :value="r.id">
+            {{ r.name }} · {{ r.release_id || bytes(r.total_bytes) }}
+          </option>
+        </select>
+        <p
+          v-if="!loadingRefs && (refsFailed || (referenceId && !reference))"
+          class="small muted"
+          role="alert"
+        >
+          {{ en ? 'Reference unavailable.' : '参考不可用。' }}
+          <button class="btn sm" @click="loadReferences">{{ en ? 'Refresh' : '刷新' }}</button>
+        </p>
+        <p v-else-if="cram && !loadingRefs && !references.length" class="notice warn small" role="status">
+          {{
+            en
+              ? 'No verified FASTA yet. Import a reference in the library and wait for verification, or choose ZIP.'
+              : '还没有已验证的 FASTA。请到参考库导入并等待校验完成，也可选择原样归档。'
+          }}
+        </p>
+        <div v-if="reference" class="row wrap small">
+          <span class="tag ok"><Check :size="13" />{{ en ? 'Verified FASTA' : 'FASTA 已验证' }}</span>
+          <span>{{ reference.release_id || reference.name }}</span>
+          <span
+            >{{ num(reference.seq_count) }} {{ en ? 'sequences' : '条序列' }} ·
+            {{ num(reference.total_length) }} bp · {{ bytes(reference.total_bytes) }}</span
+          >
+        </div>
+        <small v-if="!cram">{{
+          en
+            ? 'If selected, only the reference summary is recorded in the manifest. No FASTA is included and no match to these reads is implied.'
+            : '选填时只在清单记录参考摘要，不打包 FASTA，也不表示这些读段与它匹配。'
+        }}</small>
+        <template v-else>
+          <small>{{
+            en
+              ? 'Only 30–1,000 bp reads with uppercase ACGTN bases and Phred+33 quality scores. Encoding ranges overlap, so confirm Phred+33 with the provider. Keep this exact reference for decoding.'
+              : '仅支持 30–1000 bp 的大写 ACGTN 短读段和 Phred+33 质量值。编码范围会重叠，请向测序方确认使用 Phred+33。解码需保留完全相同的参考。'
+          }}</small>
+          <div class="row wrap small">
+            <span class="tag" :class="enginesReady ? 'ok' : 'warn'">{{
+              enginesReady ? (en ? 'Ready' : '已就绪') : toolIssue
+            }}</span>
+            <span>Minimap2 2.31-r1302 + samtools</span>
+            <router-link to="/settings?tab=engines">{{ en ? 'Engine settings' : '工具设置' }}</router-link>
+          </div>
+        </template>
+        <details v-if="paired || cram" class="small muted">
+          <summary>{{ en ? 'Read name requirements' : '读段命名要求' }}</summary>
+          <p v-if="paired">
+            {{
+              en
+                ? 'Both ends must use consistent markers. If present, /1 and /2 or CASAVA labels must agree with the assigned R1 and R2.'
+                : '两端标记格式需一致。如有 /1 和 /2 后缀或 CASAVA 端标记，必须与所选 R1 和 R2 顺序一致。'
+            }}
+          </p>
+          <p v-if="cram">
+            {{
+              en
+                ? 'After removing the leading @ and mate suffix, the first field must contain 1–254 printable ASCII characters. It cannot contain @ or be a single *.'
+                : '去掉行首 @ 和端后缀后，首字段须为 1–254 个可打印 ASCII 字符，不能含 @ 或仅为 *。'
+            }}
+          </p>
+        </details>
+      </section>
+
+      <section class="card stack summary">
+        <h2><span>3</span>{{ en ? 'Output preview' : '输出预览' }}</h2>
+        <div class="flow" aria-hidden="true">
+          <span><FileText :size="21" />{{ paired ? 'R1 + R2' : 'FASTQ' }}</span>
+          <ArrowRight :size="16" />
+          <span
+            ><component :is="cram ? Dna : FileArchive" :size="21" />{{ cram ? 'CRAM + CRAI' : 'ZIP' }}</span
+          >
+        </div>
+        <dl aria-live="polite">
+          <div>
+            <dt>{{ en ? 'Input size' : '输入大小' }}</dt>
+            <dd>{{ bytes(total || null) }}</dd>
+          </div>
+          <div>
+            <dt>{{ en ? 'Space to reserve' : '预计预留空间' }}</dt>
+            <dd data-test="pack-estimate">{{ bytes(estimate) }}</dd>
+          </div>
+        </dl>
+        <small>{{
+          cram
+            ? en
+              ? 'Includes temporary space. Alignment can take hours and cannot be paused.'
+              : '含临时空间。比对可能持续数小时，无法暂停。'
+            : en
+              ? 'Allows for the archive and manifest. Keep additional space free.'
+              : '包含归档和清单的估算空间，请额外留出余量。'
+        }}</small>
+        <div class="field">
+          <label for="pack-dir">{{ t('convert.outDir') }}</label>
+          <div class="row">
+            <input
+              id="pack-dir"
+              v-model="directory"
+              class="input grow"
+              autocomplete="off"
+              spellcheck="false"
+              :placeholder="en ? 'Default folder or input folder' : '默认目录或输入目录'"
+            />
+            <button
+              type="button"
+              class="btn icon-only"
+              :aria-label="en ? 'Choose output folder' : '选择输出目录'"
+              @click="picking = true"
+            >
+              <FolderOpen :size="17" />
+            </button>
+          </div>
+        </div>
+        <label class="field"
+          >{{ t('convert.outName') }}
+          <input
+            v-model="names[mode]"
+            id="pack-name"
+            class="input"
+            autocomplete="off"
+            spellcheck="false"
+            :placeholder="defaultName"
+            :aria-invalid="invalidName"
+          />
+          <small v-if="invalidName" class="bad" role="alert"
+            >{{
+              en ? 'Use a valid file name without a path, ending in' : '请输入合法文件名，不含路径，后缀使用'
+            }}
+            {{ suffix }}</small
+          >
+          <small v-else>{{
+            cram
+              ? en
+                ? 'Include .cram. A CRAI index is also created.'
+                : '使用 .cram 后缀，另生成 CRAI 索引。'
+              : en
+                ? 'Include .zip. Leave blank for automatic naming.'
+                : '使用 .zip 后缀，留空自动命名。'
+          }}</small>
+        </label>
+        <label v-if="cram" class="row"
+          >{{ t('convert.threads') }} <span class="spacer" /><select
+            class="select"
+            id="pack-threads"
+            v-model.number="threads"
+          >
+            <option :value="0">{{ t('convert.auto') }}</option>
+            <option v-for="n in [1, 2, 4, 6, 8, 12, 16]" :key="n" :value="n">{{ n }}</option>
+          </select></label
+        >
+        <div class="row small muted">
+          <HardDrive :size="16" />{{
+            en
+              ? 'Local processing. Originals kept. Store outputs privately.'
+              : '本地处理，保留原件。请将产物存放在私人目录。'
+          }}
+        </div>
+        <label v-if="cram" class="agree small">
+          <input
+            type="checkbox"
+            data-test="confirm-cram"
+            v-model="consent"
+            :disabled="!complete || !reference || !enginesReady || invalidName"
+          />
+          {{
+            en
+              ? 'I confirmed Phred+33, the reference and space. Reads are reordered and FASTQ header comments are lost. The first field (QNAME) is kept without /1 or /2 and may contain sensitive information.'
+              : '我已确认 Phred+33、参考和空间。读段会重新排序，原 FASTQ 头部注释无法还原。首字段（QNAME）保留，去掉 /1 或 /2 后缀后仍可能包含敏感信息。'
+          }}
+        </label>
+        <p v-if="errorCode" role="alert" class="notice err small">
+          {{ failure }} <router-link to="/jobs">{{ en ? 'Jobs' : '任务中心' }}</router-link>
+        </p>
+        <button
+          type="button"
+          class="btn primary block start"
+          data-test="pack-start"
+          :disabled="!ready"
+          @click="start"
+        >
+          <Play :size="16" />{{
+            busy
+              ? en
+                ? 'Submitting…'
+                : '正在提交…'
+              : cram
+                ? en
+                  ? 'Create CRAM'
+                  : '开始参考压缩'
+                : en
+                  ? 'Create ZIP archive'
+                  : '开始原样归档'
+          }}
+        </button>
+        <small class="row" v-if="!layout"
+          ><ShieldCheck :size="15" />{{
+            en ? 'Choose single-end or paired reads first.' : '请先选择单端或双端。'
+          }}</small
+        >
+      </section>
+    </div>
+    <PathPicker
+      v-if="importing"
+      mode="files"
+      :multiple="true"
+      :filter-ext="['fq', 'fastq', 'gz']"
+      :title="
+        en ? 'Choose 1 or 2 FASTQ / FQ files (.gz supported)' : '请选择 1 或 2 份 FASTQ / FQ 文件（支持 .gz）'
+      "
+      @pick="register"
+      @close="importing = false"
+    />
+    <PathPicker
+      v-if="picking"
+      mode="dir"
+      @pick="(paths) => (directory = paths[0] ?? directory)"
+      @close="picking = false"
+    />
+  </fieldset>
+</template>
+
+<style scoped>
+fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(100%);
+  overflow: hidden;
+}
+.packing {
+  display: grid;
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+.packing svg {
+  flex-shrink: 0;
+}
+summary {
+  cursor: pointer;
+  color: var(--primary);
+}
+details p {
+  margin-top: 6px;
+}
+.modes,
+.read-files.two,
+.layout {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.choice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+}
+.choice b {
+  display: block;
+  font-size: 16px;
+  margin-bottom: 3px;
+}
+.choice svg {
+  color: var(--primary);
+}
+.choice input {
+  order: 1;
+  margin-left: auto;
+}
+.choice input,
+.layout input,
+.agree input {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+.choice:hover,
+.layout label:hover {
+  border-color: var(--primary);
+}
+.choice:focus-within,
+.layout label:focus-within,
+.agree:focus-within {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.pack-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(320px, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.inputs,
+.summary {
+  padding: 22px;
+  gap: 14px;
+}
+h2 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 17px;
+}
+h2 span {
+  display: inline-grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  border-radius: 50%;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 13px;
+}
+p {
+  margin: 0;
+}
+small {
+  font-size: 12.5px;
+  color: var(--text-2);
+  line-height: 1.55;
+}
+.layout legend {
+  margin-bottom: 7px;
+}
+.layout label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  padding: 10px 8px;
+  cursor: pointer;
+}
+.choice.chosen,
+.layout label.chosen {
+  color: var(--primary);
+  background: var(--primary-soft);
+  border-color: var(--primary);
+}
+.grow {
+  flex: 1;
+}
+.select {
+  max-width: 100%;
+}
+.divider {
+  padding-top: 17px;
+  border-top: 1px solid var(--border);
+}
+.flow {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 8px;
+  align-items: center;
+  padding: 13px;
+  background: linear-gradient(110deg, var(--primary-soft), var(--violet-soft));
+  color: var(--primary);
+  border-radius: 12px;
+}
+.flow span {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  font-weight: 650;
+  font-size: 13px;
+}
+.flow span:last-child {
+  color: var(--violet);
+}
+dl {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+dl div {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+}
+dt {
+  color: var(--text-2);
+}
+dd {
+  margin: 0;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.bad {
+  color: var(--danger);
+}
+.agree {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  border-radius: 10px;
+  background: var(--warning-soft);
+  padding: 12px;
+  cursor: pointer;
+}
+.start {
+  height: 42px;
+}
+@media (max-width: 1080px) {
+  .pack-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 740px) {
+  .modes,
+  .read-files.two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .inputs,
+  .summary,
+  .choice {
+    padding: 15px;
+  }
+  .packing {
+    gap: 12px;
+  }
+  .choice b {
+    font-size: 15px;
+  }
+}
+@media (max-width: 450px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 7px;
+  }
+}
+</style>

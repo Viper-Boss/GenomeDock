@@ -4,6 +4,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { api } from '../api/client'
+import { useFileSearch } from '../api/fileSearch'
 import { Search, FileText, ArrowUpRight, ListChecks } from 'lucide-vue-next'
 import type { FileRecord, Job } from '../api/types'
 
@@ -21,6 +22,8 @@ const pages = computed(() => [
   { label: t('nav.files'), to: '/files' },
   { label: t('files.import'), to: '/files?import=1' },
   { label: t('nav.convert'), to: '/convert' },
+  { label: t('kinds.instrument_zip'), to: '/convert?kind=instrument_zip', keywords: '测序仪 原始信号 目录 归档 打包 zip bcl cbcl pod5 fast5 blow5 slow5 raw instrument' },
+  { label: t('kinds.reads_pack'), to: '/convert?kind=reads_pack', keywords: '原始测序仪数据打包 双端 短读段 压缩 reads zip cram fastq fq gz archive' },
   { label: t('kinds.cram_to_bam'), to: '/convert?kind=cram_to_bam' },
   { label: t('kinds.to_fastq'), to: '/convert?kind=to_fastq' },
   { label: t('nav.references'), to: '/references' },
@@ -33,6 +36,9 @@ const pages = computed(() => [
   { label: t('nav.traits'), to: '/traits', keywords: 'traits eyes 身高 血型 瞳色 遗传 pgs height' },
   { label: locale.value === 'en' ? 'VCF workbench' : 'VCF 工作台', to: '/vcf', keywords: 'liftover 归一化' },
   { label: t('nav.personal') + ' · ' + t('nav.delivery'), to: '/personal', keywords: '验收 交付 完整性 sha256 delivery checksum' },
+  { label: t('nav.gaps'), to: '/personal?tab=coverage', keywords: '覆盖 盲区 深度 低覆盖 missing coverage gaps depth BED' },
+  { label: t('nav.watch'), to: '/personal?tab=watch', keywords: '收藏 复查 批量 变化 clinvar favorites watchlist review' },
+  { label: t('nav.annual'), to: '/personal?tab=annual', keywords: '年度 回顾 月份 趋势 本地 报告 年报 annual year activity' },
   { label: t('nav.locus'), to: '/personal?tab=locus', keywords: '位点 证据 基因型 locus genotype depth' },
   { label: t('nav.changes'), to: '/personal?tab=changes', keywords: 'clinvar evidence 版本 变化 快照 snapshots' },
   { label: t('kinds.bam_to_cram'), to: '/convert?kind=bam_to_cram' },
@@ -41,23 +47,26 @@ const pages = computed(() => [
   { label: t('nav.sponsor'), to: '/sponsor' },
   { label: t('usage.title'), to: '/settings?tab=privacy' },
 ])
+const beginSearch = useFileSearch(q)
+const fileState = ref<'idle' | 'pending' | 'failed' | 'invalid'>('idle')
 watch(q, (v, _, cleanup) => {
   idx.value = 0
   files.value = []
+  fileState.value = v.trim() ? 'pending' : 'idle'
   if (!v.trim()) return
-  let current = true
   const timer = window.setTimeout(async () => {
+    const { list, signal } = beginSearch()
     try {
-      const r = await api.get<{ items: FileRecord[] }>(
-        `/api/v1/files?page_size=8&search=${encodeURIComponent(v.trim())}`,
-      )
-      if (current) files.value = r.items
-    } catch {
-      /* Page navigation remains available offline. */
+      const r = await list({ page_size: 8 })
+      if (!signal.aborted) {
+        files.value = r.items
+        fileState.value = 'idle'
+      }
+    } catch (e) {
+      if (!signal.aborted) fileState.value = (e as { status?: number })?.status === 422 ? 'invalid' : 'failed'
     }
   }, 180)
   cleanup(() => {
-    current = false
     window.clearTimeout(timer)
   })
 })
@@ -124,12 +133,14 @@ onMounted(async () => {
         :aria-label="t('palette.placeholder')"
         :aria-activedescendant="results.length ? 'search-' + idx : undefined"
         ref="input"
+        autocomplete="off"
+        spellcheck="false"
         v-model="q"
         class="input"
         :placeholder="t('palette.placeholder')"
         @keydown="key"
       />
-      <ul id="search-list" role="listbox">
+      <ul id="search-list" role="listbox" :aria-busy="fileState === 'pending'">
         <li
           role="option"
           :id="'search-' + i"
@@ -142,8 +153,12 @@ onMounted(async () => {
         >
           <component :is="r.icon" :size="16" /><span class="ellipsis">{{ r.label }}</span>
         </li>
-        <li v-if="!results.length" class="muted">{{ t('palette.noResult') }}</li>
       </ul>
+      <div class="muted small" role="status">
+        <template v-if="fileState === 'invalid'">{{ locale === 'en' ? 'Check or shorten your file search.' : '请检查或缩短文件搜索词。' }}</template>
+        <template v-else-if="fileState === 'failed'">{{ locale === 'en' ? 'File search unavailable. Pages and tasks are still available.' : '暂时无法搜索文件，仍可查找页面和任务。' }}</template>
+        <template v-else-if="!results.length && fileState === 'idle'">{{ t('palette.noResult') }}</template>
+      </div>
     </div>
   </div>
 </template>

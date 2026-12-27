@@ -3,10 +3,13 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeftRight, CircleAlert, FolderOpen, Play } from 'lucide-vue-next'
+import { ArrowLeftRight, CircleAlert, FileArchive, FolderArchive, FolderOpen, Play } from 'lucide-vue-next'
+import ReadPack from '../components/ReadPack.vue'
+import InstrumentPack from '../components/InstrumentPack.vue'
 import PathPicker from '../components/PathPicker.vue'
 import FormatTag from '../components/FormatTag.vue'
 import { api, errorText, requestId } from '../api/client'
+import { searchError, useFileSearch } from '../api/fileSearch'
 import type { FileDetail, FileRecord, Job, JobKind, ReferenceRecord } from '../api/types'
 import { useApp } from '../stores/app'
 import { bytes } from '../utils/format'
@@ -28,14 +31,22 @@ const KINDS: KindDef[] = [
   { kind: 'index', inputs: ['bam', 'cram', 'vcf_gz', 'fasta', 'fasta_gz'], ref: 'none', outputs: '.bai / .csi / .crai / .tbi / .fai' },
 ]
 
-const kind = ref<JobKind>((route.query.kind as JobKind) || 'cram_to_bam')
+const packing = computed(() => route.query.kind === 'reads_pack')
+const instrument = computed(() => route.query.kind === 'instrument_zip')
+const converting = computed(() => !packing.value && !instrument.value)
+const packFile = computed(() => typeof route.query.file === 'string' ? route.query.file : '')
+const initialRead = ref(packing.value ? packFile.value : '')
+watch([packing, packFile], ([active, id]) => {
+  if (active && id) initialRead.value = id
+})
+const kind = ref<JobKind>(KINDS.find(k => k.kind === route.query.kind)?.kind ?? 'cram_to_bam')
 const def = computed(() => KINDS.find((k) => k.kind === kind.value) ?? KINDS[0])
 const files = ref<FileRecord[]>([])
 const filesTotal = ref(0)
 const fileSearch = ref('')
 const refs = ref<ReferenceRecord[]>([])
 watch(()=>route.query.kind,v=>{if(typeof v==='string' && KINDS.some(k=>k.kind===v))kind.value=v as JobKind})
-const fileId = ref<string>((route.query.file as string) || '')
+const fileId = ref<string>(converting.value ? packFile.value : '')
 const referenceId = ref('')
 const realign = computed(() => kind.value === 'realign')
 const targetId = ref('')
@@ -56,30 +67,30 @@ const detail = ref<FileDetail | null>(null)
 const busy = ref(false)
 const error = ref('')
 const picking = ref(false)
-let listGen = 0
+const beginSearch = useFileSearch(fileSearch)
 
 async function loadFiles() {
-  const gen = ++listGen
+  const { list, signal } = beginSearch()
   try {
-    const q = new URLSearchParams({ page_size: '200' })
-    if (fileSearch.value.trim()) q.set('search', fileSearch.value.trim())
-    const f = await api.get<{ items: FileRecord[]; total: number }>(`/api/v1/files?${q}`)
-    if (gen !== listGen) return
+    const f = await list({ page_size: 200 })
+    if (signal.aborted) return
     files.value = f.items
     filesTotal.value = f.total
-  } catch (e) {
-    app.fail(e)
+  } catch {
+    if (!signal.aborted) app.toast(searchError(locale.value), 'err')
   }
 }
 
-onMounted(async () => {
+async function loadConversion() {
   try {
     const [, r] = await Promise.all([loadFiles(), api.get<ReferenceRecord[]>('/api/v1/references')])
     refs.value = r.filter((x) => x.validation_status === 'verified')
   } catch (e) {
     app.fail(e)
   }
-})
+}
+onMounted(() => { if (converting.value) loadConversion() })
+watch(converting, active => { if (active) loadConversion() })
 
 const eligible = computed(() => files.value.filter((f) => def.value.inputs.includes(f.format)))
 const file = computed(() => files.value.find((f) => f.id === fileId.value))
@@ -149,9 +160,26 @@ async function start() {
 <template>
   <div class="page">
     <div class="page-head">
-      <div><h1>{{ t('convert.title') }}</h1><p>{{ t('convert.subtitle') }}</p></div>
+      <div><h1>{{ t('convert.title') }}</h1><p v-if="converting">{{ t('convert.subtitle') }}</p></div>
+      <span class="spacer" />
+      <div class="convert-switch" role="group" :aria-label="t('convert.title')">
+        <button class="btn" :aria-pressed="converting" @click="!converting && router.push({ path: '/convert', query: { kind } })">
+          <ArrowLeftRight :size="16" />{{ locale === 'en' ? 'Convert & index' : '转换与索引' }}
+        </button>
+        <button class="btn pack-entry" :aria-pressed="packing" @click="!packing && router.push({ path: '/convert', query: { kind: 'reads_pack' } })">
+          <FileArchive :size="16" />{{ locale === 'en' ? 'Pack FASTQ reads' : 'FASTQ 归档与压缩' }}
+        </button>
+        <button class="btn instrument-entry" :aria-pressed="instrument" @click="!instrument && router.push({ path: '/convert', query: { kind: 'instrument_zip' } })">
+          <FolderArchive :size="16" />{{ locale === 'en' ? 'Instrument files' : '仪器目录归档' }}
+        </button>
+      </div>
     </div>
 
+    <KeepAlive :max="1">
+      <ReadPack v-if="packing" :key="initialRead" :initial-file="initialRead" />
+    </KeepAlive>
+    <InstrumentPack v-if="instrument" />
+    <template v-if="converting">
     <div class="steps card">
       <div v-for="(s, i) in [t('convert.step1'), t('convert.step2'), t('convert.step3'), t('convert.step4')]" :key="i" class="step" :class="{ on: step >= i + 1 }">
         <span class="n">{{ i + 1 }}</span>{{ s }}
@@ -169,7 +197,7 @@ async function start() {
         <div class="field">
           <label>{{ t('convert.input') }}</label>
           <form class="row" @submit.prevent="loadFiles">
-            <input v-model="fileSearch" class="input" style="flex: 1" :placeholder="t('common.search')" :aria-label="t('common.search')" />
+            <input v-model="fileSearch" autocomplete="off" spellcheck="false" class="input" style="flex: 1" :placeholder="t('common.search')" :aria-label="t('common.search')" />
             <button class="btn sm" type="submit">{{ t('common.search') }}</button>
           </form>
           <select v-model="fileId" class="select">
@@ -272,10 +300,16 @@ async function start() {
       </aside>
     </div>
     <PathPicker v-if="picking" mode="dir" @pick="(p) => (outDir = p[0] ?? outDir)" @close="picking = false" />
+    </template>
   </div>
 </template>
 
 <style scoped>
+.convert-switch { display: flex; flex-wrap: wrap; gap: 5px; border-radius: 12px; border: 1px solid var(--border); padding: 4px; background: var(--card); }
+.convert-switch button { flex: 1; border-color: transparent; color: var(--primary); }
+.convert-switch button[aria-pressed="true"] { background: var(--primary-soft); border-color: var(--primary); }
+@media (max-width: 820px) { .convert-switch { width: 100%; } .convert-switch button { min-height: 38px; height: auto; white-space: normal; padding: 6px; } }
+@media (max-width: 530px) { .convert-switch button { flex-direction:column;min-width:0;font-size:12px;gap:4px;overflow-wrap:anywhere } }
 .steps { display: flex; gap: 8px; padding: 12px 16px; flex-wrap: wrap; }
 .step { display: flex; align-items: center; gap: 8px; color: var(--text-3); font-weight: 550; flex: 1; min-width: 120px; }
 .step .n { width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--border-strong); display: flex; align-items: center; justify-content: center; font-size: 13px; }

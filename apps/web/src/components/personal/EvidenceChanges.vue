@@ -338,7 +338,12 @@ async function compare() {
         </div>
         <div class="sides">
           <div class="side" v-for="(records, i) in [item.before, item.after]" :key="i">
-            <h4>{{ i === 0 ? 'A' : 'B' }} · {{ i === 0 ? first.date : second.date }}</h4>
+            <h4 class="row wrap">
+              {{ i === 0 ? 'A' : 'B' }} · {{ i === 0 ? first.date : second.date }}
+              <span v-if="records.length === 1 && records[0].conflict" class="flag">
+                {{ l('存在冲突', 'Conflicting evidence') }}
+              </span>
+            </h4>
             <p v-if="first.date === second.date" class="small muted">
               SHA-256 · {{ (i === 0 ? first : second).sha256.slice(0, 10) }}…
             </p>
@@ -346,8 +351,8 @@ async function compare() {
               {{ l('本版未匹配此编号，证据未知。', 'No match for this ID. Evidence unknown.') }}
             </p>
             <dl v-for="(record, j) in records" :key="j">
-              <dt v-if="record.conflict" class="flag">{{ l('存在冲突', 'Conflicting evidence') }}</dt>
-              <dd v-if="record.conflict" hidden />
+              <dt v-if="records.length > 1 && record.conflict" class="flag">{{ l('存在冲突', 'Conflicting evidence') }}</dt>
+              <dd v-if="records.length > 1 && record.conflict" hidden />
               <template v-for="field in fields" :key="field">
                 <template v-if="field !== 'conflicts' || record.conflict || record.conflicts">
                   <dt :class="{ changed: item.changed.includes(field) }">{{ labels[field] }}</dt>
@@ -500,6 +505,7 @@ article {
 }
 h4 {
   font-size: 14px;
+  min-height: 26px;
   color: var(--primary);
   margin-bottom: 10px;
 }
@@ -532,7 +538,9 @@ dd {
   grid-column: 1/-1;
   background: var(--warning-soft);
   color: var(--warning);
-  padding: 6px 8px;
+  padding: 3px 8px;
+  font-size: 12px;
+  line-height: 18px;
   border-radius: 6px;
   font-weight: 600;
 }

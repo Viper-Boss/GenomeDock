@@ -23,6 +23,7 @@ import FormatTag from '../components/FormatTag.vue'
 import ResearchSpace from '../components/ResearchSpace.vue'
 import ToolRunnerModal from '../components/ToolRunnerModal.vue'
 import { api, requestId } from '../api/client'
+import { searchError, useFileSearch } from '../api/fileSearch'
 import type {
   FileRecord,
   Job,
@@ -54,7 +55,7 @@ const installingId = ref<string | null>(null)
 const templates = ref<WorkflowTemplate[]>([])
 const workflows = ref<WorkflowRecord[]>([])
 const wfFileChosen = ref<Record<string, string>>({})
-let listGen = 0
+const beginSearch = useFileSearch(fileSearch)
 
 interface Tool { kind: JobKind; icon: any; formats: string[]; cost: 'low' | 'medium' | 'high'; output: string }
 const TOOLS: Tool[] = [
@@ -69,19 +70,22 @@ const TOOLS: Tool[] = [
 const focus = computed(() => route.query.kind as string | undefined)
 
 async function loadFiles() {
-  const gen = ++listGen
+  const { list, signal } = beginSearch()
   try {
-    const q = new URLSearchParams({ page_size: '200' })
-    if (fileSearch.value.trim()) q.set('search', fileSearch.value.trim())
-    const res = await api.get<{ items: FileRecord[]; total: number }>(`/api/v1/files?${q}`)
-    if (gen !== listGen) return
+    const res = await list({ page_size: 200 })
+    if (signal.aborted) return
     files.value = res.items
     filesTotal.value = res.total
+    for (const selected of [chosen.value, wfFileChosen.value]) {
+      for (const [key, id] of Object.entries(selected)) {
+        if (!res.items.some(f => f.id === id && f.exists)) delete selected[key]
+      }
+    }
     const id = route.query.file
     const task = TOOLS.find(t => t.kind === focus.value)
     if (typeof id === 'string' && task && eligible(task).some(f => f.id === id && f.exists)) chosen.value[task.kind] ??= id
-  } catch (e) {
-    app.fail(e)
+  } catch {
+    if (!signal.aborted) app.toast(searchError(locale.value), 'err')
   }
 }
 
@@ -205,7 +209,7 @@ function tierLabel(tier: string) {
     </div>
     <ResearchSpace v-if="activeTab==='research'" />
     <form v-else class="row wrap" style="margin: 12px 0" @submit.prevent="loadFiles">
-      <input v-model="fileSearch" class="input" :placeholder="t('common.search')" :aria-label="t('common.search')" />
+      <input v-model="fileSearch" autocomplete="off" spellcheck="false" class="input" :placeholder="t('common.search')" :aria-label="t('common.search')" />
       <button class="btn sm" type="submit">{{ t('common.search') }}</button>
       <span v-if="filesTotal > files.length" class="muted small">{{ t('vcf.listLimit') }}</span>
     </form>

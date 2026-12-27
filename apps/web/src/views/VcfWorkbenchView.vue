@@ -4,6 +4,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { api, requestId } from '../api/client'
+import { searchError, useFileSearch } from '../api/fileSearch'
 import type { FileDetail, FileRecord, Job, VcfOptions, VcfQueryResult, VcfSummary } from '../api/types'
 import VcfTransform from '../components/VcfTransform.vue'
 import ClinvarBatch from '../components/ClinvarBatch.vue'
@@ -11,7 +12,7 @@ import PathPicker from '../components/PathPicker.vue'
 import { useApp } from '../stores/app'
 import { useLive } from '../stores/live'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const router = useRouter()
 const route = useRoute()
 const app = useApp()
@@ -40,20 +41,22 @@ const busyJob = computed(() => activeJob.value && !['completed', 'cancelled', 'f
 const countKeys = ['number of samples', 'number of records', 'number of SNPs', 'number of indels', 'number of multiallelic sites']
 const labels = ['samples', 'records', 'snps', 'indels', 'multiallelic']
 let queryGeneration = 0
-let listGeneration = 0
+const beginSearch = useFileSearch(search)
+watch(search, () => { loading.value = false }, { flush: 'sync' })
 let disposed = false
 
 async function loadFiles() {
-  const generation = ++listGeneration
+  const { list, signal } = beginSearch()
   loading.value = true
   try {
     const lists = await Promise.all(['vcf', 'vcf_gz'].map(format =>
-      api.get<{ items: FileRecord[]; total: number }>(`/api/v1/files?format=${format}&page_size=200&search=${encodeURIComponent(search.value)}`)))
-    if (disposed || generation !== listGeneration) return
+      list({ format, page_size: 200 })))
+    if (signal.aborted) return
     files.value = lists.flatMap(v => v.items)
     total.value = lists.reduce((n, v) => n + v.total, 0)
-  } catch (e) { if (!disposed) app.fail(e) }
-  finally { if (generation === listGeneration) loading.value = false }
+    if (!files.value.some(f => f.id === fileId.value && f.exists)) fileId.value = ''
+  } catch { if (!signal.aborted) app.toast(searchError(locale.value), 'err') }
+  finally { if (!signal.aborted) loading.value = false }
 }
 async function loadDetail() {
   const id = fileId.value
@@ -79,7 +82,7 @@ onMounted(async () => {
   await loadFiles()
   if (!disposed && !fileId.value && typeof id === 'string' && files.value.some(f => f.id === id && f.exists)) fileId.value = id
 })
-onUnmounted(() => { disposed = true; queryGeneration++; listGeneration++ })
+onUnmounted(() => { disposed = true; queryGeneration++ })
 
 async function preview() {
   const generation = ++queryGeneration
@@ -111,7 +114,7 @@ async function start(kind: 'vcf_stats' | 'vcf_filter') {
     <p v-if="!engine?.ok" class="notice">{{ t('vcf.missingEngine') }}</p>
     <section class="card">
       <h2>{{ t('vcf.input') }}</h2>
-      <form class="row wrap" @submit.prevent="loadFiles"><input v-model="search" class="input" :placeholder="t('vcf.search')" :aria-label="t('vcf.search')" /><button class="btn" :disabled="loading">{{ t('vcf.search') }}</button><button type="button" class="btn" @click="router.push('/files')">{{ t('vcf.register') }}</button></form>
+      <form class="row wrap" @submit.prevent="loadFiles"><input v-model="search" autocomplete="off" spellcheck="false" class="input" :placeholder="t('vcf.search')" :aria-label="t('vcf.search')" /><button class="btn" :disabled="loading">{{ t('vcf.search') }}</button><button type="button" class="btn" @click="router.push('/files')">{{ t('vcf.register') }}</button></form>
       <label class="field">{{ t('vcf.input') }}<select v-model="fileId" class="select"><option value="">{{ t('convert.chooseFile') }}</option><option v-for="f in files" :key="f.id" :value="f.id" :disabled="!f.exists">{{ f.display_name }}</option></select></label>
       <p v-if="total > files.length" class="muted small">{{ t('vcf.listLimit') }}</p>
       <p v-if="detail" class="muted small">{{ detail.path_redacted }}</p>

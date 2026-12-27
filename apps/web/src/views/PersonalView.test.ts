@@ -50,3 +50,40 @@ it('hands only locus fields to the next panel, keeps them out of URLs, and forge
     app.unmount()
   }
 })
+
+vi.mock('../components/personal/CoverageGaps.vue', () => ({
+  default: { template: '<div id="coverage"><input /></div>' },
+}))
+vi.mock('../components/personal/WatchReview.vue', () => ({
+  default: { template: '<div id="watch"><input /></div>' },
+}))
+vi.mock('../components/personal/YearReview.vue', () => ({
+  default: { template: '<div id="annual"><input /></div>' },
+}))
+it('resets each panel on leaving, and never mounts the annual view for an unknown tab', async () => {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/personal', component: PersonalView }],
+  })
+  await router.push('/personal')
+  const app = createApp(PersonalView).use(i18n).use(router)
+  const host = document.createElement('div')
+  app.mount(host)
+  try {
+    for (const id of ['annual', 'coverage', 'watch', 'coverage', 'annual']) {
+      await router.replace({ path: '/personal', query: { tab: id } })
+      await nextTick()
+      const input = host.querySelector<HTMLInputElement>('#' + id + ' input')!
+      expect(input.value).toBe('')
+      input.value = 'sensitive'
+      expect(host.querySelector('nav a[aria-current]')?.id).toBe('personal-' + id)
+      expect(host.querySelectorAll('.panel input')).toHaveLength(1)
+    }
+    await router.replace('/personal?tab=not-a-page')
+    await nextTick()
+    expect(host.querySelector('#delivery')).toBeTruthy()
+    expect(host.querySelector('input')).toBeNull()
+  } finally {
+    app.unmount()
+  }
+})

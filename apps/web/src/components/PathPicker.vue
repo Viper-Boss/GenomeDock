@@ -2,11 +2,11 @@
 <!-- Choose files or a folder. Desktop: native OS dialog. NAS/browser: a
      server-side browser restricted to the authorised folders. -->
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowUp, File, Folder, ScanSearch } from 'lucide-vue-next'
 import Modal from './Modal.vue'
-import { api, errorText } from '../api/client'
+import { api } from '../api/client'
 import type { DirEntry, DirListing } from '../api/types'
 import { isTauri, pickDirectory, pickFiles } from '../utils/desktop'
 import { bytes } from '../utils/format'
@@ -24,18 +24,32 @@ const error = ref('')
 const loading = ref(false)
 const found = ref<DirEntry[] | null>(null)
 const native = isTauri()
+let active: AbortController | undefined
+onBeforeUnmount(() => active?.abort())
 
-async function load(path?: string | null) {
+async function browse(task: (signal: AbortSignal) => Promise<void>) {
+  active?.abort()
+  const controller = new AbortController()
+  active = controller
   loading.value = true
   error.value = ''
   found.value = null
   try {
-    listing.value = await api.get<DirListing>('/api/v1/fs/browse' + (path ? `?path=${encodeURIComponent(path)}` : ''))
-  } catch (e) {
-    error.value = errorText(e, locale.value)
+    await task(controller.signal)
+  } catch {
+    if (!controller.signal.aborted) error.value = locale.value === 'en'
+      ? 'Cannot read this folder. Check the mount and directory permissions.'
+      : '无法读取目录，请检查挂载状态和目录权限。'
   } finally {
-    loading.value = false
+    if (!controller.signal.aborted) loading.value = false
   }
+}
+
+function load(path?: string | null) {
+  return browse(async signal => {
+    const value = await api.post<DirListing>('/api/v1/fs/browse', { path }, signal)
+    if (!signal.aborted) listing.value = value
+  })
 }
 
 onMounted(async () => {
@@ -71,17 +85,15 @@ function click(e: DirEntry) {
   else s.add(e.path)
   selected.value = s
 }
-async function discover() {
-  if (!listing.value?.path) return
-  loading.value = true
-  try {
-    found.value = await api.post<DirEntry[]>('/api/v1/fs/discover', { path: listing.value.path, max_depth: 4 })
-    selected.value = new Set(found.value.filter(matches).map((f) => f.path))
-  } catch (e) {
-    error.value = errorText(e, locale.value)
-  } finally {
-    loading.value = false
-  }
+function discover() {
+  const path = listing.value?.path
+  if (!path) return
+  return browse(async signal => {
+    const value = await api.post<DirEntry[]>('/api/v1/fs/discover', { path, max_depth: 4 }, signal)
+    if (signal.aborted) return
+    found.value = value
+    selected.value = new Set(value.filter(matches).map((f) => f.path))
+  })
 }
 function confirm() {
   if (props.mode === 'dir') {
@@ -105,7 +117,7 @@ function confirm() {
         <span class="spacer" />
         <button v-if="mode === 'files' && listing?.path" class="btn sm" @click="discover"><ScanSearch :size="15" />{{ t('picker.discover') }}</button>
       </div>
-      <div v-if="error" class="notice err">{{ error }}</div>
+      <div v-if="error" class="notice err" role="alert">{{ error }}</div>
       <div class="list">
         <div v-if="loading" class="skeleton" style="height: 120px" />
         <template v-else-if="found">
@@ -117,7 +129,7 @@ function confirm() {
         </template>
         <template v-else>
           <div v-if="!entries.length" class="empty small">{{ t('picker.empty') }}</div>
-          <div v-for="e in entries" :key="e.path" class="entry" :class="{ sel: selected.has(e.path), dim: !e.is_dir && !matches(e) }" @click="click(e)">
+          <div v-for="e in entries" :key="e.path" role="button" tabindex="0" :aria-disabled="!e.is_dir && !matches(e)" :aria-pressed="e.is_dir ? undefined : selected.has(e.path)" class="entry" :class="{ sel: selected.has(e.path), dim: !e.is_dir && !matches(e) }" @keydown.enter.prevent="click(e)" @keydown.space.prevent="click(e)" @click="click(e)">
             <Folder v-if="e.is_dir" :size="16" class="fi" /><File v-else :size="16" />
             <span class="ellipsis">{{ e.name }}</span><span class="spacer" />
             <span v-if="e.format_hint" class="tag gray">{{ e.format_hint }}</span>
@@ -127,15 +139,15 @@ function confirm() {
         </template>
       </div>
       <div class="field">
-        <label>{{ t('picker.manual') }}</label>
-        <input v-model="manual" class="input" placeholder="/vol1/1000/genome/sample.cram" />
+        <label for="picker-path">{{ t('picker.manual') }}</label>
+        <input id="picker-path" v-model="manual" autocomplete="off" spellcheck="false" class="input" placeholder="/vol1/1000/genome/sample.cram" />
       </div>
     </div>
     <template #footer>
       <span v-if="mode === 'files'" class="small muted">{{ t('picker.selected', { n: selected.size }) }}</span>
       <span class="spacer" />
       <button class="btn" @click="emit('close')">{{ t('common.cancel') }}</button>
-      <button class="btn primary" :disabled="mode === 'files' ? !selected.size && !manual.trim() : !listing?.path && !manual.trim()" @click="confirm">{{ t('picker.select') }}</button>
+      <button class="btn primary" :disabled="loading || (mode === 'files' ? !selected.size && !manual.trim() : !listing?.path && !manual.trim())" @click="confirm">{{ t('picker.select') }}</button>
     </template>
   </Modal>
 </template>

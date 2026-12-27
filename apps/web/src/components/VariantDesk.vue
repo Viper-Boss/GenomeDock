@@ -1,8 +1,9 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { ref, reactive, computed, watch, onMounted } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { api, errorText } from '../api/client'
+import { api } from '../api/client'
+import { profileError, profileMessage, type ProfileError } from './profileError'
 import { Star, BookMarked } from 'lucide-vue-next'
 type Gene = { kind: 'gene'; chr: string; index: string; gid: string; symbol: string; lo: number; hi: number }
 type Target =
@@ -57,8 +58,24 @@ const notes = ref<Note[]>([]),
 const result = ref<Result>(),
   page = ref(0),
   busy = ref(false),
-  error = ref(''),
+  failure = ref<ProfileError>(),
   saved = ref(false)
+const error = computed(() => profileMessage(failure.value, locale.value))
+const editor = ref<HTMLTextAreaElement>()
+const initial = ref({ body: '', star: false })
+const writing = ref(false),
+  discard = ref(false)
+const dirty = computed(
+  () => !!editing.value && (body.value !== initial.value.body || star.value !== initial.value.star),
+)
+const protectedNote = computed(() => writing.value || dirty.value)
+function focusNote() {
+  editor.value?.scrollIntoView?.({ block: 'center' })
+  editor.value?.focus()
+}
+defineExpose({ protectedNote, focusNote })
+const life = new AbortController()
+onBeforeUnmount(() => life.abort())
 const q = reactive({
   chr: '',
   lo: 1,
@@ -117,20 +134,23 @@ const variant = (r: Row): Target => ({
   alt: r.alt,
 })
 const send = <T,>(action: string, fields: object = {}) =>
-  api.post<T>('/api/v1/profiles', { action, id: props.id, ...fields })
+  api.post<T>('/api/v1/profiles', { action, id: props.id, ...fields }, life.signal)
 async function task(fn: () => Promise<void>) {
   if (busy.value) return
   busy.value = true
-  error.value = ''
+  failure.value = undefined
   saved.value = false
   try {
     await fn()
   } catch (e) {
-    error.value = errorText(e, locale.value)
-    if ((e as { status?: number }).status === 403) {
+    if (life.signal.aborted) return
+    failure.value = profileError(e)
+    if (failure.value === 'access') {
       data.value = undefined
       notes.value = []
-      editing.value = undefined
+      closeEditor()
+      needle.value = ''
+      genes.value = undefined
       result.value = undefined
     }
   } finally {
@@ -150,10 +170,12 @@ function move(direction: number) {
 onMounted(() =>
   task(async () => {
     const d = await send<Data>('open')
+    if (life.signal.aborted) return
     data.value = d
     notes.value = d.notes
     range(d.sequences[0].chr)
     libs.value = (await api.get<Library[]>('/api/v1/genes')).filter((a) => a.reference_id === d.reference_id)
+    if (life.signal.aborted) return
     lib.value = libs.value[0]?.id || ''
     db.value = (await api.get<CV[]>('/api/v1/clinvar')).filter((a) => a.assembly === d.assembly)
   }),
@@ -225,7 +247,7 @@ function browse(p = 0) {
 function jump(t: Target) {
   if (t.kind === 'journal') return
   if (!data.value?.sequences.some((s) => s.chr === t.chr)) {
-    error.value = l('该序列未通过 VCF 与参考的一致性检查。', 'Sequence unavailable for this VCF and reference.')
+    failure.value = 'sequence'
     return
   }
   if (t.kind === 'gene') range(t.chr, t.lo, t.hi)
@@ -233,38 +255,81 @@ function jump(t: Target) {
   browse()
 }
 function edit(t: Target) {
+  if (protectedNote.value || busy.value) return
   const old = lookup(t)
   editing.value = t
   star.value = old?.favorite ?? t.kind !== 'journal'
   body.value = old?.body || ''
+  initial.value = { body: body.value, star: star.value }
   erase.value = false
+  discard.value = false
   saved.value = false
+  nextTick(() => editor.value?.focus())
 }
-function save(remove = false) {
-  return task(async () => {
-    notes.value = await send<Note[]>(remove ? 'remove' : 'save', {
-      target: editing.value,
-      ...(remove ? {} : { favorite: star.value, body: body.value }),
+function closeEditor() {
+  editing.value = undefined
+  initial.value = { body: '', star: false }
+  body.value = ''
+  star.value = erase.value = discard.value = false
+}
+function cancelEdit() {
+  if (writing.value) return
+  if (dirty.value && !discard.value) {
+    discard.value = true
+    erase.value = false
+  } else closeEditor()
+}
+watch(
+  [star, body],
+  () => {
+    erase.value = discard.value = false
+  },
+  { flush: 'sync' },
+)
+async function save(remove = false) {
+  const target = editing.value
+  if (busy.value || !target || (remove && !erase.value)) return
+  writing.value = true
+  discard.value = erase.value = false
+  try {
+    await task(async () => {
+      const updated = await send<Note[]>(remove ? 'remove' : 'save', {
+        target,
+        ...(remove ? {} : { favorite: star.value, body: body.value }),
+      })
+      if (life.signal.aborted) return
+      if (!Array.isArray(updated)) throw Error()
+      notes.value = updated
+      closeEditor()
+      saved.value = true
     })
-    editing.value = undefined
-    body.value = ''
-    saved.value = true
-  })
+  } finally {
+    writing.value = false
+  }
+}
+function removeNote() {
+  if (erase.value) return save(true)
+  erase.value = true
+  discard.value = false
 }
 </script>
 <template>
-  <div role="alert" class="notice" v-if="error">{{ error }}</div>
+  <div role="alert" class="notice" v-if="error && !editing">{{ error }}</div>
   <div v-if="!data && busy" role="status">{{ l('核对参考与样本…', 'Checking sample and reference…') }}</div>
   <div v-if="data" class="desk">
     <section class="card stack query">
       <div class="row wrap">
         <h2>{{ alias }}</h2>
         <span class="tag">{{ data.assembly || l('自定义参考', 'Custom reference') }}</span
-        ><span class="small muted">{{ data.sequences.length }} {{ l('条序列匹配', 'matched sequences') }}</span>
+        ><span class="small muted"
+          >{{ data.sequences.length }} {{ l('条序列匹配', 'matched sequences') }}</span
+        >
       </div>
       <form class="row wrap" v-if="libs.length" @submit.prevent="find">
         <select class="select" v-model="lib" :aria-label="l('注释版本', 'Annotation')">
-          <option v-for="g in libs" :value="g.id" :key="g.id">{{ g.release }} · {{ g.sha256.slice(0, 8) }}</option>
+          <option v-for="g in libs" :value="g.id" :key="g.id">
+            {{ g.release }} · {{ g.sha256.slice(0, 8) }}
+          </option>
         </select>
         <input
           id="profile-gene"
@@ -288,11 +353,13 @@ function save(remove = false) {
         <div v-if="!genes.length" class="small">{{ l('没有命中', 'No matches') }}</div>
         <div class="row wrap" v-for="g in genes" :key="g.chr + g.gid">
           <button class="btn sm" :disabled="busy" @click="jump(g)">{{ label(g) }}</button>
-          <button class="btn sm" :disabled="busy" @click="edit(g)">
+          <button class="btn sm" :disabled="busy || protectedNote" @click="edit(g)">
             {{ lookup(g)?.favorite ? '★' : '☆' }} {{ l('收藏与笔记', 'Bookmark & notes') }}
           </button>
         </div>
-        <small v-if="more">{{ l('仅显示前 30 条，请细化搜索。', 'First 30 only. Narrow the search.') }}</small>
+        <small v-if="more">{{
+          l('仅显示前 30 条，请细化搜索。', 'First 30 only. Narrow the search.')
+        }}</small>
       </div>
       <div class="fields">
         <label
@@ -301,7 +368,9 @@ function save(remove = false) {
             <option v-for="s in data.sequences" :value="s.chr" :key="s.chr">{{ s.chr }}</option>
           </select></label
         >
-        <label>{{ l('起点', 'Start') }}<input type="number" min="1" class="input" v-model.number="q.lo" /></label>
+        <label
+          >{{ l('起点', 'Start') }}<input type="number" min="1" class="input" v-model.number="q.lo"
+        /></label>
         <label>{{ l('终点', 'End') }}<input type="number" class="input" v-model.number="q.hi" /></label>
         <label
           >{{ l('变异类型', 'Type')
@@ -331,7 +400,9 @@ function save(remove = false) {
         /></label>
       </div>
       <div class="row wrap">
-        <label class="small"><input type="checkbox" v-model="q.pass" /> {{ l('仅 PASS', 'PASS only') }}</label>
+        <label class="small"
+          ><input type="checkbox" v-model="q.pass" /> {{ l('仅 PASS', 'PASS only') }}</label
+        >
         <template v-if="seq?.clinical && db.length">
           <select class="select" v-model="q.clinvar" aria-label="ClinVar">
             <option value="">{{ l('不查 ClinVar', 'No ClinVar lookup') }}</option>
@@ -387,12 +458,13 @@ function save(remove = false) {
             ><b>{{ q.chr }} · {{ r.pos.toLocaleString() }}</b
             ><code>{{ r.reference }} → {{ r.alt }}</code
             ><span class="spacer" />
-            <button class="btn sm" @click="edit(variant(r))" :disabled="busy">
+            <button class="btn sm" @click="edit(variant(r))" :disabled="busy || protectedNote">
               {{ lookup(variant(r))?.favorite ? '★' : '☆' }} {{ l('记笔记', 'Note') }}
             </button>
           </div>
           <div class="small muted">
-            {{ zyg[r.zygosity] }} · GT {{ r.gt }} · ALT #{{ r.index }} · QUAL {{ r.qual ?? '—' }} · {{ r.filter }}
+            {{ zyg[r.zygosity] }} · GT {{ r.gt }} · ALT #{{ r.index }} · QUAL {{ r.qual ?? '—' }} ·
+            {{ r.filter }}
           </div>
           <details v-if="r.count !== null">
             <summary>ClinVar · {{ r.count }} {{ r.conflict ? l('记录存在冲突', 'Conflict') : '' }}</summary>
@@ -403,7 +475,8 @@ function save(remove = false) {
           </details>
         </div>
         <div v-if="result.total > 50" class="row wrap">
-          <button class="btn sm" :disabled="!page" @click="browse(page - 1)">{{ l('上一页', 'Previous') }}</button
+          <button class="btn sm" :disabled="!page" @click="browse(page - 1)">
+            {{ l('上一页', 'Previous') }}</button
           >{{ page + 1 }} / {{ Math.ceil(result.total / 50)
           }}<button class="btn sm" :disabled="(page + 1) * 50 >= result.total" @click="browse(page + 1)">
             {{ l('下一页', 'Next') }}
@@ -420,14 +493,22 @@ function save(remove = false) {
     <section class="card stack journal">
       <div class="row wrap">
         <BookMarked :size="19" /><b>{{ l('收藏与研究笔记', 'Bookmarks & notes') }} · {{ notes.length }}</b
-        ><span class="spacer" /><button class="btn sm" @click="edit({ kind: 'journal' })">
+        ><span class="spacer" /><button
+          id="note-journal"
+          class="btn sm"
+          :disabled="busy || protectedNote"
+          @click="edit({ kind: 'journal' })"
+        >
           {{ l('研究日志', 'Journal') }}
         </button>
       </div>
       <form class="stack" v-if="editing" @submit.prevent="save()">
         <b>{{ label(editing) }}</b>
+        <div role="alert" class="notice err" v-if="error">{{ error }}</div>
         <textarea
           id="research-note"
+          ref="editor"
+          :disabled="writing"
           class="input"
           maxlength="2000"
           rows="5"
@@ -437,18 +518,27 @@ function save(remove = false) {
           :aria-label="l('笔记内容', 'Note text')"
           :placeholder="l('记录观察、疑问与资料来源…', 'Observations, questions, sources…')"
         ></textarea>
-        <label class="small"><input type="checkbox" v-model="star" /> {{ l('加入收藏', 'Bookmark') }}</label>
+        <label class="small"
+          ><input type="checkbox" v-model="star" :disabled="writing" /> {{ l('加入收藏', 'Bookmark') }}</label
+        >
+        <small v-if="protectedNote" class="muted" role="status">{{
+          writing
+            ? l('正在更新笔记，请稍候。', 'Updating note. Please wait.')
+            : l(
+                '草稿仅在本页。请保存或放弃后再切换。',
+                'Draft on this page only. Save or discard before switching.',
+              )
+        }}</small>
         <div class="row wrap">
           <button id="note-save" class="btn primary sm" :disabled="busy || (!star && !body.trim())">
             {{ l('保存', 'Save') }}</button
-          ><button type="button" class="btn sm" @click="editing = undefined">{{ l('取消', 'Cancel') }}</button>
-          <button
-            v-if="lookup(editing)"
-            class="btn sm"
-            type="button"
-            :disabled="busy"
-            @click="erase ? save(true) : (erase = true)"
-          >
+          ><button id="note-cancel" type="button" class="btn sm" :disabled="writing" @click="cancelEdit">
+            {{ discard ? l('确认放弃草稿', 'Confirm discard') : l('取消', 'Cancel') }}
+          </button>
+          <button v-if="discard" class="btn sm" type="button" @click="discard = false">
+            {{ l('继续编辑', 'Keep editing') }}
+          </button>
+          <button v-if="lookup(editing)" class="btn sm" type="button" :disabled="busy" @click="removeNote">
             {{ erase ? l('确认删除', 'Confirm delete') : l('删除', 'Delete') }}
           </button>
         </div>
@@ -479,7 +569,12 @@ function save(remove = false) {
         <p>{{ n.body }}</p>
         <div class="row wrap">
           <small class="muted">{{ new Date(n.updated).toLocaleDateString(locale) }}</small
-          ><span class="spacer" /><button class="btn sm" @click="edit(n.target)">{{ l('编辑', 'Edit') }}</button
+          ><span class="spacer" /><button
+            class="btn sm"
+            :disabled="busy || protectedNote"
+            @click="edit(n.target)"
+          >
+            {{ l('编辑', 'Edit') }}</button
           ><button v-if="n.target.kind !== 'journal'" class="btn sm" @click="jump(n.target)" :disabled="busy">
             {{ l('定位', 'Locate') }}
           </button>

@@ -31,7 +31,7 @@ type Profile = { id: string; alias: string; active: boolean }
 type Opened = {
   assembly: string | null
   sequences: Sequence[]
-  notes: { favorite: boolean; target: { kind: string; chr?: string; pos?: number } }[]
+  saved: { chr: string; pos: number }[]
 }
 const emit = defineEmits<{ compare: [value: Locus] }>()
 const { locale } = useI18n()
@@ -163,7 +163,7 @@ function open() {
   const id = profile.value
   if (!id) return
   run(async (signal) => {
-    const data = await api.post<Opened>('/api/v1/profiles', { action: 'open', id }, signal)
+    const data = await api.post<Opened>('/api/v1/profiles', { action: 'locus_info', id }, signal)
     if (signal.aborted) return
     let libs: Release[] = []
     if (data.assembly) {
@@ -184,14 +184,8 @@ function open() {
     loadingProfile = false
     const byName = new Map(data.sequences.map((s) => [s.chr, s.length]))
     const unique = new Map<string, { chr: string; pos: number }>()
-    for (const { favorite, target: t } of data.notes) {
-      if (
-        favorite &&
-        t.kind === 'variant' &&
-        t.chr &&
-        t.pos &&
-        position(String(t.pos), byName.get(t.chr) ?? 0)
-      )
+    for (const t of data.saved) {
+      if (position(String(t.pos), byName.get(t.chr) ?? 0))
         unique.set(t.chr + ':' + t.pos, { chr: t.chr, pos: t.pos })
     }
     saved.value = [...unique.values()]

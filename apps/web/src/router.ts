@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createRouter, createWebHistory } from 'vue-router'
-import { onUnauthorized } from './api/client'
+import { invalidateSession, onUnauthorized } from './api/client'
 import { useApp } from './stores/app'
 import { useLive } from './stores/live'
 
@@ -29,24 +29,39 @@ export const router = createRouter({
 })
 
 let loaded = false
-onUnauthorized(() => {
+let revision = 0
+function endSession() {
+  revision++
   loaded = false
-  if (router.currentRoute.value.path !== '/login') router.push('/login')
+  invalidateSession()
+  useLive().stopAll()
+  useApp().clearSession()
+}
+onUnauthorized(() => {
+  endSession()
+  if (router.currentRoute.value.path !== '/login') void router.replace('/login')
 })
 
 router.beforeEach(async (to) => {
   const app = useApp()
-  if (to.meta.public) return true
+  if (to.meta.public) {
+    endSession()
+    return true
+  }
+  const current = revision
   try {
     const a = app.auth ?? (await app.loadAuth())
-    if (!a?.authenticated) return '/login'
+    if (current !== revision || !a?.authenticated) return '/login'
     if (!loaded) {
       await app.loadAfterLogin()
+      if (current !== revision || !app.auth?.authenticated) return '/login'
       useLive().start()
       loaded = true
     }
   } catch {
-    // service unreachable: show the page, the offline banner explains it
+    if (current !== revision || !app.auth?.authenticated) return '/login'
+    // Permit the current authenticated workspace to show its offline state.
+    useLive().start()
     return true
   }
   if (!app.onboardingDone && to.path !== '/welcome') return '/welcome'

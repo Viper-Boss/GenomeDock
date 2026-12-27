@@ -87,10 +87,10 @@ async function open(clinical = true) {
     .mockResolvedValueOnce({
       sequences: [{ ...seq, clinical }],
       assembly: 'GRCh38',
-      notes: [
-        { favorite: true, target: { kind: 'variant', chr: 'chr1', pos: 51 }, body: 'private text' },
-        { favorite: true, target: { kind: 'variant', chr: 'chr1', pos: 51 } },
-        { favorite: true, target: { kind: 'variant', chr: 'chr2', pos: 52 } },
+      saved: [
+        { chr: 'chr1', pos: 51 },
+        { chr: 'chr1', pos: 51 },
+        { chr: 'chr2', pos: 52 },
       ],
     })
   vi.mocked(request).mockResolvedValueOnce([db, { ...db, assembly: 'GRCh37', sha256: 'a'.repeat(64) }])
@@ -101,7 +101,7 @@ async function open(clinical = true) {
   expect(view.text()).not.toContain('Withdrawn')
   await view.get('#locus-profile').setValue('A')
   await flushPromises()
-  expect(view.text()).not.toContain('private text')
+  expect(vi.mocked(api.post).mock.calls[1][1]).toEqual({ action: 'locus_info', id: 'A' })
   expect(view.findAll('#locus-saved option')).toHaveLength(2)
   await view.get('#locus-saved').setValue('0')
   expect(vi.mocked(api.post)).toHaveBeenCalledTimes(2)

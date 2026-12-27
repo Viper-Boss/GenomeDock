@@ -1,9 +1,11 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { computed, ref, onMounted } from 'vue'
+import { computed, ref, onMounted, inject, watch } from 'vue'
+import { matchedRouteKey, onBeforeRouteLeave } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { BookUser, LockKeyhole } from 'lucide-vue-next'
-import { api, errorText } from '../api/client'
+import { api } from '../api/client'
+import { profileError, profileMessage, type ProfileError } from '../components/profileError'
 import type { FileRecord, ReferenceRecord } from '../api/types'
 import VariantDesk from '../components/VariantDesk.vue'
 const { t, locale } = useI18n(),
@@ -19,34 +21,73 @@ const alias = ref(''),
   rid = ref(''),
   consent = ref(false),
   busy = ref(false),
-  error = ref(''),
+  failure = ref<ProfileError>(),
   mode = ref('')
+const error = computed(() => profileMessage(failure.value, locale.value))
+const desk = ref<InstanceType<typeof VariantDesk>>()
+const locked = computed(() => desk.value?.protectedNote === true)
+const blocked = computed(() => busy.value || locked.value)
+const leaveWarning = ref(false)
+// Never hold the session open on a forced logout. In standalone mounts
+// there is no router-view to register a navigation guard with.
+if (inject(matchedRouteKey, undefined)) {
+  onBeforeRouteLeave((to) => {
+    if (to.path === '/login' || !locked.value) return true
+    leaveWarning.value = true
+    return false
+  })
+}
+watch(
+  locked,
+  (value, _, cleanup) => {
+    if (!value) {
+      leaveWarning.value = false
+      return
+    }
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = true
+    }
+    window.addEventListener('beforeunload', warn)
+    cleanup(() => window.removeEventListener('beforeunload', warn))
+  },
+  { flush: 'sync' },
+)
 const gene =
-  typeof history.state?.gene === 'string' && /^[A-Z0-9-]{1,32}$/.test(history.state.gene) ? history.state.gene : ''
+  typeof history.state?.gene === 'string' && /^[A-Z0-9-]{1,32}$/.test(history.state.gene)
+    ? history.state.gene
+    : ''
 const send = <T,>(data: object) => api.post<T>('/api/v1/profiles', data)
 function reset(state = '') {
+  if (locked.value) return
   mode.value = state
   vcf.value = rid.value = ''
   alias.value = state === 'rename' ? active.value?.alias || '' : ''
   consent.value = false
-  error.value = ''
+  failure.value = undefined
 }
 function createProfile() {
   select('')
   reset('create')
 }
 function select(id: string) {
+  if (locked.value) return
   selected.value = id
   reset()
 }
+function changeProfile(event: Event) {
+  const selectEl = event.target as HTMLSelectElement
+  if (locked.value || (busy.value && mode.value)) selectEl.value = selected.value
+  else select(selectEl.value)
+}
 async function run(fn: () => Promise<void>) {
   if (busy.value) return
-  error.value = ''
+  failure.value = undefined
   busy.value = true
   try {
     await fn()
   } catch (e) {
-    error.value = errorText(e, locale.value)
+    failure.value = profileError(e)
   } finally {
     busy.value = false
   }
@@ -111,8 +152,9 @@ function submit() {
           }}
         </p>
       </div>
+      <router-link class="btn" to="/personal?tab=watch">{{ t('nav.watch') }}</router-link>
       <router-link class="btn" to="/personal?tab=locus">{{ t('nav.locus') }}</router-link>
-      <button class="btn primary" :disabled="busy" @click="createProfile">
+      <button class="btn primary" :disabled="blocked" @click="createProfile">
         ＋ {{ l('新建档案', 'New profile') }}
       </button>
     </header>
@@ -121,16 +163,25 @@ function submit() {
       {{ l('仅查看记录，不预测表型', 'Record lookup only. No trait prediction.') }}
     </div>
     <div class="notice" role="alert" v-if="error">{{ error }}</div>
+    <div class="notice warn" role="alert" v-if="locked && leaveWarning">
+      {{
+        l(
+          '离开前请先完成笔记保存，或在编辑区确认放弃草稿。',
+          'Finish saving or discard your draft before leaving.',
+        )
+      }}
+      <button class="btn sm" @click="desk?.focusNote()">{{ l('回到笔记', 'Back to note') }}</button>
+    </div>
     <section class="card stack manager">
       <div class="row wrap">
         <BookUser :size="21" /><b>{{ l('本地档案', 'Local profiles') }} · {{ profiles.length }}</b>
         <select
           id="profile-choice"
           class="select"
-          :disabled="busy"
+          :disabled="blocked"
           :value="selected"
           :aria-label="l('选择档案', 'Select profile')"
-          @change="select(($event.target as HTMLSelectElement).value)"
+          @change="changeProfile"
         >
           <option value="">{{ l('选择档案', 'Select profile') }}</option>
           <option v-for="p in profiles" :value="p.id" :key="p.id">
@@ -139,18 +190,23 @@ function submit() {
         </select>
         <span class="spacer" />
         <template v-if="active">
-          <button class="btn sm" :disabled="busy" @click="reset('rename')">{{ l('改名', 'Rename') }}</button>
-          <button class="btn sm" :disabled="busy" @click="reset('consent')">
+          <button class="btn sm" :disabled="blocked" @click="reset('rename')">
+            {{ l('改名', 'Rename') }}
+          </button>
+          <button class="btn sm" :disabled="blocked" @click="reset('consent')">
             {{ active.active ? l('撤销授权', 'Revoke') : l('重新授权', 'Authorize') }}
           </button>
-          <button class="btn sm" :disabled="busy" @click="reset('delete')">
+          <button class="btn sm" :disabled="blocked" @click="reset('delete')">
             {{ l('删除档案', 'Delete profile') }}
           </button>
-          <button class="btn sm" :disabled="busy" @click="select('')">
+          <button class="btn sm" :disabled="blocked" @click="select('')">
             <LockKeyhole :size="14" />{{ l('关闭档案', 'Close profile') }}
           </button>
         </template>
       </div>
+      <button v-if="locked && !leaveWarning" class="btn sm" @click="desk?.focusNote()">
+        {{ l('返回笔记，保存或放弃后切换档案', 'Back to note · Save or discard before switching profiles') }}
+      </button>
       <small class="muted">{{
         l(
           '同一账户内分开管理，不提供账户间隔离。档案和笔记明文保存在本机或 NAS 数据库中，请勿写入实名。',
@@ -163,6 +219,7 @@ function submit() {
             >{{ l('代号', 'Alias') }}
             <input
               id="profile-alias"
+              :disabled="busy"
               v-model.trim="alias"
               required
               maxlength="40"
@@ -172,14 +229,14 @@ function submit() {
           <template v-if="mode === 'create'">
             <label
               >{{ l('单样本 VCF', 'One-sample VCF') }}
-              <select required class="select" v-model="vcf" id="profile-vcf">
+              <select required class="select" v-model="vcf" id="profile-vcf" :disabled="busy">
                 <option value="">{{ l('请选择', 'Select') }}</option>
                 <option v-for="f in files" :key="f.id" :value="f.id">{{ f.display_name }}</option>
               </select></label
             >
             <label
               >{{ l('参考基因组', 'Reference') }}
-              <select required class="select" v-model="rid" id="profile-ref">
+              <select required class="select" v-model="rid" id="profile-ref" :disabled="busy">
                 <option value="">{{ l('请选择', 'Select') }}</option>
                 <option v-for="r in refs" :key="r.id" :value="r.id">{{ r.name }}</option>
               </select></label
@@ -197,7 +254,7 @@ function submit() {
           <router-link to="/references">{{ l('参考库', 'References') }}</router-link>
         </div>
         <label v-if="mode === 'create' || (mode === 'consent' && !active?.active)"
-          ><input type="checkbox" required id="profile-consent" v-model="consent" />
+          ><input type="checkbox" required id="profile-consent" v-model="consent" :disabled="busy" />
           {{
             l(
               '这是我的数据或我已获明确授权，涉及未成年人已获合法监护人许可并保护其权益。',
@@ -230,11 +287,14 @@ function submit() {
                   ? l('核验并打开', 'Verify & open')
                   : l('确认', 'Confirm')
             }}</button
-          ><button type="button" class="btn" :disabled="busy" @click="reset()">{{ l('取消', 'Cancel') }}</button>
+          ><button type="button" class="btn" :disabled="busy" @click="reset()">
+            {{ l('取消', 'Cancel') }}
+          </button>
         </div>
       </form>
     </section>
     <VariantDesk
+      ref="desk"
       v-if="active?.active && !mode"
       :key="active.id"
       :id="active.id"

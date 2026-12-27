@@ -51,6 +51,7 @@ const en: Shape<typeof zh> = {
     localOnly: 'Runs locally, never uploads private data',
   },
   nav: {
+    gaps: 'Coverage gaps', watch: 'Review favorites', annual: 'Year in review',
     personal: 'My genome', delivery: 'File check', locus: 'Locus card', changes: 'Evidence changes',
     profiles: 'Sample profiles', kinship: 'Parent–child', traits: 'Traits',
     dashboard: 'Home', files: 'Genome files', convert: 'Convert', references: 'References',
@@ -118,6 +119,9 @@ const en: Shape<typeof zh> = {
     freeSpace: 'Free on volume', estSize: 'Estimated output',
   },
   kinds: {
+    pack_verify: 'Verify backup',
+    instrument_zip: 'Instrument files → ZIP',
+    reads_pack: 'Archive FASTQ reads', reads_zip: 'FASTQ → ZIP', reads_cram: 'FASTQ → CRAM',
     realign: 'Realign to another reference',
     vcf_normalize: 'Normalize VCF', vcf_liftover: 'Lift over VCF',
     vcf_stats: 'VCF statistics', vcf_filter: 'Filter VCF',

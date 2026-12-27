@@ -3,7 +3,19 @@
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { ClipboardCheck, ScanSearch, GitCompareArrows, ShieldCheck, Eraser } from 'lucide-vue-next'
+import {
+  ClipboardCheck,
+  ScanSearch,
+  GitCompareArrows,
+  ShieldCheck,
+  Eraser,
+  BookmarkCheck,
+  CalendarDays,
+  ChartNoAxesColumn,
+} from 'lucide-vue-next'
+import WatchReview from '../components/personal/WatchReview.vue'
+import CoverageGaps from '../components/personal/CoverageGaps.vue'
+import YearReview from '../components/personal/YearReview.vue'
 import DeliveryCheck from '../components/personal/DeliveryCheck.vue'
 import LocusCard from '../components/personal/LocusCard.vue'
 import EvidenceChanges from '../components/personal/EvidenceChanges.vue'
@@ -12,15 +24,19 @@ const { locale, t } = useI18n()
 const l = (zh: string, en: string) => (locale.value === 'en' ? en : zh)
 const route = useRoute(),
   router = useRouter()
-const tab = computed(() =>
-  route.query.tab === 'locus' ? 'locus' : route.query.tab === 'changes' ? 'changes' : 'delivery',
-)
+const tab = computed(() => tabs.value.find((x) => x.id === route.query.tab)?.id ?? 'delivery')
 const tabs = computed(() => [
   {
     id: 'delivery',
     icon: ClipboardCheck,
     title: t('nav.delivery'),
     desc: l('核对交付清单与文件完整性', 'Check deliveries and integrity'),
+  },
+  {
+    id: 'coverage',
+    icon: ChartNoAxesColumn,
+    title: t('nav.gaps'),
+    desc: l('逐位置检查低覆盖区间', 'Find low-depth intervals'),
   },
   {
     id: 'locus',
@@ -33,6 +49,18 @@ const tabs = computed(() => [
     icon: GitCompareArrows,
     title: t('nav.changes'),
     desc: l('对比两个 ClinVar 版本', 'Compare two ClinVar snapshots'),
+  },
+  {
+    id: 'watch',
+    icon: BookmarkCheck,
+    title: t('nav.watch'),
+    desc: l('批量复查收藏的变异', 'Recheck favorite variants'),
+  },
+  {
+    id: 'annual',
+    icon: CalendarDays,
+    title: t('nav.annual'),
+    desc: l('回顾文件和任务趋势', 'Explore workspace activity'),
   },
 ])
 const locus = shallowRef<EvidenceLocus>()
@@ -140,7 +168,10 @@ const trace = Array.from({ length: 63 }, (_, i) => {
     <div :key="revision" class="panel">
       <DeliveryCheck v-if="tab === 'delivery'" />
       <LocusCard v-else-if="tab === 'locus'" @compare="compare" />
-      <EvidenceChanges v-else :locus="locus" />
+      <EvidenceChanges v-else-if="tab === 'changes'" :locus="locus" />
+      <CoverageGaps v-else-if="tab === 'coverage'" />
+      <WatchReview v-else-if="tab === 'watch'" />
+      <YearReview v-else />
     </div>
   </div>
 </template>
@@ -258,6 +289,25 @@ small {
 .panel {
   min-width: 0;
 }
+@container (min-width: 1160px) {
+  nav {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 10px;
+  }
+  nav a {
+    padding: 13px 10px;
+    gap: 8px;
+    align-items: center;
+  }
+  nav span {
+    width: 33px;
+    height: 33px;
+  }
+  nav small {
+    font-size: 11.5px;
+    line-height: 1.4;
+  }
+}
 @container (max-width:760px) {
   nav {
     gap: 6px;
@@ -309,6 +359,10 @@ small {
   }
   .trace {
     opacity: 0.23;
+  }
+  .copy span {
+    max-width: calc(100% - 83px);
+    line-height: 1.3;
   }
   nav a {
     font-size: 12px;
