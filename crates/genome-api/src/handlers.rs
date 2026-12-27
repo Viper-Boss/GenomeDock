@@ -536,7 +536,7 @@ pub struct ImportReq {
 }
 
 pub async fn import_reference(State(s): State<ApiState>, Json(r): Json<ImportReq>) -> ApiResult<Value> {
-    let (reference, job) = references::import(
+    let (reference, mut job) = references::import(
         &s.app,
         references::ImportSource {
             path: r.path.into(),
@@ -545,7 +545,9 @@ pub async fn import_reference(State(s): State<ApiState>, Json(r): Json<ImportReq
             ..Default::default()
         },
     )
-    .await?;
+    .await
+    .map_err(|e| AppError::new(e.code))?;
+    jobs::public_job(&mut job);
     Ok(Json(json!({"reference": reference, "job": job})))
 }
 
@@ -620,7 +622,11 @@ pub async fn create_job(
     State(s): State<ApiState>,
     Json(r): Json<jobs::CreateJobRequest>,
 ) -> ApiResult<genome_core::model::Job> {
-    Ok(job_response(jobs::create(&s.app, r).await?))
+    let import = r.kind == genome_core::model::JobKind::ReferenceImport;
+    let job = jobs::create(&s.app, r)
+        .await
+        .map_err(|e| if import { AppError::new(e.code) } else { e })?;
+    Ok(job_response(job))
 }
 
 #[derive(Deserialize)]
@@ -650,7 +656,13 @@ pub async fn job_events(
     State(s): State<ApiState>,
     Path(id): Path<String>,
 ) -> ApiResult<Vec<genome_core::model::JobEvent>> {
-    Ok(Json(jobs::events(&s.app, &id).await?))
+    let mut events = jobs::events(&s.app, &id).await?;
+    if !events.is_empty() && jobs::get(&s.app, &id).await?.kind == genome_core::model::JobKind::ReferenceImport {
+        for event in &mut events {
+            event.detail = None;
+        }
+    }
+    Ok(Json(events))
 }
 
 pub async fn cancel_job(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<genome_core::model::Job> {
@@ -663,7 +675,17 @@ pub async fn discard_checkpoint(State(s): State<ApiState>, Path(id): Path<String
 }
 
 pub async fn retry_job(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<genome_core::model::Job> {
-    Ok(job_response(jobs::retry(&s.app, &id).await?))
+    match jobs::retry(&s.app, &id).await {
+        Ok(job) => Ok(job_response(job)),
+        Err(e) => {
+            // A failed retry can expose the stored source via a path-policy error.
+            let original = jobs::get(&s.app, &id).await?;
+            if original.kind == genome_core::model::JobKind::ReferenceImport {
+                return Err(AppError::new(e.code).into());
+            }
+            Err(e.into())
+        }
+    }
 }
 
 // -------------------------------------------------------------- downloads

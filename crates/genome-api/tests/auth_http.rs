@@ -10,10 +10,13 @@ use genome_api::auth::AuthMode;
 use genome_api::{router, ApiState};
 use genome_service::config::{AppConfig, Mode};
 use genome_service::App;
+use serde_json::{json, Value};
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
 use tower::ServiceExt;
 
-async fn app() -> (axum::Router, tempfile::TempDir) {
+async fn app() -> (axum::Router, tempfile::TempDir, Arc<App>) {
     let tmp = tempfile::tempdir().unwrap();
     let cfg = AppConfig {
         mode: Mode::Server,
@@ -27,12 +30,12 @@ async fn app() -> (axum::Router, tempfile::TempDir) {
     };
     let a = App::start(cfg).await.unwrap();
     let r = router(ApiState {
-        app: a,
+        app: a.clone(),
         auth: AuthMode::Session,
         limiter: Default::default(),
     })
     .layer(MockConnectInfo(SocketAddr::from(([10, 0, 0, 9], 5555))));
-    (r, tmp)
+    (r, tmp, a)
 }
 
 fn post(path: &str) -> axum::http::request::Builder {
@@ -54,7 +57,7 @@ async fn send(r: &axum::Router, req: Request<Body>) -> (StatusCode, String, Opti
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auth_and_csrf() {
-    let (r, _tmp) = app().await;
+    let (r, _tmp, _) = app().await;
     let creds = r#"{"username":"admin","password":"correct-horse"}"#;
 
     // health is public
@@ -200,4 +203,131 @@ async fn auth_and_csrf() {
         .body(Body::empty())
         .unwrap();
     assert_eq!(send(&r, req).await.0, StatusCode::UNAUTHORIZED);
+}
+
+fn check_reference_job(job: &Value, rid: &str) {
+    assert_eq!(job["kind"], "reference_import");
+    assert_eq!(job["title"], "导入参考基因组 / Import reference");
+    assert_eq!(job["params"], json!({"reference_id": rid}));
+    assert!(!job.to_string().contains("private-canary"));
+    for field in ["output_path", "input_redacted", "output_redacted", "command_summary"] {
+        assert!(job[field].is_null());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reference_import_snapshots_and_events_are_private_but_retry_still_works() {
+    use futures_util::StreamExt;
+    let (r, tmp, service) = app().await;
+    let req = post("/api/v1/auth/setup")
+        .header("x-genomedock", "1")
+        .body(Body::from(r#"{"username":"admin","password":"correct-horse"}"#))
+        .unwrap();
+    let session = send(&r, req).await.2.unwrap();
+    let cookie = session.split(';').next().unwrap();
+    let get = |url: &str| {
+        Request::get(url)
+            .header(header::COOKIE, cookie)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let submit = |url: &str, params: Value| {
+        post(url)
+            .header("x-genomedock", "1")
+            .header(header::COOKIE, cookie)
+            .body(Body::from(params.to_string()))
+            .unwrap()
+    };
+    let read = async |req| {
+        let (status, body, _) = send(&r, req).await;
+        assert_eq!(status, StatusCode::OK);
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    let denied = tmp.path().join("private-canary-denied.fa");
+    let fasta = b">chr1\nACGTACGT\n";
+    std::fs::write(&denied, fasta).unwrap();
+    let req = submit("/api/v1/references/import", json!({"path": denied}));
+    let (status, body, _) = send(&r, req).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(body.contains("PATH_FORBIDDEN"));
+    assert!(!body.contains("private-canary"));
+
+    let dir = tmp.path().join("public/private-canary-folder");
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("private-canary-source.fa");
+    let index = dir.join("private-canary-source.fa.fai");
+    std::fs::write(&path, fasta).unwrap();
+    // Force an index mismatch even on systems without installed tools.
+    std::fs::write(&index, b"chr1\t9\t6\t8\t9\n").unwrap();
+    let stream = r.clone().oneshot(get("/api/v1/events")).await.unwrap();
+    assert_eq!(stream.status(), StatusCode::OK);
+    let mut frames = stream.into_body().into_data_stream();
+    let reply = read(submit(
+        "/api/v1/references/import",
+        json!({"path": path, "name": "private-canary-display"}),
+    ))
+    .await;
+    // The explicitly requested reference record keeps its management fields.
+    let rid = reply["reference"]["id"].as_str().unwrap();
+    assert_eq!(reply["reference"]["name"], "private-canary-display");
+    check_reference_job(&reply["job"], rid);
+    let id = reply["job"]["id"].as_str().unwrap();
+    let url = format!("/api/v1/jobs/{id}");
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while let Some(frame) = frames.next().await {
+            let bytes = frame.unwrap();
+            let text = std::str::from_utf8(&bytes).unwrap();
+            if !text.contains("job_updated") {
+                continue;
+            }
+            assert!(!text.contains("private-canary"));
+            let data = text.lines().find_map(|s| s.strip_prefix("data:")).unwrap();
+            let event: Value = serde_json::from_str(data).unwrap();
+            check_reference_job(&event["data"], rid);
+            if event["data"]["state"] == "failed" {
+                return;
+            }
+        }
+        panic!("missing reference failure event");
+    })
+    .await
+    .unwrap();
+    drop(frames);
+    service
+        .db
+        .with(|db| {
+            let stored = genome_storage::jobs::get(db, id)?.unwrap();
+            assert!(stored.params["source_path"]
+                .as_str()
+                .unwrap()
+                .contains("private-canary"));
+            genome_storage::jobs::add_event(db, id, None, None, "stage:faidx", Some(json!({"legacy_path":path})))
+        })
+        .unwrap();
+    check_reference_job(&read(get(&url)).await, rid);
+    check_reference_job(&read(get("/api/v1/jobs")).await["items"][0], rid);
+    check_reference_job(&read(get("/api/v1/dashboard")).await["recent_jobs"][0], rid);
+    let events = read(get(&format!("{url}/events"))).await;
+    assert!(!events.as_array().unwrap().is_empty());
+    assert!(!events.to_string().contains("private-canary"));
+    std::fs::write(&index, b"chr1\t8\t6\t8\t9\n").unwrap();
+    let retry = read(submit(&format!("{url}/retry"), json!({}))).await;
+    check_reference_job(&retry, rid);
+    let retry_id = retry["id"].as_str().unwrap();
+    assert_ne!(id, retry_id);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let retry_url = format!("/api/v1/jobs/{retry_id}");
+        loop {
+            let current = read(get(&retry_url)).await;
+            check_reference_job(&current, rid);
+            assert_ne!(current["state"], "failed");
+            if current["state"] == "completed" {
+                assert_eq!(current["result"]["total_length"], 8);
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
 }

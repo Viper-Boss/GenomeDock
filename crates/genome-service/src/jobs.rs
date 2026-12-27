@@ -13,6 +13,7 @@
 //! * on failure or cancellation only this job's `.part` files are removed.
 
 pub(crate) mod checkpoint;
+mod reference_import;
 use crate::events::Event;
 use crate::settings::{PerformanceSettings, StorageSettings, KEY_PERFORMANCE, KEY_STORAGE};
 use crate::transform::reads::{folder, verify};
@@ -60,9 +61,68 @@ pub struct PackVerification {
     pub copy_path: Option<String>,
 }
 
-/// Archive job snapshots are shared by the dashboard, job list and SSE.
+/// Job snapshots are shared by the dashboard, job list and SSE.
 /// The retry record stays in the database. Fetch locations on demand.
 pub fn public_job(job: &mut Job) {
+    if job.kind == JobKind::ReferenceImport {
+        // Neither basename redaction nor stripping the top-level source path
+        // is enough: old jobs include names in titles, requests and results.
+        job.title = "导入参考基因组 / Import reference".into();
+        job.input_file_id = None;
+        job.input_redacted = None;
+        job.output_path = None;
+        job.output_redacted = None;
+        job.command_summary = None;
+        job.tool_versions = Value::Null;
+        let id = job.params["reference_id"].as_str().filter(|s| {
+            (1..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        });
+        job.params = json!({ "reference_id": id });
+        job.stage = job.stage.take().filter(|stage| {
+            matches!(
+                stage.as_str(),
+                "decompressing" | "verifying_checksum" | "faidx" | "computing_md5" | "publishing" | "done"
+            )
+        });
+        job.result = job.result.take().map(|r| {
+            let checksum = &r["checksum"];
+            let verified = match checksum["algo"].as_str() {
+                Some(algo @ ("md5" | "sha256")) if checksum["verified"] == true => {
+                    json!({"algo": algo, "verified": true})
+                }
+                _ => Value::Null,
+            };
+            json!({
+                "sequences": r["sequences"].as_u64(),
+                "total_length": r["total_length"].as_u64(),
+                "checksum": verified
+            })
+        });
+        // Never return engine output, free text or an arbitrary legacy code.
+        job.error_message = job.error_code.as_mut().map(|code| {
+            let known = [
+                ErrorCode::DiskSpaceLow,
+                ErrorCode::PathForbidden,
+                ErrorCode::FormatUnsupported,
+                ErrorCode::EngineNotFound,
+                ErrorCode::EngineFailed,
+                ErrorCode::ChecksumFailed,
+                ErrorCode::JobInterrupted,
+                ErrorCode::OutputExists,
+                ErrorCode::NotFound,
+                ErrorCode::InvalidInput,
+                ErrorCode::Conflict,
+                ErrorCode::InUse,
+            ]
+            .into_iter()
+            .find(|known| known.as_str() == code)
+            .unwrap_or(ErrorCode::Internal);
+            *code = known.as_str().to_owned();
+            let error = AppError::new(known);
+            format!("{} / {}", error.message_zh, error.message_en)
+        });
+        return;
+    }
     if job.kind.is_pack_task() {
         job.output_path = None;
         job.input_redacted = None;
@@ -637,13 +697,15 @@ pub(crate) async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned
             .ok_or_else(|| AppError::invalid("缺少源文件", "Missing source"))?;
         let src_path = app.policy.check_existing(Path::new(&src))?;
         let src = src_path.to_string_lossy().to_string();
-        let src_size = std::fs::metadata(&src_path)?.len();
+        let stamp = reference_import::Source::open(app, &src_path)?;
+        let src_size = stamp.size();
         if src != r.fasta_path {
             // decompression target in the references directory
             check_space(app, &app.cfg.references_dir(), src_size.saturating_mul(4)).await?;
         }
         params["reference_id"] = json!(rid);
         params["source_path"] = json!(src);
+        params["source_version"] = json!(stamp.version());
         params["fasta_path"] = json!(r.fasta_path);
         params["checksum_algo"] = json!(req.checksum_algo);
         params["checksum_expected"] = json!(req.checksum_expected);
@@ -1009,6 +1071,9 @@ async fn enqueue(app: &Arc<App>, new: NewJob) -> AppResult<Job> {
     // immediately after commit, without an await or a second DB lock.
     app.db
         .call(move |c| {
+            if new.kind == JobKind::ReferenceImport {
+                reference_import::check_available(c, &new)?;
+            }
             let (job, created) = store::enqueue(c, &new)?;
             if created {
                 owner.emit(Event::JobUpdated(job.clone()));
@@ -1037,7 +1102,9 @@ pub async fn cancel(app: &App, id: &str) -> AppResult<Job> {
         .db
         .call(move |c| {
             let job = store::get(c, &jid)?.ok_or_else(AppError::not_found)?;
-            if job.kind.is_archive_job() && job.stage.as_deref() == Some("publishing") {
+            if (job.kind.is_archive_job() || job.kind == JobKind::ReferenceImport)
+                && job.stage.as_deref() == Some("publishing")
+            {
                 return Err(AppError::new(ErrorCode::Conflict).with_messages(
                     "正在保存已核验的输出，无法取消",
                     "Committing verified output. Cancellation is closed.",
@@ -1084,10 +1151,6 @@ pub async fn retry(app: &Arc<App>, id: &str) -> AppResult<Job> {
         req.source_path = job.params["source_path"].as_str().map(String::from);
         req.checksum_algo = job.params["checksum_algo"].as_str().map(String::from);
         req.checksum_expected = job.params["checksum_expected"].as_str().map(String::from);
-        let rid = req.reference_id.clone().unwrap_or_default();
-        app.db
-            .call(move |c| genome_storage::references::set_status(c, &rid, ValidationStatus::Pending))
-            .await?;
     }
     create(app, req).await
 }
@@ -1518,6 +1581,9 @@ async fn run(app: Arc<App>, id: String) -> AppResult<()> {
                 if !matches!(pending.state, JobState::CancelRequested | JobState::Cancelling) {
                     store::transition(c, &jid, JobState::CancelRequested, "cancel_requested", None)?;
                 }
+                if pending.kind == JobKind::ReferenceImport {
+                    reference_import::mark_failed(c, &pending)?;
+                }
                 store::transition(c, &jid, JobState::Cancelled, "cancelled_before_start", None)
             } else {
                 store::transition(c, &jid, JobState::Running, "started", None)
@@ -1526,6 +1592,9 @@ async fn run(app: Arc<App>, id: String) -> AppResult<()> {
         .await?;
     app.emit(Event::JobUpdated(job.clone()));
     if job.state != JobState::Running {
+        if job.kind == JobKind::ReferenceImport {
+            app.emit(Event::ReferencesChanged);
+        }
         app.jobs.forget(&id);
         return Ok(());
     }
@@ -1598,7 +1667,8 @@ async fn run(app: Arc<App>, id: String) -> AppResult<()> {
                     // before its token wakes the worker. Decide under the
                     // same lock as the failure transition in this case.
                     let job = store::get(c, &jid)?.ok_or_else(AppError::not_found)?;
-                    if job.kind.is_pack_task() && matches!(job.state, JobState::CancelRequested | JobState::Cancelling)
+                    if (job.kind.is_pack_task() || job.kind == JobKind::ReferenceImport)
+                        && matches!(job.state, JobState::CancelRequested | JobState::Cancelling)
                     {
                         return store::transition(c, &jid, JobState::Cancelled, "cancelled", None);
                     }
@@ -1745,7 +1815,7 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
         return folder::execute(ctx).await;
     }
     if kind == JobKind::ReferenceImport {
-        return reference_import(ctx).await;
+        return reference_import::execute(ctx).await;
     }
     if kind == JobKind::ToolInstall {
         return crate::tools::execute_install(ctx).await;
@@ -2347,122 +2417,6 @@ async fn report_progress_until<T: Send + 'static>(
     }
 }
 
-async fn reference_import(ctx: &Ctx) -> FResult<Value> {
-    let app = &ctx.app;
-    let rid = ctx
-        .param_str("reference_id")
-        .ok_or_else(|| AppError::internal("reference id"))?;
-    let src = PathBuf::from(
-        ctx.param_str("source_path")
-            .ok_or_else(|| AppError::internal("source"))?,
-    );
-    let fasta = PathBuf::from(ctx.param_str("fasta_path").ok_or_else(|| AppError::internal("fasta"))?);
-    let set_status = |s: ValidationStatus| {
-        let rid = rid.clone();
-        async move {
-            let _ = app
-                .db
-                .call(move |c| genome_storage::references::set_status(c, &rid, s))
-                .await;
-            app.emit(Event::ReferencesChanged);
-        }
-    };
-    set_status(ValidationStatus::Validating).await;
-    let result = async {
-        let mut checksum_result = Value::Null;
-        // 1. publisher checksum of the downloaded file
-        if let (Some(algo), Some(expected)) = (ctx.param_str("checksum_algo"), ctx.param_str("checksum_expected")) {
-            ctx.stage("verifying_checksum", ProgressKind::Exact, Some(0.0)).await;
-            let a = if algo == "sha256" { HashAlgo::Sha256 } else { HashAlgo::Md5 };
-            let got = hash_file(ctx, &src, a).await?;
-            if !got.eq_ignore_ascii_case(&expected) {
-                return Err(Fail::Error(AppError::new(ErrorCode::ChecksumFailed).with_detail(format!("{algo}: expected {expected}, got {got}"))));
-            }
-            checksum_result = json!({"algo": algo, "value": got, "verified": true});
-        }
-        // 2. decompress into the references directory when needed
-        if src != fasta {
-            ctx.stage("decompressing", ProgressKind::Exact, Some(0.0)).await;
-            let part = ctx.part_for(&fasta);
-            let total = std::fs::metadata(&src)?.len().max(1);
-            let progress = Arc::new(Mutex::new(0u64));
-            let (p2, s2, part2, cancel) = (progress.clone(), src.clone(), part.clone(), ctx.cancel.clone());
-            let h = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-                struct Counting<R> { inner: R, n: Arc<Mutex<u64>>, cancel: CancellationToken }
-                impl<R: Read> Read for Counting<R> {
-                    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
-                        if self.cancel.is_cancelled() {
-                            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
-                        }
-                        let k = self.inner.read(b)?;
-                        *self.n.lock().unwrap_or_else(|x| x.into_inner()) += k as u64;
-                        Ok(k)
-                    }
-                }
-                let input = Counting { inner: std::fs::File::open(&s2)?, n: p2, cancel };
-                let mut dec = flate2::read::MultiGzDecoder::new(std::io::BufReader::with_capacity(4 << 20, input));
-                let out = std::fs::OpenOptions::new().write(true).create_new(true).open(&part2)?;
-                let mut w = std::io::BufWriter::with_capacity(4 << 20, out);
-                std::io::copy(&mut dec, &mut w)?;
-                w.flush()?;
-                w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-                Ok(())
-            });
-            report_progress_until(ctx, h, progress, total).await?;
-            finalize(&part, &fasta)?;
-        }
-        ctx.check_cancel()?;
-        // 3. faidx (samtools) unless an index already exists
-        let fai = PathBuf::from(format!("{}.fai", fasta.to_string_lossy()));
-        if !fai.exists() {
-            let tools = app.tools().await?;
-            let fai_part = ctx.part_for(&fai);
-            ctx.run_tools(
-                vec![tools.faidx_to(&fasta, &fai_part, None)],
-                "faidx",
-                Some(fasta.clone()),
-                vec![fai_part.clone()],
-            )
-            .await?;
-            ctx.check_cancel()?;
-            finalize(&fai_part, &fai)?;
-        }
-        // 4. per-contig MD5 (SAM M5 definition)
-        ctx.stage("computing_md5", ProgressKind::Exact, Some(0.0)).await;
-        let total = std::fs::metadata(&fasta)?.len().max(1);
-        let progress = Arc::new(Mutex::new(0u64));
-        let (p2, f2, cancel) = (progress.clone(), fasta.clone(), ctx.cancel.clone());
-        let h = tokio::task::spawn_blocking(move || {
-            let r = std::io::BufReader::with_capacity(4 << 20, std::fs::File::open(&f2)?);
-            genome_core::fasta::digest_fasta(r, |n| {
-                *p2.lock().unwrap_or_else(|x| x.into_inner()) = n;
-                !cancel.is_cancelled()
-            })
-        });
-        let digests = report_progress_until(ctx, h, progress, total).await?;
-        // 5. cross-check lengths with the .fai written by samtools
-        let fai_entries = genome_core::fasta::parse_fai(&std::fs::read_to_string(&fai)?);
-        if fai_entries.len() != digests.len() || fai_entries.iter().zip(&digests).any(|(a, b)| a.name != b.name || a.length != b.length) {
-            return Err(Fail::Error(AppError::new(ErrorCode::ChecksumFailed).with_detail("FASTA index and sequence lengths disagree")));
-        }
-        let n = digests.len();
-        let total_len: u64 = digests.iter().map(|d| d.length).sum();
-        let (rid2, fai_s) = (rid.clone(), fai.to_string_lossy().to_string());
-        app.db.call(move |c| genome_storage::references::store_contigs(c, &rid2, &digests, Some(&fai_s))).await?;
-        Ok(json!({"sequences": n, "total_length": total_len, "fasta": redact_path(&fasta), "checksum": checksum_result}))
-    }
-    .await;
-    match &result {
-        Ok(_) => {
-            app.emit(Event::ReferencesChanged);
-            let app2 = app.clone();
-            tokio::spawn(async move { crate::references::rematch_unbound(&app2).await });
-        }
-        Err(_) => set_status(ValidationStatus::Failed).await,
-    }
-    result
-}
-
 pub async fn list(app: &App, group: &str, page: u32, page_size: u32) -> AppResult<(Vec<Job>, u64)> {
     let g = group.to_string();
     app.db.call(move |c| store::list(c, &g, page, page_size)).await
@@ -2502,6 +2456,67 @@ fn failed_batch_does_not_leave_partial_output() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_reference_import_keeps_only_progress_and_verified_counts() {
+        let private = "/private-data/private-label.fa";
+        let mut job = Job {
+            id: "import-id".into(),
+            kind: JobKind::ReferenceImport,
+            title: private.into(),
+            input_file_id: None,
+            input_redacted: Some(private.into()),
+            output_path: Some(private.into()),
+            output_redacted: Some(private.into()),
+            state: JobState::Completed,
+            stage: Some("done".into()),
+            progress_kind: ProgressKind::Exact,
+            progress_value: Some(1.0),
+            bytes_written: Some(90),
+            created_at: String::new(),
+            started_at: None,
+            finished_at: None,
+            error_code: None,
+            error_message: Some(private.into()),
+            params: json!({
+                "reference_id": "ref-1",
+                "source_path": private, "fasta_path": private,
+                "request": {"source_path": private, "extra": private}
+            }),
+            command_summary: Some(private.into()),
+            tool_versions: json!({"samtools": private}),
+            result: Some(json!({
+                "sequences": 2, "total_length": 64, "fasta": private,
+                "checksum": {"verified": true, "algo": "sha256", "value": private}
+            })),
+        };
+        let mut public = job.clone();
+        public_job(&mut public);
+        assert_eq!(public.params, json!({"reference_id":"ref-1"}));
+        assert_eq!(public.stage.as_deref(), Some("done"));
+        assert_eq!(
+            public.result,
+            Some(json!({
+                "sequences": 2, "total_length": 64,
+                "checksum": {"verified": true, "algo": "sha256"}
+            }))
+        );
+        assert!(!json!(public).to_string().contains("private"));
+        assert_eq!(job.params["request"]["source_path"], private);
+        job.state = JobState::Failed;
+        job.stage = Some(private.into());
+        job.params["reference_id"] = json!(private);
+        job.error_code = Some("CHECKSUM_FAILED".into());
+        job.result = Some(json!({"sequences": private, "checksum": {"algo": private}}));
+        public_job(&mut job);
+        assert_eq!(job.error_code.as_deref(), Some("CHECKSUM_FAILED"));
+        assert!(job.error_message.is_some());
+        assert!(!json!(job).to_string().contains("private"));
+        job.error_code = Some(private.into());
+        public_job(&mut job);
+        assert_eq!(job.error_code.as_deref(), Some("INTERNAL"));
+        assert!(!json!(job).to_string().contains("private"));
+    }
 
     #[tokio::test]
     async fn disconnected_submitter_still_has_a_worker_to_finish_cancellation() -> AppResult<()> {
