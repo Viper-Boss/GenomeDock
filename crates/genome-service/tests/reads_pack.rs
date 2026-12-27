@@ -333,6 +333,26 @@ async fn offline_archive_and_cram_round_trip() {
                 fs::copy(path.with_extension("cram.crai"), &idx).unwrap();
                 let job = jobs::create(&f.app, verify).await.unwrap();
                 wait(&f.app, job, JobState::Completed).await;
+                let external = CreateJobRequest {
+                    kind: JobKind::PackVerify,
+                    reference_id: Some(f.rid.clone()),
+                    portable: Some(jobs::PortableVerification {
+                        path: copy.to_str().unwrap().into(),
+                        sha256: hash.clone(),
+                        index_sha256: Some(result["index_sha256"].as_str().unwrap().into()),
+                        reference_sha256: Some(reference["sha256"].as_str().unwrap().into()),
+                    }),
+                    ..Default::default()
+                };
+                let job = jobs::create(&f.app, external).await.unwrap();
+                let verified = wait(&f.app, job, JobState::Completed).await;
+                assert_eq!(
+                    verified.result,
+                    Some(json!({
+                        "verified":true, "portable":true, "reference_verified":true,
+                        "bytes":result["bytes"], "index_bytes":result["index_bytes"]
+                    }))
+                );
                 fs::remove_file(copy).unwrap();
                 fs::remove_file(idx).unwrap();
             }
