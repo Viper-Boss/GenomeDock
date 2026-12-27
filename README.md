@@ -25,7 +25,7 @@
 拿到了 30× 全基因组测序的 CRAM / BAM / VCF，却不会用命令行？
 
 GenomeDock 把 **Samtools / HTSlib** 这些专业工具做成了一个图形界面：登记文件、自动识别需要的参考基因组、
-下载并按 MD5 校验、一键把 CRAM 解压成 BAM / FASTQ、建索引、做统计——**所有数据只在你自己的电脑或 NAS 上处理，
+下载并按 MD5 校验、一键把 CRAM 解压成 BAM / FASTQ、建索引、做统计——**个人基因组数据只在你自己的电脑或 NAS 上处理，
 从不上传**。开源、免费、没有广告。
 
 > ⚠️ 本软件仅用于个人数据管理与格式处理，**不提供任何医疗诊断或建议**。
@@ -51,7 +51,7 @@ GenomeDock 把 **Samtools / HTSlib** 这些专业工具做成了一个图形界�
   </tr>
 </table>
 
-## 基因组影室 · 开发分支预览
+## 基因组影室 · 实验预览
 
 从「分析与探索 → 基因组影室」打开 3D 示意图，也可从已完成的全基因组质控报告进入。查看平均深度、VCF 记录密度和收藏标记，选定区间后进入本地 IGV。可对比同一参考的两份质控报告并导出差异表。切换到「DNA 艺术画」即可离线制作壁纸、定格画面或保存草稿。默认使用合成图案，无需导入个人文件。[操作指南](docs/USER_GUIDE.md#基因组影室) · [验证范围](docs/INCREMENTAL.md#基因组影室)
 
@@ -59,7 +59,7 @@ GenomeDock 把 **Samtools / HTSlib** 这些专业工具做成了一个图形界�
 | --- | --- |
 | ![GRCh38 主序列示意](docs/media/incremental/chromosomes44.png) | ![合成双螺旋壁纸](docs/media/incremental/artwork44.png) |
 
-## 本地工作台 · v0.1.4
+## 本地工作台
 
 新版工作台按导入、参考核对、转换与分析引导新用户，已登记文件则显示下一步建议。按 Ctrl+K 搜索本地文件、最近任务及功能。支持浅色、深色和窄屏。[界面与验证记录](docs/INCREMENTAL.md#工作台与研究工具更新)
 
@@ -93,9 +93,11 @@ Offline reference dictionaries, opt-in checkpoints for sorted BAM/CRAM and local
 
 ## 下载安装
 
+**升级到 v0.1.5 前**，请等正在运行的任务完成，退出旧版或停止原服务，再启动新版。同一数据目录只允许一个新版服务运行。
+
 在 [Releases](https://github.com/Viper-Boss/GenomeDock/releases) 页面下载：
 
-- **Windows 10/11 x64**：`GenomeDock_<版本>_x64-setup.exe`。安装包已内置 BCFtools、samtools、bgzip、tabix、aria2，无需安装 Rust/Python/WSL。
+- **Windows 10/11 x64**：`GenomeDock_<版本>_x64-setup.exe`。安装包已内置 BCFtools、samtools、bgzip、tabix、Minimap2 和 aria2，无需安装 Rust/Python/WSL。
 - **飞牛 fnOS**：x86 机器用 `genomedock_<版本>_x86.fpk`，ARM64 机器用 `genomedock_<版本>_arm.fpk`。在「应用中心 → 手动安装」上传，安装向导中设置管理员账号，之后在桌面图标或 `http://<NAS地址>:17878` 打开。
 - **Docker**：`docker compose -f packaging/docker/compose.yaml up -d`，然后访问 `http://<主机>:17878`。
 
@@ -105,7 +107,7 @@ Offline reference dictionaries, opt-in checkpoints for sorted BAM/CRAM and local
 
 - 基因数据、文件名、路径从不上传；BT 只用于公开参考数据，私人文件永不做种。
 - NKN 签到由用户选择开启。下载引擎运行时也可能产生网络流量。完全离线模式会停用两者。
-- 开发预览的模型功能默认关闭。主动测试连接或确认发送后，选定的服务会收到固定标签与必要的模型配置。完全离线模式阻止这些请求。
+- 对话模式的外部模型功能默认关闭。主动测试连接或确认发送后，选定的服务会收到固定标签与必要的模型配置。完全离线模式阻止这些请求。
 - 完整说明见 [隐私政策](docs/PRIVACY.md)。
 - 桌面版 API 只监听 `127.0.0.1` 且需要随机令牌；NAS 版必须登录（Argon2id 密码、HttpOnly Cookie、CSRF 防护、登录限速）。
 - 所有外部工具以参数数组调用（不经过 shell），输出先写 `.part` 临时文件，校验通过后才原子改名，取消/失败只清理本任务的临时文件。
@@ -205,7 +207,7 @@ pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build  # 桌面安装
 
 架构与决策见 [docs/ADR-001.md](docs/ADR-001.md)，接口见 [docs/API.md](docs/API.md)。
 
-## AI 接管模式 / AI autopilot · 开发预览
+## AI 接管模式 / AI autopilot · 实验预览
 
 默认打开原工作台。点顶部的「AI 接管模式」，再用一句话安排本地任务，例如「把双端 FASTQ 压缩为 CRAM，再做综合质控，画图出 PDF」。选文件、参考和输出位置，分别确认归档和质控。下载前可以直接核对图表和报告。
 
@@ -217,7 +219,7 @@ pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build  # 桌面安装
 
 Manual mode remains the default. The [chat preview](docs/USER_GUIDE.md#ai-接管模式) recognizes a limited set of English and Chinese tasks locally. No API key is bundled. Bring your own key to check action labels or ask for a short list of next steps. A model never receives your files, results or chat text. You choose the input, confirm each job and save the report yourself.
 
-## 测序归档 / Sequencing archives · 开发预览
+## 测序归档 / Sequencing archives
 
 在「格式转换」中按[交付文件类型](docs/USER_GUIDE.md#测序归档与参考压缩)选择操作。先检查输出位置和空间，确认后才会创建任务。
 
@@ -232,7 +234,7 @@ Manual mode remains the default. The [chat preview](docs/USER_GUIDE.md#ai-接管
 Use **Convert** to archive supported instrument files or FASTQ groups, or to align short reads locally and create a CRAM and CRAI. A ZIP stores the selected bytes and an optional reference fingerprint. It omits unsupported files, including run metadata. CRAM needs the exact verified FASTA, reorders reads and drops header comments. Keep the original data and reference privately. Export trusted checksums and recovery records separately to verify backups in a new workspace.
 
 
-## 我的基因组 / My genome · 开发预览
+## 我的基因组 / My genome
 
 拿到测序文件后，可先[导入交付方的 SHA-256 清单](docs/USER_GUIDE.md#批量核对并打包)。[预览读取量和顺序](docs/media/incremental/delivery-review-zh-CN-1280.png)后逐份核对，遇到不一致会停下。已核对的 R1 和 R2 可以一起带入打包页，由你确认原样 ZIP 或选择已验证参考生成 CRAM。
 
@@ -270,7 +272,7 @@ GenomeDock turns Samtools / HTSlib into a desktop and NAS app for your own genom
 references over HTTPS or BitTorrent with official web seeds, convert CRAM → BAM / FASTQ, build indexes and compute
 statistics — **everything runs on your own computer or NAS**. Windows installer, fnOS packages (x86 / ARM64) and Docker
 are available on the [Releases](https://github.com/Viper-Boss/GenomeDock/releases) page. The UI is available in English
-(switch in the top bar). Version 0.1.4 adds guided conversion and QC, opt-in NKN statistics and an application-level offline preview. See the [privacy policy](docs/PRIVACY.md).
+(switch in the top bar). Version 0.1.5 adds local task chat, sequencing archives and verification, a personal workspace and Genome Studio. The manual workspace stays the default. Close older versions before upgrading. See the [privacy policy](docs/PRIVACY.md).
 
 <p align="center"><img src="docs/media/screenshot-sponsor-en.webp" width="800" alt="Sponsor page"></p>
 

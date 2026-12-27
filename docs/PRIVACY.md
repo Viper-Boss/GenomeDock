@@ -1,6 +1,6 @@
 # 隐私政策 / Privacy policy
 
-适用于 GenomeDock（Windows 桌面版、飞牛 fnOS 版、Docker 版）。最后更新：2026-12-27。
+适用于 GenomeDock（Windows 桌面版、飞牛 fnOS 版、Docker 版）。最后更新：2026-12-28。
 
 GenomeDock 是在**你自己的电脑或 NAS 上**运行的开源软件，NAS 登录账号保存在本地，项目方不运营基因数据服务器。
 项目维护者收不到、也存不下你的任何数据。本页列出软件会进行的**全部**联网行为。
@@ -21,7 +21,7 @@ GenomeDock 是在**你自己的电脑或 NAS 上**运行的开源软件，NAS �
 - 当前对话和模型配置只存于页面内存，不写入应用设置、浏览器存储、任务日志或诊断包。切换供应商、地址或模型后需重填密钥。退出对话、新建对话、注销、离开页面、检测到离线或服务连接中断时，应用丢弃临时密钥。页面清理无法保证物理内存立即擦除，也不能清除外部副本。
 - 使用自管 NAS 时请选择可信 HTTPS 并关闭代理、调试工具和监控系统的请求体日志。浏览器扩展、密码管理器、截图、系统剪贴板和下载目录由用户管理。系统文件选择器、用户主动执行的任务以及本地 PDF 仍可涉及敏感信息。详见[安全边界](SECURITY.md#对话模式)。
 
-## 测序归档与副本复查 · 开发预览
+## 测序归档与副本复查
 
 这些操作由当前电脑或自管 NAS 执行，不向项目方或第三方交付样本。请先检查所选路径指向的实际设备，映射盘、挂载盘、同步目录和操作系统备份可能通过网络复制文件。完全离线模式无法控制这些系统服务。
 
@@ -42,7 +42,7 @@ Packing and verification use the current machine or your NAS. ZIP entries, read 
 
 Batch drafts stay in the current page. Registration and submitted jobs persist. Checking space sends the selected destination and IDs or size estimate to your service. A separate `GenomeDock-extracted.json` may identify files by size, hashes and counts. Confirming a restored-folder check sends that parsed record, the directory and the previous ZIP check ID to your service for storage and retries.
 
-## 我的基因组 · 开发预览
+## 我的基因组
 
 选择或粘贴的交付清单和手填的预期 SHA-256 只在当前面板的内存里比较。导入不会把清单、清单文件名或预期值发给服务。切换面板会清空本页比对状态。逐份检查时，前端向本机或自管 NAS 发送检查类型、文件登记 ID 和请求 ID。任务服务按授权读取文件，保存任务、来源快照和计算结果，文件登记保留实测摘要或结构检查状态。离开面板会停止后续提交，已提交的任务继续运行。文件库更新或重新连接时，页面会向本地服务复核已检查文件的登记。
 
@@ -114,7 +114,7 @@ Desktop preview builds with `offline-first` start offline with usage statistics 
 
 | 行为 | 连接对象 | 说明 |
 |---|---|---|
-| 对话模型连接测试或规划（开发预览） | 选定的 OpenAI、DeepSeek、自填公网 HTTPS 域名或本机 Ollama | 仅在用户主动测试或确认发送后调用。目标、内容和清除方式见[对话与自填 API](#对话与自填-api)。 |
+| 对话模型连接测试或规划（实验预览） | 选定的 OpenAI、DeepSeek、自填公网 HTTPS 域名或本机 Ollama | 仅在用户主动测试或确认发送后调用。目标、内容和清除方式见[对话与自填 API](#对话与自填-api)。 |
 | 下载身高研究模型 | ftp.ebi.ac.uk | 仅在同意条款并点击下载后通过 HTTPS 取得指定版本。对方可见 IP、时间和模型编号。不携带档案、文件名、基因型或得分。离线模式仅用校验通过的缓存。 |
 | 下载 GD110 重组图谱 | bochet.gcc.biostat.washington.edu | 仅主动点击时用 HTTPS 下载固定版本。对方可见 IP、时间和图谱版本。不会发送队列、汇总表、分型或路径。完全离线时禁止联网，仅复用校验过的 110 个遗传坐标。 |
 | 下载或更新 GENCODE | ftp.ebi.ac.uk | 仅在主动下载或重试时通过 HTTPS 访问固定版本的公开 GTF，可能发送续传字节范围。对方可见 IP、时间和公开版本。完全离线时禁止，查询推荐版在本机完成。不会传送基因名、样本、序列、路径或查询区间。 |
@@ -199,7 +199,7 @@ GD110 内置分相表仅含公开汇总，浏览与计算只需本机或自管 N
 
 ## v0.1.4 工作台与旧版日志
 
-以下是已发布 v0.1.4 的行为。开发预览中的文件搜索已改用请求体，详见上方「我的基因组」一节。
+以下是已发布 v0.1.4 的行为。从 v0.1.5 起，文件搜索改用请求体，详见上方「我的基因组」一节。
 
 工作台插图完全在设备绘制。快捷搜索仅向本机或自管 NAS 的文件与任务接口请求，搜索词可能出现在本地服务或反向代理访问日志中，请避免在日志中保存查询串。零计数研究与原始联合分析共用本地接口，敏感性设置、汇总和推算值随导出的 PDF 一并受保护。成年身高校准表、输入年龄、性别分组与厘米估计只在当前浏览器页面处理，撤回、关闭或更换档案会清空，不写入九项报告。
 

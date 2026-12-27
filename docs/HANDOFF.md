@@ -1,6 +1,6 @@
 # GenomeDock 交接文档 / Handoff
 
-> 更新于 2026-12-27。本文对应版本 **v0.1.4**，发布状态以 [GitHub Releases](https://github.com/Viper-Boss/GenomeDock/releases) 为准。
+> 更新于 2026-12-28。本文对应版本 **v0.1.5**，发布状态以 [GitHub Releases](https://github.com/Viper-Boss/GenomeDock/releases) 为准。
 > 接手的人（或 AI 助手）请先完整读完本文，再读 [README](../README.md)、[SPEC](SPEC.md)、[SECURITY](SECURITY.md)。
 
 ---
@@ -18,7 +18,9 @@
 
 ---
 
-### 对话开发预览
+### v0.1.5 升级与对话预览
+
+#44 基因组影室、#45 个人工作台和测序归档、#47 对话模式与启动互斥已合入。前后端一起升级，无新增数据库迁移。先等任务结束并退出旧版。新版会在打开数据库和恢复任务前锁定数据目录，请保留 `.service/.instance.lock`。旧版不检查这个锁，不能与新版共用正在使用的数据目录。
 
 默认手动工作台。对话设置入口在「系统设置 → AI 与 API」及对话页。保持无内置密钥、无持久化聊天记录、每次确认标签、完全离线禁用所有模型接口。本地命令、任务与报告使用现有鉴权接口，模型返回值不包含可执行参数。见[指南](USER_GUIDE.md#ai-接管模式)、[隐私说明](PRIVACY.md#对话与自填-api)、[接口](API.md#对话规划与推荐)和[验证边界](INCREMENTAL.md#对话与自填-api)。修改操作或候选项请同时更新 `assistant.rs`、Web 的 `intent.ts`、`guidance.ts` 和前后端回归。只用合成输入。不要把供应商密钥、个人路径、测序数据、实际账户或生产截图写入仓库。
 
