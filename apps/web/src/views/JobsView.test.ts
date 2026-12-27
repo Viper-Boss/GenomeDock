@@ -5,9 +5,12 @@ import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { nextTick } from 'vue'
 import type { Job } from '../api/types'
+import { useApp } from '../stores/app'
 import { useLive } from '../stores/live'
 import { i18n } from '../i18n'
+import { dateTime } from '../utils/format'
 import JobsView from './JobsView.vue'
+import { isArchive } from './jobHistory'
 import JobAction from '../components/JobAction.vue'
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }))
@@ -68,7 +71,7 @@ async function render(id = '', group?: string) {
   const pinia = createPinia()
   const view = mount(JobsView, { attachTo: document.body, global: { plugins: [router, pinia, i18n] } })
   await flushPromises()
-  return { view, router, live: useLive(pinia) }
+  return { view, router, live: useLive(pinia), app: useApp(pinia) }
 }
 const rows = (items: Job[], total = items.length) => ({ items, total })
 it('honours an archive shortcut both on entry and from within the task center', async () => {
@@ -336,4 +339,259 @@ it('exposes manual output inspection only for an unsuccessful archive, never aut
   expect(view.find('#archive-inspect').exists()).toBe(true)
   expect(view.find('#archive-observation').exists()).toBe(false)
   expect(api.post).not.toHaveBeenCalled()
+})
+
+const checksum = {
+  ...make('5acd9f7411', 'sha256', 'completed'),
+  input_file_id: 'file-a',
+  params: { request: { kind: 'sha256', file_id: 'file-a', client_request_id: 'client' } },
+}
+const quick = { ...make('bee01a4471', 'quickcheck', 'completed'), input_file_id: 'file-b' }
+const signedIn = { authenticated: true, mode: 'server', setup_required: false }
+const file = {
+  id: 'file-a',
+  exists: true,
+  display_name: '合成 样本.fq.gz',
+  path: 'C:\\private-path\\合成 样本.fq.gz',
+}
+const toggle = '#check-input-toggle'
+const revealed = '#check-input-name'
+const lookups = () => api.get.mock.calls.filter(([url]) => url.startsWith('/api/v1/files/'))
+async function checks(lookup: () => unknown, job: Job = checksum) {
+  api.get.mockImplementation(async (url: string) => {
+    if (url.startsWith('/api/v1/files/')) return lookup()
+    if (url.includes('?group=')) return rows([job, quick])
+    return [job, quick].find((j) => url.endsWith('/' + j.id)) ?? response(url)
+  })
+  return render(job.id)
+}
+
+it('distinguishes file checks by localized title, time and short ID without treating them as archives', async () => {
+  const { view, router, app } = await checks(() => ({ file }))
+  const titles = view.findAll('.task-title')
+  for (const [i, job] of [checksum, quick].entries()) {
+    expect(isArchive(job)).toBe(false)
+    expect(titles[i].text()).toContain('#' + job.id.slice(0, 8))
+    expect(titles[i].text()).toContain(dateTime(job.created_at, 'en'))
+    expect(titles[i].text()).toContain(i ? 'Quick structural check' : 'File checksum')
+  }
+  expect(view.get('.detail').text()).toContain('#5acd9f74')
+  expect(view.findComponent(JobAction).props('job').title).toBe('File checksum · SHA-256 #5acd9f74')
+  expect(view.get('.detail').text()).toContain(dateTime(checksum.created_at, 'en'))
+  expect(view.find(toggle).exists()).toBe(false)
+  app.auth = signedIn
+  await nextTick()
+  expect(view.html()).not.toContain(checksum.title)
+  expect(view.html()).not.toContain(file.display_name)
+  expect(lookups()).toHaveLength(0)
+  await view.get(toggle).trigger('click')
+  await flushPromises()
+  expect(lookups()).toHaveLength(1)
+  expect(lookups()[0][0]).toBe('/api/v1/files/file-a')
+  expect(view.get(revealed).text()).toBe(file.display_name)
+  expect(view.html()).not.toContain('private-path')
+  expect(view.get('.ct').text()).not.toContain(file.display_name)
+  expect(router.currentRoute.value.query).toEqual({ id: checksum.id })
+  await view.get(toggle).trigger('keydown', { key: 'Escape' })
+  expect(view.html()).not.toContain(file.display_name)
+  await view.get(toggle).trigger('click')
+  await flushPromises()
+  expect(lookups()).toHaveLength(2)
+  i18n.global.locale.value = 'zh-CN'
+  await titles[1].trigger('click')
+  await flushPromises()
+  expect(view.html()).not.toContain(file.display_name)
+  expect(view.text()).toContain('文件校验 · SHA-256')
+  expect(view.get('.detail').text()).toContain('文件结构快检')
+  expect(view.get('.detail').text()).toContain('#bee01a44')
+  expect(view.get(toggle).text()).toBe('查看输入文件名')
+  expect(router.currentRoute.value.query).toEqual({ id: quick.id })
+  expect(lookups()).toHaveLength(2)
+})
+
+it('aborts late input detail on navigation and session changes and hides on file updates', async () => {
+  const first = deferred<unknown>()
+  const second = deferred<unknown>()
+  const bam = { id: 'file-b', exists: true, path: '/private-path/demo.bam', display_name: 'demo.bam' }
+  const replies = [first.promise, { file: bam }, second.promise]
+  const { view, router, app, live } = await checks(() => replies.shift())
+  app.auth = signedIn
+  await nextTick()
+  await view.get(toggle).trigger('click')
+  await router.push({ path: '/jobs', query: { id: quick.id } })
+  await flushPromises()
+  expect(lookups()[0][1].aborted).toBe(true)
+  await view.get(toggle).trigger('click')
+  await flushPromises()
+  first.resolve({ file })
+  await flushPromises()
+  expect(view.get(revealed).text()).toBe('demo.bam')
+  expect(view.html()).not.toContain(file.display_name)
+  live.filesTick++
+  await nextTick()
+  expect(view.find(revealed).exists()).toBe(false)
+  await view.get(toggle).trigger('click')
+  app.clearSession()
+  await nextTick()
+  expect(lookups()[2][1].aborted).toBe(true)
+  second.resolve({ file: bam })
+  await flushPromises()
+  expect(view.find(toggle).exists()).toBe(false)
+  expect(view.html()).not.toContain('demo.bam')
+})
+
+it.each([
+  [{ passed: false, exit_code: 4 }, 'Check failed', '快检未通过', 'err'],
+  [{ passed: true, exit_code: 0 }, 'Check passed', '快检通过', 'ok'],
+  [{ passed: true }, 'Check passed', '快检通过', 'ok'],
+  [{ passed: 'false' }, 'Unknown', '结果未知', 'warn'],
+  [{ passed: true, exit_code: 1 }, 'Unknown', '结果未知', 'warn'],
+  [null, 'Unknown', '结果未知', 'warn'],
+] as const)('separates a finished task from the quick check result %j', async (result, label, zh, tone) => {
+  const item = { ...quick, id: 'check-result', result }
+  const { view } = await checks(() => ({}), item)
+  expect(view.get('tbody tr .check-result').text()).toBe(label)
+  expect(view.get('.detail .check-result strong').text()).toBe(label)
+  expect(view.get('.detail .check-result').classes()).toContain(tone)
+  expect(view.get('.detail').text()).toContain('Task finished')
+  expect(view.get('.detail').text()).not.toContain('exit_code')
+  if (tone === 'ok') expect(view.get('.detail .check-result').text()).toContain('does not prove')
+  i18n.global.locale.value = 'zh-CN'
+  await nextTick()
+  expect(view.get('tbody tr .check-result').text()).toBe(zh)
+  expect(view.get('.detail .check-result strong').text()).toBe(zh)
+})
+
+it('shows a live negative result and clears it when another task is opened', async () => {
+  const item = make('running-check', 'quickcheck', 'running')
+  const { view, live, router } = await checks(() => ({}), item)
+  expect(view.find('.detail .check-result').exists()).toBe(false)
+  live.updateJob({ ...item, state: 'completed', result: { passed: false } })
+  await flushPromises()
+  expect(view.get('.detail .check-result.err').text()).toContain('Check failed')
+  expect(view.get('tbody tr .check-result.err').text()).toContain('Check failed')
+  await router.push({ path: '/jobs', query: { id: quick.id } })
+  await flushPromises()
+  expect(view.get('.detail .check-result.warn').text()).toContain('Unknown')
+  expect(view.find('.detail .check-result.err').exists()).toBe(false)
+})
+
+it('treats a SHA-256 as a measurement and only reveals it on demand within the current session', async () => {
+  const digest = 'F1'.repeat(32)
+  const item = { ...checksum, result: { sha256: digest, note: '/private-path/hidden.fq' } }
+  const { view, router, live, app } = await checks(() => ({}), item)
+  const button = '#check-digest-toggle'
+  expect(view.get('tbody tr .check-result').text()).toBe('Calculated')
+  expect(view.get('.detail .check-result').text()).toContain('Compare it')
+  expect(view.find(button).exists()).toBe(false)
+  expect(view.html()).not.toContain(digest)
+  app.auth = signedIn
+  await nextTick()
+  expect(view.html()).not.toContain(digest)
+  await view.get(button).trigger('click')
+  expect(view.get('.check-digest code').text()).toBe(digest)
+  expect(view.html()).not.toContain('private-path')
+  expect(view.get('.ct').text()).not.toContain(digest)
+  expect(router.currentRoute.value.query).toEqual({ id: checksum.id })
+  await view.get(button).trigger('keydown', { key: 'Escape' })
+  expect(view.html()).not.toContain(digest)
+  await view.get(button).trigger('click')
+  live.connected = false
+  await nextTick()
+  expect(view.html()).not.toContain(digest)
+  live.connected = true
+  await nextTick()
+  await view.get(button).trigger('click')
+  app.auth = { ...signedIn, authenticated: false }
+  await nextTick()
+  expect(view.html()).not.toContain(digest)
+  app.auth = signedIn
+  i18n.global.locale.value = 'zh-CN'
+  await nextTick()
+  expect(view.get(button).attributes('aria-expanded')).toBe('false')
+  expect(view.get('.detail .check-result').text()).toContain('交付验收')
+  await view.get(button).trigger('click')
+  await router.push({ path: '/jobs', query: { id: quick.id } })
+  await flushPromises()
+  expect(view.html()).not.toContain(digest)
+  expect(lookups()).toHaveLength(0)
+})
+
+it.each([null, 'x'.repeat(64), 'a'.repeat(63), '/private-path/result', true])(
+  'does not claim a completed file checksum contains a usable result for %j',
+  async (sha256) => {
+    const { view, app } = await checks(() => ({}), { ...checksum, result: { sha256 } })
+    app.auth = signedIn
+    await nextTick()
+    expect(view.get('.detail .check-result.warn').text()).toContain('Unknown')
+    expect(view.find('#check-digest-toggle').exists()).toBe(false)
+    expect(view.html()).not.toContain('private-path')
+  },
+)
+
+it('withholds names for missing, inaccessible, mismatched or unsafe file details', async () => {
+  const bad = [
+    { ...file, exists: false },
+    { ...file, id: 'file-z' },
+    { ...file, path: '/private-path/another.fq.gz' },
+    { ...file, display_name: file.path },
+    { ...file, display_name: 'hidden\u202epath', path: '/private-path/hidden\u202epath' },
+    { ...file, path: '' },
+  ]
+  const { view, app } = await checks(() => {
+    if (bad.length) return { file: bad.shift() }
+    throw new Error(file.path)
+  })
+  app.auth = signedIn
+  await nextTick()
+  const attempts = bad.length + 1
+  for (let i = 0; i < attempts; i++) {
+    await view.get(toggle).trigger('click')
+    await flushPromises()
+    expect(view.find(revealed).exists()).toBe(false)
+    expect(view.get('.detail').text()).toContain('File name unavailable')
+    expect(view.html()).not.toContain('private-path')
+    expect(view.html()).not.toContain(file.display_name)
+  }
+  expect(lookups()).toHaveLength(attempts)
+})
+
+it('discards a cancelled lookup and removes revealed text when hidden or disconnected', async () => {
+  const late = deferred<unknown>()
+  const replies = [late.promise, { file }, { file }]
+  const { view, app, live } = await checks(() => replies.shift())
+  app.auth = signedIn
+  await nextTick()
+  await view.get(toggle).trigger('click')
+  expect(view.get(toggle).text()).toBe('Cancel lookup')
+  await view.get(toggle).trigger('click')
+  expect(lookups()[0][1].aborted).toBe(true)
+  late.resolve({ file })
+  await flushPromises()
+  expect(view.html()).not.toContain(file.display_name)
+  await view.get(toggle).trigger('click')
+  await flushPromises()
+  expect(view.get(toggle).attributes('aria-expanded')).toBe('true')
+  await view.get(toggle).trigger('click')
+  expect(view.html()).not.toContain(file.display_name)
+  await view.get(toggle).trigger('click')
+  await flushPromises()
+  live.connected = false
+  await nextTick()
+  expect(view.html()).not.toContain(file.display_name)
+  expect(view.get(toggle).attributes('aria-expanded')).toBe('false')
+})
+
+it.each([
+  { ...checksum, input_file_id: null },
+  { ...checksum, input_file_id: '../file-a' },
+  { ...checksum, input_file_id: 'constructor', params: {} },
+  { ...checksum, params: { request: { kind: 'sha256', file_id: 'file-b' } } },
+  { ...checksum, params: { request: { kind: 'quickcheck', file_id: 'file-a' } } },
+])('does not request an invalid or inconsistent input ID', async (job) => {
+  const { view, app } = await checks(() => ({ file }), job)
+  app.auth = signedIn
+  await nextTick()
+  expect(view.find(toggle).exists()).toBe(false)
+  expect(lookups()).toHaveLength(0)
 })

@@ -16,7 +16,11 @@ const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   jobs: vi.fn(),
   requestId: vi.fn(),
-  query: { kind: 'reads_pack', file: '' },
+  query: { kind: 'reads_pack' } as {
+    kind: string | string[]
+    file?: string | string[] | null
+    mate?: string | string[] | null
+  },
 }))
 vi.mock('../api/client', () => ({ api: mocks, errorText: String, requestId: mocks.requestId }))
 vi.mock('vue-router', () => ({
@@ -93,7 +97,8 @@ enableAutoUnmount(afterEach)
 beforeEach(() => {
   vi.resetAllMocks()
   mocks.query.kind = 'reads_pack'
-  mocks.query.file = ''
+  delete mocks.query.file
+  delete mocks.query.mate
   i18n.global.locale.value = 'en'
   mocks.get.mockImplementation(async (url: string) => library(url))
   mocks.post.mockImplementation(post)
@@ -103,6 +108,179 @@ beforeEach(() => {
 afterEach(() => {
   i18n.global.locale.value = original
 })
+
+const leftRead = { ...raw, path: '/private/' + raw.display_name, sha256: 'ab'.repeat(32) }
+const rightRead = { ...gzip, path: '/private/' + gzip.display_name, sha256: 'CD'.repeat(32) }
+function deliveryPair() {
+  mocks.query.file = leftRead.id
+  mocks.query.mate = rightRead.id
+  const records = new Map([[leftRead.id, leftRead], [rightRead.id, rightRead]])
+  mocks.get.mockImplementation(async (url: string) => {
+    const record = records.get(url.slice(url.lastIndexOf('/') + 1))
+    return record ? { file: record } : library(url)
+  })
+  return records
+}
+
+it('prefills a verified pair off-page without starting a job, granting consent or exposing paths or digests', async () => {
+  deliveryPair()
+  mocks.post.mockImplementation((url, body) => url.endsWith('/jobs') ? post(url, body) : { items: [], total: 500 })
+  const w = render()
+  await flushPromises()
+  expect(w.get('[data-test=read-pair-prefilled]').text()).toContain('No new checksum')
+  expect(w.get<HTMLInputElement>('[value=reads_zip]').element.checked).toBe(true)
+  expect(w.get<HTMLInputElement>('[value=paired]').element.checked).toBe(true)
+  expect(w.get<HTMLSelectElement>(pick1).element.value).toBe('f1')
+  expect(w.get<HTMLSelectElement>(pick2).element.value).toBe('f2')
+  expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(false)
+  expect(w.get<HTMLSelectElement>(reference).element.value).toBe('')
+  expect(w.html()).not.toContain('/private/')
+  expect(w.html()).not.toContain(leftRead.sha256)
+  expect(w.html()).not.toContain(rightRead.sha256)
+  expect(mocks.push).not.toHaveBeenCalled()
+  expect(mocks.jobs).not.toHaveBeenCalled()
+  await w.get(reference).setValue('r1')
+  await w.get('[value=reads_cram]').setValue(true)
+  await flushPromises()
+  expect(w.get<HTMLInputElement>(agree).element.checked).toBe(false)
+  expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(true)
+  await w.get('#pack-dir').setValue('/chosen')
+  await w.get(agree).setValue(true)
+  await w.get(action).trigger('click')
+  expect(mocks.jobs).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    kind: 'reads_cram', file_id: 'f1', second_file_id: 'f2', reference_id: 'r1', output_dir: '/chosen',
+  }))
+})
+
+it.each([
+  { mate: 'f2' }, { file: '', mate: 'f2' }, { file: 'f1', mate: null }, { file: 'f1', mate: '' },
+  { file: 'f1', mate: ['f2'] }, { file: ['f1', 'f2'], mate: 'f2' }, { file: ['f1'] },
+  { file: 'f1', mate: 'f1' }, { file: 'f1', mate: '../f2' }, { file: 'constructor', mate: 'f2' },
+  { file: 'f1', mate: 'a'.repeat(129) }, { kind: ['reads_pack', 'realign'], file: 'f1', mate: 'f2' },
+])('rejects malformed query %j with no detail requests or fallback to single', async (query) => {
+  Object.assign(mocks.query, query)
+  const w = render()
+  await flushPromises()
+  expect(w.get('[role=alert]').text()).toMatch(/Neither was selected|Select again/)
+  expect(w.get<HTMLSelectElement>(pick1).element.value).toBe('')
+  expect(w.find(pick2).exists()).toBe(false)
+  expect(mocks.get.mock.calls.some(([url]) => url.startsWith('/api/v1/files/'))).toBe(false)
+  expect(mocks.jobs).not.toHaveBeenCalled()
+})
+
+it.each([
+  { exists: false }, { format: 'bam' }, { extension_mismatch: true }, { byte_size: 0 },
+  { id: 'f3' }, { sha256: null }, { sha256: 'f'.repeat(63) }, { sha256: 'x'.repeat(64) },
+  { sha256: leftRead.sha256.toUpperCase() }, { display_name: 'unrelated.fq' },
+  { path: '/different/' + rightRead.display_name },
+  { path: '/private/demo.R1.fq.gz', display_name: 'demo.R1.fq.gz' },
+  { path: '/private/demo.R2_003.fq.gz', display_name: 'demo.R2_003.fq.gz' },
+])('rejects the entire pair for unusable or mismatched R2 %j', async (changes) => {
+  deliveryPair()
+  const get = mocks.get.getMockImplementation()!
+  mocks.get.mockImplementation((url: string) => url.endsWith('/files/f2') ? { file: { ...rightRead, ...changes } } : get(url))
+  const w = render()
+  await flushPromises()
+  expect(w.find('[data-test=read-pair-rejected]').exists()).toBe(true)
+  expect(w.get<HTMLSelectElement>(pick1).element.value).toBe('')
+  expect(w.find(pick2).exists()).toBe(false)
+  expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(true)
+  expect(mocks.jobs).not.toHaveBeenCalled()
+})
+
+it('times out both files together, unlocks selection, and discards a later result', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    deliveryPair()
+    let late!: (value: unknown) => void
+    const get = mocks.get.getMockImplementation()!
+    mocks.get.mockImplementation((url: string) =>
+      url.endsWith('/files/f1') ? new Promise((resolve) => { late = resolve }) : get(url),
+    )
+    const w = render()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(w.find('[data-test=read-pair-rejected]').exists()).toBe(true)
+    expect(w.get<HTMLSelectElement>(pick1).element.disabled).toBe(false)
+    late({ file: leftRead })
+    await flushPromises()
+    expect(w.get<HTMLSelectElement>(pick1).element.value).toBe('')
+    expect(w.find(pick2).exists()).toBe(false)
+    expect(mocks.jobs).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('rejects reversed order, discards revoked pairs as a unit and lets a user choose manually', async () => {
+  const records = deliveryPair()
+  Object.assign(mocks.query, { file: 'f2', mate: 'f1' })
+  const w = render()
+  await flushPromises()
+  expect(w.find('[data-test=read-pair-rejected]').exists()).toBe(true)
+  Object.assign(mocks.query, { file: 'f1', mate: 'f2' })
+  await flushPromises()
+  expect(w.get<HTMLSelectElement>(pick2).element.value).toBe('f2')
+  records.set('f2', { ...rightRead, sha256: 'dd'.repeat(32) })
+  useLive().filesTick++
+  await flushPromises()
+  expect(w.find('[data-test=read-pair-rejected]').exists()).toBe(true)
+  expect(w.get<HTMLSelectElement>(pick1).element.value).toBe('')
+  expect(w.find(pick2).exists()).toBe(false)
+  await w.get('[value=single]').setValue(true)
+  await w.get(pick1).setValue('f2')
+  expect(w.find('[data-test=read-pair-rejected]').exists()).toBe(false)
+  expect(mocks.jobs).not.toHaveBeenCalled()
+})
+
+it.each(['new mate', 'drop mate', 'drop both', 'refresh', 'replace', 'unmount', 'sign out', 'switch tab'])(
+  'never revives a late mate or retains a half-filled pair after %s', async (change) => {
+    deliveryPair()
+    const get = mocks.get.getMockImplementation()!
+    let late!: (value: unknown) => void
+    let started = false
+    let signal!: AbortSignal
+    mocks.get.mockImplementation((url: string, current: AbortSignal) => {
+      if (!url.endsWith('/files/f2') || started) return get(url)
+      started = true
+      signal = current
+      return new Promise((resolve) => { late = resolve })
+    })
+    const w = render()
+    await flushPromises()
+    expect(w.get<HTMLSelectElement>(pick1).element.value).toBe('')
+    if (change === 'new mate') mocks.query.mate = 'missing'
+    if (change === 'drop mate' || change === 'drop both') delete mocks.query.mate
+    if (change === 'drop both') delete mocks.query.file
+    if (change === 'refresh') useLive().filesTick++
+    if (change === 'replace') {
+      mocks.post.mockResolvedValueOnce({ registered: [gzip], errors: [] })
+      await w.get('[data-test=import-reads]').trigger('click')
+      const picker = w.getComponent(PathPicker)
+      picker.vm.$emit('pick', ['new.fq.gz'])
+      picker.vm.$emit('close')
+    }
+    if (change === 'unmount') w.unmount()
+    if (change === 'sign out') useApp().clearSession()
+    if (change === 'switch tab') mocks.query.kind = 'cram_to_bam'
+    await flushPromises()
+    expect(signal.aborted).toBe(true)
+    late({ file: { ...rightRead, exists: change !== 'refresh' } })
+    await flushPromises()
+    if (change === 'switch tab') {
+      mocks.query.kind = 'reads_pack'
+      await flushPromises()
+      expect(mocks.get.mock.calls.filter(([url]) => url.endsWith('/files/f2'))).toHaveLength(2)
+    }
+    if (change === 'refresh' || change === 'switch tab') {
+      expect(w.get<HTMLSelectElement>(pick2).element.value).toBe('f2')
+    } else if (change !== 'unmount') {
+      const first = change === 'replace' ? 'f2' : change === 'drop mate' ? 'f1' : ''
+      expect(w.get<HTMLSelectElement>(pick1).element.value).toBe(first)
+      expect(w.find(pick2).exists()).toBe(false)
+    }
+    expect(mocks.jobs).not.toHaveBeenCalled()
+  },
+)
 
 it('starts on ZIP, pre-fills the selected gzip even outside the search page, and requires explicit layout', async () => {
   mocks.query.file = 'f2'

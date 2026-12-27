@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { createPinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { createI18n } from 'vue-i18n'
@@ -182,14 +183,20 @@ it('checks only on request, never sends the manifest, clears it on deselection',
     .mockResolvedValueOnce({ items: [data.file], total: 1 })
     .mockResolvedValueOnce([])
     .mockResolvedValueOnce(data)
+    .mockResolvedValueOnce(data)
+    .mockResolvedValueOnce(data)
   vi.mocked(api.post).mockResolvedValueOnce({
+    id: 'checked',
     state: 'completed',
     kind: 'sha256',
     input_file_id: 'test',
     result: { sha256: digest },
   })
   const wrapper = mount(DeliveryCheck, {
-    global: { plugins: [createI18n({ legacy: false, locale: 'en' })], stubs: { RouterLink: true } },
+    global: {
+      plugins: [createPinia(), createI18n({ legacy: false, locale: 'en' })],
+      stubs: { RouterLink: true },
+    },
   })
   await flushPromises()
   const pick = wrapper.get('.choice input')
@@ -222,11 +229,16 @@ it('checks only on request, never sends the manifest, clears it on deselection',
     .find((b) => b.text() === 'Calculate SHA-256')!
     .trigger('click')
   await flushPromises()
-  expect(api.post).toHaveBeenCalledWith('/api/v1/jobs', {
-    kind: 'sha256',
-    file_id: 'test',
-    client_request_id: 'synthetic',
-  })
+  expect(api.post).toHaveBeenCalledWith(
+    '/api/v1/jobs',
+    {
+      kind: 'sha256',
+      file_id: 'test',
+      client_request_id: 'synthetic',
+    },
+    expect.any(AbortSignal),
+  )
+  expect(request).toHaveBeenCalledTimes(5)
   expect(wrapper.text()).toContain('Matches supplied digest')
   await pick.setValue(false)
   expect(wrapper.find('.hash').exists()).toBe(false)
@@ -241,11 +253,13 @@ it('polls a quick check, reports failed content, then stops polling', async () =
     .mockResolvedValueOnce({ items: [data.file], total: 1 })
     .mockResolvedValueOnce([])
     .mockResolvedValueOnce(data)
+    .mockResolvedValueOnce(data)
     .mockResolvedValueOnce({ ...j, state: 'completed', result: { passed: false } })
+    .mockResolvedValueOnce(data)
   vi.mocked(api.post).mockResolvedValueOnce({ ...j, state: 'running' })
   const wrapper = mount(DeliveryCheck, {
     global: {
-      plugins: [createI18n({ legacy: false, locale: 'en' })],
+      plugins: [createPinia(), createI18n({ legacy: false, locale: 'en' })],
       stubs: { RouterLink: true, JobState: true, JobProgress: true },
     },
   })
@@ -261,9 +275,10 @@ it('polls a quick check, reports failed content, then stops polling', async () =
       .trigger('click')
     await vi.advanceTimersByTimeAsync(2000)
     expect(wrapper.text()).toContain('Quick check failed')
-    expect(request).toHaveBeenLastCalledWith('GET', '/api/v1/jobs/job', undefined, expect.any(AbortSignal))
+    expect(request).toHaveBeenNthCalledWith(5, 'GET', '/api/v1/jobs/job', undefined, expect.any(AbortSignal))
+    expect(request).toHaveBeenLastCalledWith('GET', '/api/v1/files/test', undefined, expect.any(AbortSignal))
     await vi.advanceTimersByTimeAsync(4000)
-    expect(request).toHaveBeenCalledTimes(4)
+    expect(request).toHaveBeenCalledTimes(6)
   } finally {
     wrapper.unmount()
     vi.useRealTimers()

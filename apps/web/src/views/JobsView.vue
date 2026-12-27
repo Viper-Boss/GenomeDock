@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { ChevronLeft, ChevronRight, FileText, ListChecks, RefreshCw, RotateCcw, ShieldCheck } from 'lucide-vue-next'
@@ -17,7 +17,8 @@ import ReadPackResult from '../components/ReadPackResult.vue'
 import QualitySummary from '../components/QualitySummary.vue'
 import ReportModal from '../components/ReportModal.vue'
 import JobMetadata from '../components/JobMetadata.vue'
-import { archiveName, groups, isArchive, useJobHistory } from './jobHistory'
+import CheckInputName from '../components/CheckInputName.vue'
+import { fileCheckResult, groups, isArchive, isFileCheck, taskName, useJobHistory } from './jobHistory'
 import type { Job } from '../api/types'
 import { useApp } from '../stores/app'
 import { useLive } from '../stores/live'
@@ -53,6 +54,22 @@ const {
   retrying,
   retryError,
 } = useJobHistory()
+const entries = computed(() => rows.value.map((j) => ({ j, check: fileCheckResult(j, en.value) })))
+const checkResult = computed(() => job.value && fileCheckResult(job.value, en.value))
+const digestVisible = ref(false)
+function hideDigest() {
+  digestVisible.value = false
+}
+function visibilityChanged() {
+  if (document.hidden) hideDigest()
+}
+onMounted(() => document.addEventListener('visibilitychange', visibilityChanged))
+onBeforeUnmount(() => document.removeEventListener('visibilitychange', visibilityChanged))
+watch(
+  [selectedId, () => checkResult.value?.digest, () => app.auth?.authenticated, () => live.connected],
+  hideDigest,
+  { flush: 'sync' },
+)
 const detailPanel = ref<HTMLElement>()
 const listPanel = ref<HTMLElement>()
 function focus(target?: HTMLElement) {
@@ -195,7 +212,7 @@ async function retry() {
             </thead>
             <tbody>
               <tr
-                v-for="j in rows"
+                v-for="{ j, check } in entries"
                 :key="j.id"
                 class="clickable"
                 :class="{ selected: j.id === selectedId }"
@@ -207,14 +224,17 @@ async function retry() {
                     :aria-current="j.id === selectedId ? 'true' : undefined"
                     @click.stop="select(j)"
                   >
-                    <strong class="ellipsis">{{ archiveName(j, en) }}</strong>
+                    <strong class="ellipsis">{{ taskName(j, en) }}</strong>
                     <span class="small muted num">{{ dateTime(j.created_at, locale) }}</span>
-                    <span v-if="isArchive(j)" class="short-id mono">#{{ j.id.slice(0, 8) }}</span>
+                    <span v-if="isArchive(j) || isFileCheck(j)" class="short-id mono">#{{ j.id.slice(0, 8) }}</span>
                     <span v-else-if="j.stage" class="small faint ellipsis">{{ j.stage }}</span>
                   </button>
                 </td>
                 <td><JobProgress :job="j" /></td>
-                <td><JobStateTag :state="j.state" /></td>
+                <td>
+                  <span v-if="check" class="tag check-result" :class="check.tone">{{ check.label }}</span>
+                  <JobStateTag v-else :state="j.state" />
+                </td>
                 <td class="num small">{{ elapsed(j.started_at, j.finished_at) }}</td>
               </tr>
             </tbody>
@@ -253,16 +273,41 @@ async function retry() {
             en ? 'This task is outside the current page.' : '本任务不在当前列表页。'
           }}</span>
           <div class="row wrap">
-            <b style="font-size: 16px">{{ archiveName(job, en) }}</b
-            ><span v-if="isArchive(job)" class="short-id mono">#{{ job.id.slice(0, 8) }}</span
-            ><span class="spacer" /><JobStateTag :state="job.state" />
+            <b style="font-size: 16px">{{ taskName(job, en) }}</b
+            ><span v-if="isArchive(job) || isFileCheck(job)" class="short-id mono">#{{ job.id.slice(0, 8) }}</span
+            ><span class="spacer" />
+            <span v-if="checkResult" class="tag gray">{{ en ? 'Task finished' : '任务已结束' }}</span>
+            <JobStateTag v-else :state="job.state" />
           </div>
-          <div v-if="isArchive(job)" class="small muted">{{ dateTime(job.created_at, locale) }}</div>
+          <div v-if="isArchive(job) || isFileCheck(job)" class="small muted">{{ dateTime(job.created_at, locale) }}</div>
+          <div v-if="checkResult" class="notice check-result" :class="checkResult.tone" role="status">
+            <div>
+              <strong>{{ checkResult.label }}</strong>
+              <p>{{ checkResult.note }}</p>
+            </div>
+          </div>
+          <div
+            v-if="checkResult?.digest && app.auth?.authenticated"
+            class="check-digest"
+            @keydown.esc.prevent="hideDigest"
+          >
+            <button
+              type="button"
+              class="btn sm"
+              id="check-digest-toggle"
+              :aria-expanded="digestVisible"
+              @click="digestVisible = !digestVisible"
+            >
+              {{ digestVisible ? (en ? 'Hide SHA-256' : '隐藏 SHA-256') : en ? 'Show SHA-256' : '查看 SHA-256' }}
+            </button>
+            <code v-if="digestVisible" dir="ltr">{{ checkResult.digest }}</code>
+          </div>
+          <CheckInputName v-if="isFileCheck(job)" :key="job.id" :job="job" />
           <JobProgress :job="job" />
           <div class="row wrap">
             <JobAction
               :key="job.id"
-              :job="job"
+              :job="isFileCheck(job) ? { ...job, title: taskName(job, en) + ' #' + job.id.slice(0, 8) } : job"
               :checkpoint-busy="checkpointBusy"
               :discarded="discarded.has(job.id)"
               @updated="syncJob"
@@ -339,7 +384,7 @@ async function retry() {
             <b>{{ t('jobs.command') }}</b>
             <pre class="code">{{ job.command_summary }}</pre>
           </template>
-          <details v-if="job.result && job.kind !== 'pack_verify' && job.kind !== 'instrument_zip' && job.kind !== 'reads_zip' && job.kind !== 'reads_cram'">
+          <details v-if="job.result && !isArchive(job) && !isFileCheck(job)">
             <summary>{{ t('jobs.result') }}</summary>
             <pre class="code">{{ JSON.stringify(job.result, null, 2) }}</pre>
           </details>
@@ -396,6 +441,15 @@ async function retry() {
 .short-id {
   font-size: 12px;
   color: var(--primary);
+}
+.check-result p {
+  margin: 4px 0 0;
+}
+.check-digest code {
+  display: block;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 .task-title .num,
 .short-id {

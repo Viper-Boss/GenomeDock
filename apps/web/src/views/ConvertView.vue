@@ -32,7 +32,10 @@ const KINDS: KindDef[] = [
   { kind: 'index', inputs: ['bam', 'cram', 'vcf_gz', 'fasta', 'fasta_gz'], ref: 'none', outputs: '.bai / .csi / .crai / .tbi / .fai' },
 ]
 
-const packing = computed(() => route.query.kind === 'reads_pack')
+const packing = computed(() => {
+  const mode = route.query.kind
+  return mode === 'reads_pack' || (Array.isArray(mode) && mode.includes('reads_pack'))
+})
 const instrument = computed(() => route.query.kind === 'instrument_zip')
 const checking = computed(() => route.query.kind === 'pack_verify')
 const converting = computed(() => !packing.value && !instrument.value && !checking.value)
@@ -42,9 +45,13 @@ function checkCreated(job: Job) {
   }
 }
 const packFile = computed(() => typeof route.query.file === 'string' ? route.query.file : '')
-const initialRead = ref(packing.value ? packFile.value : '')
-watch([packing, packFile], ([active, id]) => {
-  if (active && id) initialRead.value = id
+// Preserve the difference between a missing and a malformed parameter.
+// A repeated, null or empty mate must never become a single-file prefill.
+const readSelection = computed(() => {
+  const { file, mate } = route.query
+  if (Array.isArray(route.query.kind)) return { file: '', mate: '', key: 'invalid' }
+  const param = (value: unknown) => value === undefined ? undefined : typeof value === 'string' ? value : ''
+  return { file: param(file), mate: param(mate), key: JSON.stringify({ file, mate }) }
 })
 const kind = ref<JobKind>(KINDS.find(k => k.kind === route.query.kind)?.kind ?? 'cram_to_bam')
 const def = computed(() => KINDS.find((k) => k.kind === kind.value) ?? KINDS[0])
@@ -187,7 +194,7 @@ async function start() {
 
     <PortableCheck v-if="checking" @created="checkCreated" />
     <KeepAlive :max="1">
-      <ReadPack v-if="packing" :key="initialRead" :initial-file="initialRead" />
+      <ReadPack v-if="packing" :key="readSelection.key" :initial-file="readSelection.file" :initial-mate="readSelection.mate" />
     </KeepAlive>
     <InstrumentPack v-if="instrument" />
     <template v-if="converting">

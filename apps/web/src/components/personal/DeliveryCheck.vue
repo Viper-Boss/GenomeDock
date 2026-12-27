@@ -2,28 +2,54 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ClipboardCheck, FileArchive, FolderPlus, Search, RefreshCw, ShieldCheck } from 'lucide-vue-next'
-import { api, request, requestId } from '../../api/client'
-import type { FileDetail, FileRecord, Job, ReferenceRecord } from '../../api/types'
+import {
+  ArrowRight,
+  FolderArchive,
+  Files,
+  ClipboardCheck,
+  FileArchive,
+  FolderPlus,
+  Search,
+  RefreshCw,
+  ShieldCheck,
+} from 'lucide-vue-next'
+import { request } from '../../api/client'
+import type { FileDetail, FileRecord, ReferenceRecord } from '../../api/types'
 import { bytes } from '../../utils/format'
 import FormatTag from '../FormatTag.vue'
 import JobProgress from '../JobProgress.vue'
 import JobState from '../JobState.vue'
-import {
-  deliveryGaps,
-  digestState,
-  indexState,
-  inspectJob,
-  isAlignment,
-  parseManifest,
-  referenceState,
-} from './delivery'
+import { deliveryGaps, digestState, indexState, isAlignment, referenceState, verifiedMates } from './delivery'
+import DeliveryLedger from './DeliveryLedger.vue'
+import DeliveryManifestInput from './DeliveryManifestInput.vue'
+import { reconcileManifest, type ManifestError } from './deliveryManifest'
+import { useDeliveryRecheck, type Outcome } from './deliveryRecheck'
+import { useDeliveryQueue } from './deliveryQueue'
+import { checkable, sameSource, manifestReasons, type DeliveryRow } from './deliveryReview'
 
 const { locale } = useI18n()
 const l = (zh: string, en: string) => (locale.value === 'en' ? en : zh)
 const files = shallowRef<FileRecord[]>([])
 const chosen = ref<string[]>([])
 const filter = ref('')
+const shown = ref<string | null>(null)
+const duplicates = computed(() => {
+  const groups = new Map<string, string[]>()
+  for (const file of files.value) {
+    const ids = groups.get(file.display_name) ?? []
+    ids.push(file.id)
+    groups.set(file.display_name, ids)
+  }
+  const labels = new Map<string, string>()
+  for (const ids of groups.values()) {
+    if (ids.length > 1)
+      ids.forEach((id, i) => labels.set(id, l('同名 ', 'Copy ') + (i + 1) + '/' + ids.length))
+  }
+  return labels
+})
+watch(filter, () => {
+  shown.value = null
+})
 const selected = computed(() => files.value.filter((f) => chosen.value.includes(f.id)))
 const visible = computed(() =>
   files.value.filter((f) =>
@@ -36,13 +62,16 @@ const references = shallowRef<Set<string> | null>(null)
 const loading = ref(false),
   checking = ref(false),
   failed = ref(false)
-const missed = ref(0)
+const stale = ref(new Set<string>())
+const inspected = ref(false)
+const missedRows = computed(() => selected.value.filter((f) => !detailsById.value.has(f.id)))
+const missed = computed(() => (checking.value || !inspected.value ? 0 : missedRows.value.length))
 const refChecks = computed(
   () => new Map(checked.value.map((d) => [d.file.id, referenceState(d, references.value)] as const)),
 )
 const gap = computed(() =>
   deliveryGaps(
-    checked.value.map((d) => d.file),
+    checked.value.map((d) => (stale.value.has(d.file.id) ? { ...d.file, exists: false } : d.file)),
     expected,
   ),
 )
@@ -55,17 +84,82 @@ const missing = computed(() =>
     .filter(Boolean)
     .join(' · '),
 )
-const manifest = ref<Record<string, string>>({})
-const pasted = ref('')
+const manual = ref<Record<string, string>>(Object.create(null))
+const manifestText = ref('')
+const readError = ref<ManifestError | null>(null)
+const importing = ref(false)
+const ledgerLock = ref(false)
+const revision = ref(0)
+const detailsById = computed(() => new Map(checked.value.map((d) => [d.file.id, d.file])))
+const numbers = computed(() => new Map(selected.value.map((f, i) => [f.id, i + 1])))
 const batch = computed(() =>
-  parseManifest(
-    pasted.value,
+  reconcileManifest(
+    manifestText.value,
     selected.value,
-    new Set(checked.value.filter((d) => d.file.exists && !manifest.value[d.file.id]).map((d) => d.file.id)),
+    new Set(
+      checked.value.filter((d) => checkable(d.file) && !stale.value.has(d.file.id)).map((d) => d.file.id),
+    ),
+    manual.value,
   ),
 )
+const manifestError = computed(() => readError.value ?? batch.value.error)
+const reasons = computed(() => manifestReasons(l))
+const covered = computed(() => batch.value.rows.length > 0)
+const rows = computed<DeliveryRow[]>(() =>
+  selected.value.map((entry, i) => {
+    const file = detailsById.value.get(entry.id) ?? entry
+    const decision = batch.value.decisions.get(entry.id)!
+    const expected = batch.value.values.get(entry.id) ?? manual.value[entry.id] ?? ''
+    const status =
+      manifestError.value || decision.blocked || importing.value
+        ? 'blocked'
+        : digestState(expected, outcomes.value[entry.id]?.sha256 ?? null)
+    return { file, number: i + 1, duplicate: duplicates.value.get(file.id), decision, expected, status }
+  }),
+)
+const rowsById = computed(() => new Map(rows.value.map((row) => [row.file.id, row])))
+const mates = computed(() => {
+  const matches = new Map<string, string>()
+  for (const row of rows.value) {
+    if (row.status === 'match') matches.set(row.file.id, row.expected)
+  }
+  return verifiedMates(
+    rows.value.map((row) => row.file),
+    matches,
+  )
+})
+function updateManifest(text: string, problem: ManifestError | null, reading: boolean) {
+  if (ledgerLock.value || singleBusy.value) return
+  manifestText.value = text
+  readError.value = problem
+  importing.value = reading
+  revision.value++
+}
+function clearReview() {
+  stale.value.clear()
+  manual.value = Object.create(null)
+  manifestText.value = ''
+  readError.value = null
+  importing.value = false
+  outcomes.value = Object.create(null)
+  shown.value = null
+  resetSingle()
+  revision.value++
+}
 function editDigest(id: string, event: Event) {
-  manifest.value[id] = (event.target as HTMLInputElement).value
+  if (busy.value || batch.value.values.has(id)) return
+  manual.value[id] = (event.target as HTMLInputElement).value
+  revision.value++
+}
+function receive(id: string, actual: string, task: string) {
+  outcomes.value[id] = { ...outcomes.value[id], sha256: actual, sha256Task: task }
+}
+function markStale(id: string) {
+  stale.value.add(id)
+  delete outcomes.value[id]
+}
+function jump(number: number) {
+  document.getElementById('delivery-file-' + number)?.focus()
 }
 const controller = new AbortController()
 const get = <T,>(url: string) => request<T>('GET', url, undefined, controller.signal)
@@ -95,19 +189,16 @@ async function load() {
 }
 onMounted(load)
 watch(chosen, () => {
-  jobError.value = false
   checked.value = []
-  missed.value = 0
-  manifest.value = {}
-  pasted.value = ''
-  outcomes.value = {}
+  inspected.value = false
+  clearReview()
 })
 async function check() {
-  jobError.value = false
+  if (busy.value || !chosen.value.length) return
   checking.value = true
   checked.value = []
-  missed.value = 0
-  outcomes.value = {}
+  inspected.value = false
+  clearReview()
   const results: FileDetail[] = []
   try {
     references.value = new Set(
@@ -122,80 +213,85 @@ async function check() {
     if (controller.signal.aborted) break
     try {
       const data = await get<FileDetail>('/api/v1/files/' + encodeURIComponent(file.id))
-      if (data.file.id === file.id) results.push(data)
-      else missed.value++
+      if (
+        data.file.id === file.id &&
+        data.file.display_name === file.display_name &&
+        data.file.path === file.path
+      )
+        results.push(data)
     } catch {
-      missed.value++
+      // Missing details stay visible in the review, without server errors.
+      continue
     }
   }
   checked.value = results
+  inspected.value = true
   checking.value = false
 }
 
 type Kind = 'sha256' | 'quickcheck'
-type Outcome = { sha256?: string; quickcheck?: boolean }
-const outcomes = ref<Record<string, Outcome>>({})
+const outcomes = ref<Record<string, Outcome>>(Object.create(null))
 const pending = ref<{ id: string; kind: Kind } | null>(null)
-const busy = computed(() => checking.value || pending.value !== null)
-const job = shallowRef<Job | null>(null)
-const jobError = ref(false)
-let timer: number | undefined
-onBeforeUnmount(() => {
-  controller.abort()
-  window.clearTimeout(timer)
+const {
+  state: singleState,
+  job,
+  runSingle,
+  reset: resetSingle,
+} = useDeliveryQueue({
+  async valid(id, signal) {
+    const file = detailsById.value.get(id)
+    if (!file || pending.value?.id !== id) return false
+    const detail = await request<FileDetail>(
+      'GET',
+      '/api/v1/files/' + encodeURIComponent(id),
+      undefined,
+      signal,
+    )
+    return !signal.aborted && sameSource(file, detail.file) && sameSource(file, detailsById.value.get(id))
+  },
+  result(id, actual) {
+    if (job.value) receive(id, actual, job.value.id)
+  },
+  singleResult(id, kind, value) {
+    outcomes.value[id] = { ...outcomes.value[id], [kind]: value, [kind + 'Task']: job.value?.id }
+  },
 })
+const jobError = computed(() => !['idle', 'running', 'completed', 'stopping'].includes(singleState.value))
+const uncertain = computed(() => singleState.value === 'uncertain')
+const singleBusy = computed(() => checking.value || pending.value !== null || uncertain.value)
+const busy = computed(() => singleBusy.value || importing.value || ledgerLock.value)
+const { pending: refreshing, connected } = useDeliveryRecheck(outcomes, detailsById, busy, (id) => {
+  markStale(id)
+  revision.value++
+})
+function lockLedger(locked: boolean) {
+  ledgerLock.value = locked
+  if (locked && !singleBusy.value) resetSingle()
+}
+onBeforeUnmount(() => controller.abort())
 
-async function track(current: Job, id: string, kind: Kind) {
-  if (controller.signal.aborted) return
-  job.value = current
-  if (!['completed', 'failed', 'cancelled', 'interrupted'].includes(current.state)) {
-    timer = window.setTimeout(async () => {
-      try {
-        await track(await get<Job>('/api/v1/jobs/' + encodeURIComponent(current.id)), id, kind)
-      } catch {
-        jobError.value = true
-        pending.value = null
-      }
-    }, 1800)
-    return
-  }
-  const value = inspectJob(current, id, kind)
-  if (value === null) jobError.value = true
-  else outcomes.value[id] = { ...outcomes.value[id], [kind]: value }
+async function start(id: string, kind: Kind) {
+  const file = detailsById.value.get(id)
+  if (busy.value || !file || !checkable(file) || stale.value.has(id)) return
+  revision.value++
+  pending.value = { id, kind }
+  outcomes.value[id] = { ...outcomes.value[id], [kind]: undefined, [kind + 'Task']: undefined }
+  await runSingle(id, kind)
+  if (singleState.value === 'changed' || singleState.value === 'conflict') markStale(id)
   pending.value = null
 }
-async function start(id: string, kind: Kind) {
-  if (busy.value) return
-  pending.value = { id, kind }
-  jobError.value = false
-  job.value = null
-  outcomes.value[id] = { ...outcomes.value[id], [kind]: undefined }
-  try {
-    await track(
-      await api.post<Job>('/api/v1/jobs', { kind, file_id: id, client_request_id: requestId() }),
-      id,
-      kind,
-    )
-  } catch {
-    jobError.value = true
-    pending.value = null
-  }
-}
 function hashState(id: string) {
-  return digestState(
-    batch.value.values.get(id) ?? manifest.value[id] ?? '',
-    outcomes.value[id]?.sha256 ?? null,
-  )
+  return digestState(rowsById.value.get(id)?.expected ?? '', outcomes.value[id]?.sha256 ?? null)
 }
 function packable(file: FileRecord) {
-  const state = hashState(file.id)
+  const state = rowsById.value.get(file.id)?.status
   return (
-    file.exists &&
     file.byte_size > 0 &&
     !file.extension_mismatch &&
-    /^[a-zA-Z0-9_-]{1,128}$/.test(file.id) &&
-    (state === 'empty' || state === 'match') &&
-    !busy.value
+    ((!covered.value && state === 'empty') || state === 'match') &&
+    !busy.value &&
+    !refreshing.value &&
+    connected.value
   )
 }
 const digestCopy = computed(() => ({
@@ -240,11 +336,49 @@ const refs = computed(() => ({
           <RefreshCw :size="15" />
         </button>
       </div>
+      <nav
+        v-if="!chosen.length && !filter.trim() && !loading"
+        class="archive-options"
+        data-test="archive-options"
+        :aria-label="l('按文件类型选择归档方式', 'Archive by input type')"
+      >
+        <RouterLink
+          class="archive-link instrument"
+          to="/convert?kind=instrument_zip"
+          data-test="delivery-instrument"
+        >
+          <span class="symbol"><FolderArchive :size="21" aria-hidden="true" /></span>
+          <span class="archive-copy">
+            <strong>{{ l('打包仪器目录', 'Archive an instrument folder') }}</strong>
+            <small>{{
+              l(
+                'BCL、POD5 等 7 种格式按相对路径存入 ZIP，可附参考指纹。',
+                'Keep relative paths in ZIP for seven formats including BCL and POD5. Optional reference fingerprint.',
+              )
+            }}</small>
+          </span>
+          <ArrowRight :size="17" aria-hidden="true" />
+        </RouterLink>
+        <RouterLink class="archive-link" to="/convert?kind=reads_pack" data-test="delivery-reads">
+          <span class="symbol"><Files :size="21" aria-hidden="true" /></span>
+          <span class="archive-copy">
+            <strong>{{ l('压缩 FASTQ 读段', 'Pack FASTQ reads') }}</strong>
+            <small>{{
+              l(
+                '单端或双端可原样存入 ZIP。短读段也可选参考生成 CRAM。',
+                'Store single or paired reads in ZIP. For short reads, choose a reference to create CRAM.',
+              )
+            }}</small>
+          </span>
+          <ArrowRight :size="17" aria-hidden="true" />
+        </RouterLink>
+      </nav>
       <div class="picker">
         <div class="stack">
           <label class="search row"
             ><Search :size="16" /><input
               v-model="filter"
+              :disabled="busy"
               type="search"
               autocomplete="off"
               :placeholder="l('按文件名或格式查找', 'Find by filename or format')"
@@ -261,17 +395,29 @@ const refs = computed(() => ({
               }}
             </p>
             <p v-else-if="!visible.length">{{ l('没有匹配的文件', 'No matching files') }}</p>
-            <label
-              v-for="file in visible"
-              :key="file.id"
-              class="choice"
-              :class="{ active: chosen.includes(file.id) }"
-            >
-              <input type="checkbox" v-model="chosen" :value="file.id" :disabled="busy" />
-              <span class="name">{{ file.display_name }}</span>
-              <FormatTag :format="file.format" />
-              <small>{{ bytes(file.byte_size) }}</small>
-            </label>
+            <div v-for="file in visible" :key="file.id" class="pick-file">
+              <label class="choice" :class="{ active: chosen.includes(file.id) }">
+                <input type="checkbox" v-model="chosen" :value="file.id" :disabled="busy" />
+                <bdi class="name">{{ file.display_name }}</bdi>
+                <FormatTag :format="file.format" />
+                <small>{{ bytes(file.byte_size) }}</small>
+              </label>
+              <div v-if="duplicates.has(file.id)" class="same-name">
+                <div class="row wrap">
+                  <small>{{ duplicates.get(file.id) }}</small>
+                  <button
+                    class="btn sm ghost"
+                    data-test="delivery-path"
+                    :aria-expanded="shown === file.id"
+                    :disabled="busy"
+                    @click="shown = shown === file.id ? null : file.id"
+                  >
+                    {{ shown === file.id ? l('隐藏路径', 'Hide path') : l('核对路径', 'Check path') }}
+                  </button>
+                </div>
+                <bdi v-if="shown === file.id" class="name">{{ file.path }}</bdi>
+              </div>
+            </div>
           </div>
         </div>
         <div class="scope stack">
@@ -285,16 +431,16 @@ const refs = computed(() => ({
             }}
           </p>
           <label
-            ><input type="checkbox" v-model="expected.alignment" /> {{ l('比对文件', 'Alignments') }} · BAM /
-            CRAM</label
+            ><input type="checkbox" v-model="expected.alignment" :disabled="busy" />
+            {{ l('比对文件', 'Alignments') }} · BAM / CRAM</label
           >
           <label
-            ><input type="checkbox" v-model="expected.variants" /> {{ l('变异文件', 'Variants') }} · VCF /
-            BCF</label
+            ><input type="checkbox" v-model="expected.variants" :disabled="busy" />
+            {{ l('变异文件', 'Variants') }} · VCF / BCF</label
           >
           <label
-            ><input type="checkbox" v-model="expected.paired" /> {{ l('双端读段', 'Paired reads') }} · FASTQ
-            R1 + R2</label
+            ><input type="checkbox" v-model="expected.paired" :disabled="busy" />
+            {{ l('双端读段', 'Paired reads') }} · FASTQ R1 + R2</label
           >
           <div class="row wrap">
             <button class="btn primary" :disabled="busy || !chosen.length" @click="check">
@@ -326,13 +472,28 @@ const refs = computed(() => ({
           l('项无法读取详情，请重新检查。清单可能不完整。', 'unavailable. Retry to complete the inventory.')
         }}</strong
       >
-      <p v-if="jobError" class="warn">
-        {{ l('未取得有效检查结果，请查看任务状态。', 'No usable result. Check the task status.') }}
+      <ul v-if="missed" class="missed" data-test="delivery-missed">
+        <li v-for="f in missedRows" :key="f.id">
+          <span class="num ordinal">#{{ numbers.get(f.id) }}</span>
+          <bdi>{{ f.display_name }}</bdi>
+          <small v-if="duplicates.has(f.id)">{{ duplicates.get(f.id) }}</small>
+        </li>
+      </ul>
+      <p v-if="jobError && singleState !== 'changed' && singleState !== 'conflict'" class="warn" role="alert">
+        {{
+          uncertain
+            ? l('状态不明。重试前请到任务中心核实。', 'Task status unknown. Check Tasks before retrying.')
+            : l('未取得有效检查结果，请查看任务状态。', 'No usable result. Check the task status.')
+        }}
+        <button v-if="uncertain" data-test="delivery-single-unlock" class="btn sm" @click="resetSingle">
+          {{ l('已核实任务状态', 'I checked the task status') }}
+        </button>
       </p>
       <div v-if="checked.length" class="summary stack">
         <div class="row wrap">
           <strong
-            >{{ l('找到源路径', 'Paths found') }} {{ checked.filter((d) => d.file.exists).length }} /
+            >{{ l('找到源路径', 'Paths found') }}
+            {{ checked.filter((d) => d.file.exists && !stale.has(d.file.id)).length }} /
             {{ checked.length }}</strong
           >
           <span v-if="missing" class="tag warn">{{ l('未找到', 'Not found') }} · {{ missing }}</span>
@@ -346,7 +507,10 @@ const refs = computed(() => ({
             >{{ gap.ambiguous }} {{ l('项需人工配对', 'require manual pairing') }}</span
           >
           <span class="spacer" />
-          <RouterLink to="/jobs">{{ l('查看或取消任务', 'View or cancel tasks') }}</RouterLink>
+          <RouterLink :to="job && (pending || jobError) ? { path: '/jobs', query: { id: job.id } } : '/jobs'">
+            {{ l('查看或取消任务', 'View or cancel tasks')
+            }}<template v-if="job && (pending || jobError)"> #{{ job.id.slice(0, 8) }}</template>
+          </RouterLink>
         </div>
         <p v-if="expected.paired || gap.paired">
           {{
@@ -359,57 +523,71 @@ const refs = computed(() => ({
         <p>
           {{
             l(
-              '快速检查仅筛查文件结构。SHA-256 会完整读取文件，可能耗时较长。离开本页任务会继续，粘贴的校验值不会保存。',
-              'Quick checks screen file structure only. SHA-256 reads the entire file and may take time. Tasks continue after leaving. Pasted digests are not saved.',
+              '快速检查仅筛查文件结构。SHA-256 会完整读取文件，可能耗时较长。离开本页会停止后续提交，已提交的任务将继续运行。',
+              'Quick checks screen file structure only. SHA-256 reads the entire file and may take time. Leaving stops further submissions. Submitted tasks continue.',
             )
           }}
         </p>
       </div>
     </div>
-    <details v-if="checked.length" class="card">
-      <summary>{{ l('批量粘贴 SHA-256 清单', 'Paste a SHA-256 manifest') }}</summary>
-      <div class="stack batch">
-        <p>
-          {{
-            l(
-              '粘贴 sha256sum 输出，仅按已选文件名精确填入空白项。跳过路径、重名、重复和非法行。清单只在本页使用，仍需手动启动计算。',
-              'Paste sha256sum output. Only blank fields for exact selected filenames are filled. Paths, ambiguous names, duplicates and invalid lines are ignored. The list stays on this page. Start hashing separately.',
+    <p v-if="inspected && !busy && (!connected || refreshing)" role="status" data-test="delivery-refreshing">
+      {{
+        !connected
+          ? l(
+              '同步中断，重新连接后会核对已检查文件的登记。',
+              'Updates paused. Checked files will be reviewed on reconnection.',
             )
-          }}
-        </p>
-        <textarea
-          v-model="pasted"
-          class="input"
-          rows="4"
-          spellcheck="false"
-          autocomplete="off"
-          autocorrect="off"
-          autocapitalize="off"
-          :aria-label="l('粘贴 SHA-256 清单', 'Paste SHA-256 list')"
-          :placeholder="l('64 位十六进制值  文件名', '64 hex digits  filename')"
-        />
-        <div class="row wrap">
-          <small role="status"
-            >{{ l('填入', 'Filled') }} {{ batch.values.size }} · {{ l('跳过行数', 'Lines skipped') }}
-            {{ batch.rejected }}</small
-          >
-          <button class="btn sm" :disabled="!pasted" @click="pasted = ''">
-            {{ l('清空清单', 'Clear list') }}
-          </button>
-        </div>
-      </div>
-    </details>
-    <article v-for="d in checked" :key="d.file.id" class="card stack">
+          : l('正在确认已检查文件的登记状态…', 'Refreshing checked file records…')
+      }}
+    </p>
+    <DeliveryLedger
+      v-if="checked.length || missed"
+      :rows="rows"
+      :revision="revision"
+      :disabled="singleBusy || importing"
+      :issues="batch.rejected - batch.counts.manual_match"
+      :error="!!manifestError"
+      @result="receive"
+      @stale="markStale"
+      @lock="lockLedger"
+      @jump="jump"
+    >
+      <DeliveryManifestInput
+        :locked="singleBusy || ledgerLock"
+        :report="batch"
+        :numbers="numbers"
+        @update="updateManifest"
+      />
+    </DeliveryLedger>
+    <article
+      v-for="d in checked"
+      :key="d.file.id"
+      class="card stack"
+      :id="'delivery-file-' + numbers.get(d.file.id)"
+      tabindex="-1"
+    >
       <div class="row wrap">
-        <FormatTag :format="d.file.format" /><strong class="name">{{ d.file.display_name }}</strong>
+        <span class="num ordinal">#{{ numbers.get(d.file.id) }}</span
+        ><FormatTag :format="d.file.format" /><strong class="name"
+          ><bdi>{{ d.file.display_name }}</bdi></strong
+        >
+        <small v-if="duplicates.has(d.file.id)">{{ duplicates.get(d.file.id) }}</small>
         <span class="spacer" /><small>{{ bytes(d.file.byte_size) }}</small>
         <RouterLink to="/files">{{ l('文件管理', 'Manage files') }}</RouterLink>
       </div>
-      <p v-if="!d.file.exists" class="warn">
+      <p v-if="stale.has(d.file.id)" class="warn" role="alert" data-test="delivery-stale">
         {{
           l(
-            '找不到源路径，请检查硬盘或 NAS 挂载并重新登记。',
-            'Source unavailable. Check the drive or NAS mount and register again.',
+            '文件状态已变化或无法确认。请核对原件和访问权限，再点「检查所选文件」。新版文件请用新路径登记。',
+            'File status changed or could not be confirmed. Check the original and permissions, then inspect the selection again. Register a new version at a different path.',
+          )
+        }}
+      </p>
+      <p v-else-if="!d.file.exists" class="warn">
+        {{
+          l(
+            '原件不可用或与登记时不同。请检查大小、修改时间、授权和磁盘挂载。',
+            'Source unavailable. Check size, modified time, permissions and mounted drives.',
           )
         }}
       </p>
@@ -438,7 +616,7 @@ const refs = computed(() => ({
           <button
             v-if="isAlignment(d.file.format)"
             class="btn sm"
-            :disabled="busy"
+            :disabled="busy || !checkable(d.file)"
             @click="start(d.file.id, 'quickcheck')"
           >
             {{ l('快速检查', 'Run quick check') }}
@@ -456,7 +634,7 @@ const refs = computed(() => ({
           <small v-else-if="isAlignment(d.file.format)">{{
             l('本次未获得快速检查结果', 'No quick check result this session')
           }}</small>
-          <button class="btn sm" :disabled="busy" @click="start(d.file.id, 'sha256')">
+          <button class="btn sm" :disabled="busy || !checkable(d.file)" @click="start(d.file.id, 'sha256')">
             <ShieldCheck :size="15" />{{ l('计算 SHA-256', 'Calculate SHA-256') }}
           </button>
           <template v-if="pending?.id === d.file.id">
@@ -464,22 +642,90 @@ const refs = computed(() => ({
             ><JobState v-if="job" :state="job.state" /><JobProgress v-if="job" :job="job" />
           </template>
         </div>
+        <div
+          v-if="outcomes[d.file.id]?.sha256Task || outcomes[d.file.id]?.quickcheckTask"
+          class="task-links row wrap"
+        >
+          <RouterLink
+            v-if="outcomes[d.file.id].sha256Task"
+            data-test="delivery-job"
+            :to="{ path: '/jobs', query: { id: outcomes[d.file.id].sha256Task } }"
+          >
+            {{ l('校验任务', 'Checksum task') }} #{{ outcomes[d.file.id].sha256Task?.slice(0, 8) }}
+          </RouterLink>
+          <RouterLink
+            v-if="outcomes[d.file.id].quickcheckTask"
+            :to="{ path: '/jobs', query: { id: outcomes[d.file.id].quickcheckTask } }"
+          >
+            {{ l('快检任务', 'Quick check') }} #{{ outcomes[d.file.id].quickcheckTask?.slice(0, 8) }}
+          </RouterLink>
+        </div>
         <code v-if="outcomes[d.file.id]?.sha256">{{ outcomes[d.file.id].sha256 }}</code>
         <div class="row wrap">
           <input
             class="input hash"
-            :value="batch.values.get(d.file.id) ?? manifest[d.file.id] ?? ''"
-            :readonly="batch.values.has(d.file.id)"
+            :value="rowsById.get(d.file.id)?.expected"
+            :readonly="batch.values.has(d.file.id) || busy"
+            :disabled="!checkable(d.file)"
+            autocorrect="off"
+            autocapitalize="off"
             @input="editDigest(d.file.id, $event)"
             autocomplete="off"
             spellcheck="false"
             :aria-label="d.file.display_name + ' SHA-256'"
             :placeholder="l('交付方 SHA-256（可选）', 'Supplier’s SHA-256 (optional)')"
           />
-          <span v-if="batch.values.has(d.file.id)" class="tag">{{ l('来自清单', 'From list') }}</span>
-          <small aria-live="polite" :class="hashState(d.file.id)">{{
-            digestCopy[hashState(d.file.id)]
-          }}</small>
+          <small
+            v-if="!manifestError && !importing"
+            aria-live="polite"
+            :class="rowsById.get(d.file.id)?.status === 'blocked' ? 'warn' : hashState(d.file.id)"
+          >
+            <template v-if="batch.decisions.get(d.file.id)?.blocked && manual[d.file.id]"
+              >{{ l('仅与手填值比较', 'Manual entry only') }} ·
+            </template>
+            <template v-if="!batch.decisions.get(d.file.id)?.blocked || manual[d.file.id]">{{
+              digestCopy[hashState(d.file.id)]
+            }}</template>
+          </small>
+        </div>
+        <small
+          v-if="covered && !manifestError && !importing"
+          :class="{ warn: batch.decisions.get(d.file.id)?.blocked }"
+        >
+          {{ reasons[batch.decisions.get(d.file.id)!.reason] }}
+          <template v-if="batch.decisions.get(d.file.id)?.lines.length">
+            · {{ l('行', 'Line') }} {{ batch.decisions.get(d.file.id)!.lines.slice(0, 3).join(', ')
+            }}<span v-if="batch.decisions.get(d.file.id)!.lines.length > 3">…</span>
+          </template>
+        </small>
+        <div v-if="!busy && connected && !refreshing && mates.has(d.file.id)" class="verified-pair">
+          <div>
+            <strong>{{ l('两端校验值均一致', 'Both checksums match') }}</strong>
+            <p>
+              R1 · <bdi>{{ d.file.display_name }}</bdi
+              ><br />R2 · <bdi>{{ mates.get(d.file.id)?.display_name }}</bdi>
+            </p>
+            <p>
+              {{
+                l(
+                  '根据文件名预选两端。下一页确认配对，再选 ZIP 或指定参考压缩为 CRAM。',
+                  'File names suggest a pair. Check both reads before choosing ZIP or CRAM with a reference.',
+                )
+              }}
+            </p>
+          </div>
+          <RouterLink
+            class="btn primary sm"
+            data-test="delivery-pack-pair"
+            :to="{
+              path: '/convert',
+              query: { kind: 'reads_pack', file: d.file.id, mate: mates.get(d.file.id)?.id },
+            }"
+          >
+            <FileArchive :size="15" aria-hidden="true" />{{
+              l('一起打包 R1 和 R2', 'Pack R1 and R2 together')
+            }}
+          </RouterLink>
         </div>
         <div v-if="d.file.format === 'fastq' || d.file.format === 'fastq_gz'" class="row wrap packing-link">
           <RouterLink
@@ -500,7 +746,7 @@ const refs = computed(() => ({
                   'Supplier checksum not verified. Only preselects this file, without starting a task.',
                 )
           }}</small>
-          <small v-else-if="!busy" class="warn">{{
+          <small v-else-if="!busy && !refreshing && connected" class="warn">{{
             l(
               '请先检查文件登记和校验值，再进行打包。',
               'Check registration and the supplied checksum before packing.',
@@ -513,6 +759,119 @@ const refs = computed(() => ({
 </template>
 
 <style scoped>
+.archive-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.archive-link {
+  --accent: var(--primary);
+  --tint: var(--primary-soft);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: linear-gradient(115deg, var(--tint), var(--card) 76%);
+  color: var(--accent);
+  text-decoration: none;
+}
+.archive-link.instrument {
+  --accent: var(--violet);
+  --tint: var(--violet-soft);
+}
+.archive-link:hover,
+.archive-link:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+  text-decoration: none;
+}
+.archive-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.archive-link .symbol {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  background: var(--card);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+.archive-copy {
+  display: grid;
+  gap: 4px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.archive-copy strong {
+  color: var(--text);
+  font-size: 0.96rem;
+}
+@container (max-width:790px) {
+  .archive-options {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .archive-link {
+    padding: 12px;
+    gap: 10px;
+  }
+}
+@container (max-width:400px) {
+  .archive-link {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .archive-link .symbol {
+    display: none;
+  }
+}
+.missed {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+.missed li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.verified-pair {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  background: var(--success-soft);
+  border-radius: 12px;
+  padding: 12px;
+}
+.verified-pair div {
+  flex: 1 1 260px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.verified-pair strong {
+  color: var(--success);
+  font-size: 0.91rem;
+}
+.verified-pair p {
+  margin-top: 4px;
+}
+.verified-pair .btn {
+  white-space: normal;
+  height: auto;
+  min-height: 34px;
+  max-width: 100%;
+}
+.task-links a {
+  font-size: 0.8rem;
+}
 .packing-link {
   border-top: 1px solid var(--border);
   padding-top: 12px;
@@ -520,18 +879,13 @@ const refs = computed(() => ({
 .packing-link small {
   flex: 1 1 200px;
 }
-summary {
-  cursor: pointer;
+.ordinal {
   font-weight: 600;
+  color: var(--primary);
 }
-.batch {
-  margin-top: 12px;
-}
-.batch textarea {
-  font-family: var(--mono);
-  resize: vertical;
-  min-height: 92px;
-  width: 100%;
+article:focus {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
 }
 .delivery,
 .picker,
@@ -594,6 +948,11 @@ small {
   grid-template-columns: auto minmax(0, 1fr) auto auto;
   padding: 10px 8px;
   border-radius: 10px;
+}
+.same-name {
+  padding: 0 8px 6px 30px;
+  font-size: 0.8rem;
+  color: var(--text-2);
 }
 .choice:hover {
   background: var(--card-2);

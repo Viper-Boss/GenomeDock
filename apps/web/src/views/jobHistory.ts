@@ -11,8 +11,51 @@ const pageSize = 20
 const apiRoot = '/api/v1/jobs'
 export const isArchive = (j: Job) =>
   ['reads_zip', 'reads_cram', 'instrument_zip', 'pack_verify'].includes(j.kind)
-export function archiveName(j: Job, en: boolean) {
+export const isFileCheck = (j: Job) => j.kind === 'sha256' || j.kind === 'quickcheck'
+// "Completed" describes execution. A completed structural check can still fail,
+// and a computed digest alone cannot establish a match with the supplier.
+export function fileCheckResult(j: Job, en: boolean) {
+  if (!isFileCheck(j) || j.state !== 'completed') return null
+  const result = j.error_code || j.error_message ? null : j.result
+  if (j.kind === 'sha256' && typeof result?.sha256 === 'string' && /^[a-f\d]{64}$/i.test(result.sha256))
+    return {
+      label: en ? 'Calculated' : '已计算',
+      tone: '',
+      note: en
+        ? 'SHA-256 only. Compare it with the supplier’s checksum in My genome → File check.'
+        : '这里只计算了 SHA-256。请在交付验收中与交付方提供的校验值比对。',
+      digest: result.sha256 as string,
+    }
+  if (j.kind === 'quickcheck') {
+    if (result?.passed === false)
+      return {
+        label: en ? 'Check failed' : '快检未通过',
+        tone: 'err',
+        note: en
+          ? 'The task finished, but the file failed the structural check. Review the original file before use.'
+          : '任务已结束，文件未通过基本结构检查。请先核对原件再使用。',
+      }
+    if (result?.passed === true && (result.exit_code === undefined || result.exit_code === 0))
+      return {
+        label: en ? 'Check passed' : '快检通过',
+        tone: 'ok',
+        note: en
+          ? 'Only the basic structure was checked. This does not prove the entire file is intact.'
+          : '仅检查了基本结构，无法证明整份文件完全无损。',
+      }
+  }
+  return {
+    label: en ? 'Unknown' : '结果未知',
+    tone: 'warn',
+    note: en ? 'No reliable result is available. Run the check again.' : '未取得可信结果，请重新检查。',
+  }
+}
+export function taskName(j: Job, en: boolean) {
   switch (j.kind) {
+    case 'sha256':
+      return en ? 'File checksum · SHA-256' : '文件校验 · SHA-256'
+    case 'quickcheck':
+      return en ? 'Quick structural check' : '文件结构快检'
     case 'reads_zip':
       return en ? 'FASTQ archive · ZIP' : 'FASTQ 归档 · ZIP'
     case 'reads_cram':

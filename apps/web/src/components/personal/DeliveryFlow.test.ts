@@ -1,0 +1,396 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { createPinia } from 'pinia'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { createI18n } from 'vue-i18n'
+import type { FileRecord } from '../../api/types'
+import { useLive } from '../../stores/live'
+import DeliveryCheck from './DeliveryCheck.vue'
+import { isDeliveryPair, verifiedMates } from './delivery'
+import { MANIFEST_MAX_BYTES } from './deliveryManifest'
+
+const mock = vi.hoisted(() => ({ request: vi.fn(), post: vi.fn() }))
+vi.mock('../../api/client', () => ({
+  request: mock.request,
+  api: mock,
+  requestId: () => 'synthetic-request',
+}))
+enableAutoUnmount(afterEach)
+beforeEach(() => vi.resetAllMocks())
+const a = 'b1'.repeat(32),
+  b = 'c2'.repeat(32)
+function file(id: string, name: string, overrides: Partial<FileRecord> = {}) {
+  return {
+    id,
+    display_name: name,
+    path: '/synthetic/private/' + name,
+    format: 'fastq',
+    exists: true,
+    byte_size: 150,
+    mtime: '2026-01-01T00:00:00Z',
+    created_at: '2026-01-02T00:00:00Z',
+    sha256: a,
+    ...overrides,
+  } as FileRecord
+}
+const one = file('a', 'Demo_R1_001.fq')
+const two = file('b', 'Demo_R2_001.fq.gz', { format: 'fastq_gz' })
+const list = [a + '  ' + one.display_name, b + ' *' + two.display_name].join('\n')
+const done = (fileId: string, digest: string) => ({
+  id: 'job-' + fileId,
+  state: 'completed',
+  input_file_id: fileId,
+  kind: 'sha256',
+  result: { sha256: digest },
+  params: { request: { kind: 'sha256', file_id: fileId, client_request_id: 'synthetic-request' } },
+})
+const by = (name: string) => '[data-test=delivery-' + name + ']'
+async function inspect(files: FileRecord[] = [two, one], unreadable = '') {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/personal', component: DeliveryCheck },
+      ...['/convert', '/files', '/references', '/jobs'].map((path) => ({
+        path,
+        component: { template: '<div/>' },
+      })),
+    ],
+  })
+  await router.push('/personal')
+  mock.request.mockImplementation(async (_: string, url: string) => {
+    if (url.includes('files?')) return { items: files, total: files.length }
+    if (url.endsWith('references')) return []
+    const record = files.find((f) => url.endsWith('/' + f.id))
+    if (!record || record.id === unreadable) throw new Error('private error')
+    return { file: { ...record }, matches: [], index_candidates: [] }
+  })
+  mock.post.mockImplementation(async (_, body) => done(body.file_id, body.file_id === 'a' ? a : b))
+  const view = mount(DeliveryCheck, {
+    attachTo: document.body,
+    global: {
+      plugins: [createPinia(), router, createI18n({ legacy: false, locale: 'en' })],
+      stubs: { JobState: true, JobProgress: true },
+    },
+  })
+  await flushPromises()
+  for (const box of view.findAll('.choice input').reverse()) await box.setValue(true)
+  await view.get('.scope .primary').trigger('click')
+  await flushPromises()
+  const input = view.get<HTMLInputElement>(by('manifest-file'))
+  const upload = async (text: string | Promise<ArrayBuffer>, size?: number) => {
+    const bytes = new TextEncoder().encode(typeof text === 'string' ? text : '')
+    const fixture = {
+      name: 'private-sums.txt',
+      size: size ?? bytes.byteLength,
+      arrayBuffer: () => (typeof text === 'string' ? Promise.resolve(bytes.buffer) : text),
+    }
+    Object.defineProperty(input.element, 'files', { value: [fixture], configurable: true })
+    await input.trigger('change')
+    await flushPromises()
+  }
+  const start = async () => {
+    await view.get(by('review')).trigger('click')
+    expect(view.get<HTMLInputElement>(by('confirm')).element.checked).toBe(false)
+    await view.get(by('confirm')).setValue(true)
+    await view.get(by('start')).trigger('click')
+    await flushPromises()
+  }
+  return { view, upload, start }
+}
+it('retains only locally scoped entries and dismisses a late file read without restoring old values', async () => {
+  const { view, upload } = await inspect()
+  await upload(list + '\n' + b + '  ../private/hidden-path\n')
+  expect(view.find('textarea').exists()).toBe(false)
+  expect(view.html()).not.toMatch(/hidden-path|private-sums|synthetic\/private/)
+  expect(view.get(by('issue')).attributes('data-reason')).toBe('unsafe')
+  expect(view.get(by('summary')).attributes('data-ready')).toBe('2')
+  let finish!: (data: ArrayBuffer) => void
+  await upload(
+    new Promise((resolve) => {
+      finish = resolve
+    }),
+    list.length,
+  )
+  expect(view.get<HTMLInputElement>('.choice input').element.disabled).toBe(true)
+  await view.get(by('manifest-clear')).trigger('click')
+  finish(new TextEncoder().encode(list).buffer)
+  await flushPromises()
+  expect(view.get(by('summary')).attributes('data-ready')).toBe('0')
+  expect(view.get<HTMLTextAreaElement>('textarea').element.value).toBe('')
+  expect(mock.post).not.toHaveBeenCalled()
+})
+it('never retains the prior manifest or enables packing after a rejected replacement', async () => {
+  const { view, upload } = await inspect()
+  await upload(list)
+  await upload(list, MANIFEST_MAX_BYTES + 1)
+  expect(view.text()).toContain('No entries applied')
+  expect(view.find(by('review')).exists()).toBe(false)
+  expect(view.find('.packing-link a').exists()).toBe(false)
+  await view.get('textarea').setValue(list + '\n' + 'z'.repeat(MANIFEST_MAX_BYTES))
+  expect(view.get<HTMLTextAreaElement>('textarea').element.value).toBe('')
+  expect(view.find('.packing-link a').exists()).toBe(false)
+  await view.get(by('manifest-clear')).trigger('click')
+  expect(view.get(by('summary')).attributes('data-ready')).toBe('0')
+  expect(view.findAll('.packing-link a')).toHaveLength(2)
+})
+it('exposes paths on demand only for duplicate names, with distinct ordinals and no unprompted requests', async () => {
+  const { view, upload } = await inspect([
+    one,
+    file('b', one.display_name, { path: '/alternate/' + one.display_name }),
+  ])
+  const paths = view.findAll(by('path'))
+  expect(paths).toHaveLength(2)
+  expect(view.text()).not.toContain('/alternate/')
+  const count = mock.request.mock.calls.length
+  await paths[1].trigger('click')
+  expect(view.text()).toContain('/alternate/')
+  await paths[0].trigger('click')
+  expect(view.text()).not.toContain('/alternate/')
+  expect(view.text()).toContain(one.path)
+  await paths[0].trigger('click')
+  await upload(list)
+  expect(view.text()).not.toContain(one.path)
+  expect(view.get(by('issue')).attributes('data-reason')).toBe('ambiguous')
+  expect(view.find('.packing-link a').exists()).toBe(false)
+  expect(mock.request).toHaveBeenCalledTimes(count)
+  expect(mock.post).not.toHaveBeenCalled()
+})
+it('paginates anonymous issues and includes missing details in the total without submitting them', async () => {
+  const { view, upload, start } = await inspect([one, two], 'b')
+  await upload(list + '\n' + Array(13).fill('ignored-private').join('\n'))
+  expect(view.get(by('summary')).attributes()).toMatchObject({ 'data-ready': '1', 'data-total': '2' })
+  expect(view.get(by('issue')).attributes('data-reason')).toBe('unavailable')
+  expect(view.get(by('missed')).text()).toContain(two.display_name)
+  expect(view.get(by('missed')).text()).not.toContain(two.path)
+  expect(view.findAll(by('issue'))).toHaveLength(8)
+  expect(view.html()).not.toMatch(/ignored-private|private error/)
+  await view.get('[aria-label="Next issues"]').trigger('click')
+  expect(view.findAll(by('issue'))).toHaveLength(6)
+  await start()
+  expect(mock.post).toHaveBeenCalledOnce()
+  expect(mock.post.mock.calls[0][1].file_id).toBe(one.id)
+  expect(view.get(by('summary')).attributes('data-matched')).toBe('1')
+  expect(view.text()).not.toContain('Files matched at the time of these checks')
+})
+it('restores keyboard focus on Escape and snapshots the locked selection only on confirmation', async () => {
+  const { view, upload, start } = await inspect()
+  await upload(list)
+  await view.get(by('review')).trigger('click')
+  expect(document.activeElement).toBe(view.get(by('confirm')).element)
+  expect(view.get<HTMLButtonElement>(by('start')).element.disabled).toBe(true)
+  expect(view.get<HTMLInputElement>(by('manifest-file')).element.disabled).toBe(true)
+  expect(view.get<HTMLButtonElement>(by('manifest-clear')).element.disabled).toBe(true)
+  expect(
+    view.findAll<HTMLInputElement>('input[type=checkbox]:not([data-test])').every((c) => c.element.disabled),
+  ).toBe(true)
+  await view.get(by('confirm')).setValue(true)
+  await view.get(by('confirm')).trigger('keydown', { key: 'Escape' })
+  expect(document.activeElement).toBe(view.get(by('review')).element)
+  expect(mock.post).not.toHaveBeenCalled()
+  await start()
+  expect(mock.post.mock.calls.map((row) => row[1].file_id)).toEqual(['b', 'a'])
+  expect(view.get(by('summary')).attributes('data-matched')).toBe('2')
+  expect(view.findAll(by('job')).map((el) => el.attributes('href'))).toEqual([
+    '/jobs?id=job-b',
+    '/jobs?id=job-a',
+  ])
+  expect(view.get(by('pack-pair')).attributes('href')).toBe('/convert?kind=reads_pack&file=a&mate=b')
+  await upload(list.replace(b, a))
+  expect(view.find(by('pack-pair')).exists()).toBe(false)
+  expect(view.get(by('summary')).attributes('data-mismatch')).toBe('1')
+  expect(mock.post).toHaveBeenCalledTimes(2)
+})
+it('preserves the manual entry but blocks a conflicting manifest from claiming a match or offering a pair', async () => {
+  const { view, upload, start } = await inspect([one, two])
+  await view.get('.hash').setValue(a.toUpperCase())
+  await upload(list.replace(a, b))
+  expect(view.get(by('issue')).attributes('data-reason')).toBe('manual_conflict')
+  expect(view.get<HTMLInputElement>('.hash').element.value).toBe(a.toUpperCase())
+  expect(view.get(by('summary')).attributes('data-ready')).toBe('1')
+  await start()
+  expect(view.get(by('summary')).attributes('data-matched')).toBe('1')
+  expect(view.find(by('pack-pair')).exists()).toBe(false)
+  expect(view.get('article').find('.packing-link a').exists()).toBe(false)
+  expect(view.findAll('article')[1].get('.packing-link a').attributes('href')).toBe(
+    '/convert?kind=reads_pack&file=b',
+  )
+  await upload(list)
+  expect(view.get(by('summary')).attributes('data-ready')).toBe('1')
+  await start()
+  expect(view.find(by('pack-pair')).exists()).toBe(true)
+})
+it.each(['id', 'mtime', 'byte_size', 'path', 'format', 'created_at', 'display_name', 'exists'])(
+  'rejects a changed %s after computation and never unlocks a stale match',
+  async (key) => {
+    const { view, upload, start } = await inspect([one, two])
+    await upload(list)
+    mock.request
+      .mockResolvedValueOnce({ file: one })
+      .mockResolvedValueOnce({ file: { ...one, [key]: key === 'exists' ? false : 'replaced' } })
+    await start()
+    expect(mock.post).toHaveBeenCalledOnce()
+    expect(view.get(by('state')).attributes('data-status')).toBe('error')
+    expect(view.find('article code').exists()).toBe(false)
+    expect(view.find(by('job')).exists()).toBe(false)
+    expect(view.get(by('summary')).attributes('data-matched')).toBe('0')
+    expect(view.get(by('summary')).attributes('data-ready')).toBe('1')
+    expect(view.find(by('stale')).exists()).toBe(true)
+    await view.get(by('manifest-clear')).trigger('click')
+    expect(view.get('article').find('.packing-link a').exists()).toBe(false)
+  },
+)
+it.each([true, false])(
+  'requires an explicit release after an unidentifiable response, batch=%s',
+  async (batch) => {
+    const { view, upload, start } = await inspect([one])
+    await upload(list)
+    mock.post.mockResolvedValueOnce({ ...done('a', a), id: undefined })
+    if (batch) await start()
+    else {
+      await view.get('article button').trigger('click')
+      await flushPromises()
+    }
+    expect(view.get<HTMLInputElement>('.choice input').element.disabled).toBe(true)
+    expect(view.find('article code').exists()).toBe(false)
+    expect(
+      view.find(by('review')).exists() && !view.get<HTMLButtonElement>(by('review')).element.disabled,
+    ).toBe(false)
+    await view.get(by(batch ? 'unlock' : 'single-unlock')).trigger('click')
+    expect(mock.post).toHaveBeenCalledOnce()
+    expect(view.get<HTMLButtonElement>(by('review')).element.disabled).toBe(false)
+  },
+)
+it('previews and submits at most 24 at a time and requires a fresh opt-in for the remainder', async () => {
+  const files = Array.from({ length: 25 }, (_, i) => file('demo' + i, 'Synthetic' + i + '.fq'))
+  const { view, upload, start } = await inspect(files)
+  await upload(files.map((f) => b + '  ' + f.display_name).join('\n'))
+  await view.get(by('review')).trigger('click')
+  expect(view.findAll('ol li')).toHaveLength(24)
+  await view.get(by('confirm')).setValue(true)
+  await view.get(by('start')).trigger('click')
+  await flushPromises()
+  expect(view.get(by('summary')).attributes()).toMatchObject({ 'data-ready': '1', 'data-matched': '24' })
+  expect(mock.post).toHaveBeenCalledTimes(24)
+  await start()
+  expect(mock.post).toHaveBeenCalledTimes(25)
+  expect(view.get(by('summary')).attributes('data-matched')).toBe('25')
+})
+it('only links a unique R1 then R2 with distinct matching checksums', () => {
+  const hashes = new Map([
+    ['a', a],
+    ['b', b],
+  ])
+  expect(verifiedMates([two, one], hashes).get('a')).toBe(two)
+  expect(isDeliveryPair(two, one)).toBe(false)
+  for (const changed of [
+    { path: '/synthetic/private/Demo_R2_002.fq' },
+    { path: '/other/Demo_R2_001.fq.gz' },
+    { path: '/synthetic/private/Other_R2_001.fq' },
+    { exists: false },
+    { byte_size: 0 },
+    { format: 'bam' },
+    { extension_mismatch: true },
+    { id: one.id },
+  ])
+    expect(isDeliveryPair(one, { ...two, ...changed } as FileRecord)).toBe(false)
+  expect(verifiedMates([one, two], new Map([['a', a]])).size).toBe(0)
+  expect(
+    verifiedMates(
+      [one, two],
+      new Map([
+        ['a', a],
+        ['b', a.toUpperCase()],
+      ]),
+    ).size,
+  ).toBe(0)
+  expect(verifiedMates([one, two, { ...two, id: 'other', exists: false }], hashes).size).toBe(0)
+})
+
+it('only offers the unchecked single-read shortcut when there is no manifest', async () => {
+  const { view, upload, start } = await inspect([one, two])
+  await upload(a + '  ' + one.display_name)
+  expect(view.findAll('.packing-link a')).toHaveLength(0)
+  await start()
+  expect(view.findAll('.packing-link a')).toHaveLength(1)
+  expect(view.get('.packing-link a').attributes('href')).toBe('/convert?kind=reads_pack&file=a')
+  await view.get(by('manifest-clear')).trigger('click')
+  expect(view.findAll('.packing-link a')).toHaveLength(2)
+})
+it.each([true, false])('blocks stale packing after a definite conflict, batch=%s', async (batch) => {
+  const { view, upload, start } = await inspect([one, two])
+  await upload(list)
+  if (batch) {
+    mock.post.mockResolvedValueOnce({
+      ...done('a', a),
+      state: 'failed',
+      error_code: 'CONFLICT',
+      error_message: 'private error',
+    })
+    await start()
+    expect(mock.post).toHaveBeenCalledOnce()
+  } else {
+    await start()
+    expect(view.find(by('pack-pair')).exists()).toBe(true)
+    mock.post.mockRejectedValueOnce({ status: 409, body: { code: 'CONFLICT', message_en: 'private error' } })
+    await view.get('article button').trigger('click')
+    await flushPromises()
+  }
+  expect(view.find(by('pack-pair')).exists()).toBe(false)
+  expect(view.get(by('stale')).text()).toContain('Check the original')
+  expect(view.html()).not.toContain('private error')
+  expect(view.get('article').find('.packing-link a').exists()).toBe(false)
+  await view.get(by('manifest-clear')).trigger('click')
+  expect(view.get('article').find('.packing-link a').exists()).toBe(false)
+  await view.get('.scope .primary').trigger('click')
+  await flushPromises()
+  expect(view.find(by('stale')).exists()).toBe(false)
+  expect(view.findAll('.packing-link a')).toHaveLength(2)
+})
+
+it('drops the previous single error and task link during an explicit batch review', async () => {
+  const { view, upload, start } = await inspect([one])
+  mock.post.mockResolvedValueOnce({ ...done('a', a), id: 'failedTask', state: 'failed', result: null })
+  await view.get('article button').trigger('click')
+  await flushPromises()
+  expect(view.text()).toContain('No usable result')
+  expect(view.find('a[href="/jobs?id=failedTask"]').exists()).toBe(true)
+  await upload(a + '  ' + one.display_name)
+  await start()
+  expect(view.text()).not.toContain('No usable result')
+  expect(view.find('a[href="/jobs?id=failedTask"]').exists()).toBe(false)
+  expect(view.get(by('summary')).attributes('data-matched')).toBe('1')
+})
+it('coalesces file changes, suspends links offline and retires just the removed source', async () => {
+  const records = [{ ...one }, { ...two, sha256: b }]
+  const { view, upload, start } = await inspect(records)
+  await upload(list)
+  await start()
+  expect(view.find(by('pack-pair')).exists()).toBe(true)
+  const live = useLive()
+  const calls = mock.request.mock.calls.length
+  vi.useFakeTimers()
+  try {
+    live.filesTick++
+    live.filesTick++
+    await vi.advanceTimersByTimeAsync(0)
+    expect(view.find(by('pack-pair')).exists()).toBe(false)
+    await vi.advanceTimersByTimeAsync(155)
+    expect(mock.request.mock.calls).toHaveLength(calls + 2)
+    expect(view.find(by('pack-pair')).exists()).toBe(true)
+    live.connected = false
+    await vi.advanceTimersByTimeAsync(0)
+    expect(view.find(by('pack-pair')).exists()).toBe(false)
+    records.pop()
+    live.connected = true
+    live.filesTick++
+    await vi.advanceTimersByTimeAsync(155)
+    expect(view.find(by('pack-pair')).exists()).toBe(false)
+    expect(view.findAll(by('stale'))).toHaveLength(1)
+    expect(view.get(by('summary')).attributes('data-matched')).toBe('1')
+    expect(view.findAll(by('job'))).toHaveLength(1)
+    expect(mock.post).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})

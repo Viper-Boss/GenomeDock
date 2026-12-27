@@ -45,8 +45,9 @@ import ArchiveSpace from './ArchiveSpace.vue'
 import { recordedFastaBytes, type ArchiveSpaceItem } from './archiveSpace'
 import PackPaths from './PackPaths.vue'
 import PackReference from './PackReference.vue'
+import { isDeliveryPair } from './personal/delivery'
 
-const props = defineProps<{ initialFile?: string }>()
+const props = defineProps<{ initialFile?: string; initialMate?: string }>()
 const { t, locale } = useI18n()
 const en = computed(() => locale.value === 'en')
 const app = useApp()
@@ -66,6 +67,8 @@ const loading = ref(false)
 const searchFailed = ref(false)
 const stale = ref(false)
 const initialLoading = ref(false)
+const pairPrefilled = ref(false)
+const pairRejected = ref(false)
 const checking = ref(false)
 const importing = ref(false)
 const registering = ref(false)
@@ -170,19 +173,30 @@ let requestKey = ''
 let alive = true
 let visible = true
 let refsVersion = 0
-let fileVersion = 0
+let prefillRequest: AbortController | undefined
+let resumePrefill = false
 let checkVersion = 0
 onBeforeUnmount(() => {
   alive = false
+  cancelPrefill()
 })
 onDeactivated(() => {
   visible = false
+  resumePrefill = initialLoading.value || pairPrefilled.value
+  cancelPrefill()
   reveal.value = false
   consent.value = false
   pairChecked.value = false
 })
 onActivated(() => {
   visible = true
+  if (resumePrefill) {
+    resumePrefill = false
+    prefill()
+  }
+})
+watch(() => app.auth?.authenticated, (authenticated) => {
+  if (!authenticated && (initialLoading.value || pairPrefilled.value || resumePrefill)) clearInputs()
 })
 
 function usable(f: FileRecord) {
@@ -269,12 +283,14 @@ function choose(e: Event, slot: 'first' | 'second') {
   if (registering.value) return
   const file = options.value.find((f) => f.id === (e.target as HTMLSelectElement).value) ?? null
   if (file && inList(file)) return
+  forgetPair()
   if (slot === 'first') first.value = file
   else second.value = file
   stale.value = false
   importNote.value = ''
 }
 function clearInputs() {
+  forgetPair()
   first.value = null
   second.value = null
   stale.value = false
@@ -330,8 +346,6 @@ async function register(paths: string[]) {
   if (!paths.length || registering.value || !alive) return
   // A non-empty pick replaces the previous inputs, even on a failed or
   // partial registration. A late route prefill cannot restore old reads.
-  fileVersion++
-  initialLoading.value = false
   clearInputs()
   consent.value = false
   const cleared = en.value ? 'Previous file selection cleared. ' : '已清空原文件选择。'
@@ -419,22 +433,84 @@ async function register(paths: string[]) {
     if (alive) registering.value = false
   }
 }
-async function prefill(id: string) {
-  if (!validId(id)) {
-    stale.value = true
-    return
-  }
-  const version = ++fileVersion
+function cancelPrefill() {
+  prefillRequest?.abort()
+  prefillRequest = undefined
+  initialLoading.value = false
+}
+function forgetPair() {
+  cancelPrefill()
+  resumePrefill = false
+  pairPrefilled.value = pairRejected.value = false
+}
+function rejectPrefill() {
+  clearInputs()
+  if (props.initialMate !== undefined) {
+    layout.value = ''
+    pairRejected.value = true
+  } else stale.value = true
+}
+function sameDeliveryFile(previous: FileRecord | null, next: FileRecord) {
+  return (
+    previous?.id === next.id &&
+    previous.path === next.path &&
+    previous.format === next.format &&
+    previous.byte_size === next.byte_size &&
+    previous.mtime === next.mtime &&
+    previous.created_at === next.created_at &&
+    previous.sha256?.toLowerCase() === next.sha256?.toLowerCase()
+  )
+}
+function usableDeliveryRead(f: FileRecord): f is FileRecord & { sha256: string } {
+  return (
+    usableBatchInput(f) &&
+    f.path.slice(folder(f).length) === f.display_name &&
+    typeof f.sha256 === 'string' &&
+    /^[a-f0-9]{64}$/i.test(f.sha256)
+  )
+}
+async function prefill() {
+  const { initialFile: id, initialMate: mate } = props
+  const valid = (key: string) => validId(key) && /^[a-zA-Z0-9]/.test(key) && !(key in Object.prototype)
+  if (!id || !valid(id) || (mate !== undefined && (!valid(mate) || id === mate))) return rejectPrefill()
+  cancelPrefill()
+  prefillRequest = new AbortController()
+  const { signal } = prefillRequest
+  const timeout = window.setTimeout(rejectPrefill, 30_000)
+  signal.addEventListener('abort', () => clearTimeout(timeout), { once: true })
+  const detail = (key: string) => api.get<FileDetail>('/api/v1/files/' + key, signal)
   initialLoading.value = true
   try {
-    const { file } = await api.get<FileDetail>('/api/v1/files/' + id)
-    if (!alive || version !== fileVersion) return
-    if (file.id === id && usable(file)) first.value = file
-    else stale.value = true
+    const [{ file }, other] = await Promise.all([detail(id), mate === undefined ? null : detail(mate)])
+    if (signal.aborted) return
+    if (file.id !== id || !usable(file)) return rejectPrefill()
+    if (mate === undefined) {
+      first.value = file
+      return
+    }
+    const right = other?.file
+    if (
+      !right ||
+      right.id !== mate ||
+      !isDeliveryPair(file, right) ||
+      !usableDeliveryRead(file) ||
+      !usableDeliveryRead(right) ||
+      file.sha256.toLowerCase() === right.sha256.toLowerCase()
+    )
+      return rejectPrefill()
+    // Keep the original snapshots. A change to either end invalidates both.
+    if (pairPrefilled.value) {
+      if (!sameDeliveryFile(first.value, file) || !sameDeliveryFile(second.value, right)) rejectPrefill()
+      return
+    }
+    layout.value = 'paired'
+    first.value = file
+    second.value = right
+    pairPrefilled.value = true
   } catch {
-    if (alive && version === fileVersion) stale.value = true
+    if (!signal.aborted) rejectPrefill()
   } finally {
-    if (alive && version === fileVersion) initialLoading.value = false
+    if (!signal.aborted) cancelPrefill()
   }
 }
 async function loadReferences() {
@@ -453,7 +529,7 @@ async function loadReferences() {
   }
 }
 onMounted(() => {
-  if (props.initialFile) prefill(props.initialFile)
+  if (props.initialFile !== undefined || props.initialMate !== undefined) prefill()
   search()
   loadReferences()
 })
@@ -461,9 +537,10 @@ watch(
   () => live.filesTick,
   (_, __, cleanup) => {
     const version = ++checkVersion
-    checking.value = !!(first.value || second.value)
+    const fromRoute = initialLoading.value || pairPrefilled.value
+    if (fromRoute && visible) prefill()
+    checking.value = !fromRoute && !!(first.value || second.value)
     if (batchMode.value) {
-      if (initialLoading.value) fileVersion++
       batchCandidates.value = []
       reveal.value = false
       matches.value = []
@@ -481,8 +558,8 @@ watch(
 )
 async function refreshFiles(version: number) {
   if (!alive || version !== checkVersion) return
-  if (initialLoading.value && props.initialFile) prefill(props.initialFile)
   submitSearch()
+  if (initialLoading.value || pairPrefilled.value || resumePrefill) return
   await Promise.all(
     [first, second].map(async (slot) => {
       const picked = slot.value
@@ -514,8 +591,9 @@ async function refreshFiles(version: number) {
 }
 watch(() => live.refsTick, loadReferences)
 watch(layout, () => {
+  if (pairPrefilled.value) forgetPair()
   second.value = null
-})
+}, { flush: 'sync' })
 watch(pairChecked, () => {
   consent.value = false
 })
@@ -591,6 +669,7 @@ const spaceItems = computed<ArchiveSpaceItem[]>(() => {
 const ready = computed(
   () =>
     !busy.value &&
+    !initialLoading.value &&
     !checking.value &&
     !registering.value &&
     !importing.value &&
@@ -789,7 +868,7 @@ async function start() {
           {{ registering ? (en ? 'Registering files…' : '正在登记文件…') : importNote }}
           <span v-if="libraryUpdated && candidateOrder.length"> {{ updatedLibraryNote() }}</span>
         </p>
-        <fieldset class="layout" :disabled="registering">
+        <fieldset class="layout" :disabled="registering || (initialLoading && initialMate !== undefined)">
           <legend class="small muted">
             {{ en ? 'Check your delivery sheet for the layout.' : '请根据测序交付说明选择读段类型。' }}
           </legend>
@@ -849,7 +928,24 @@ async function start() {
               : '每种格式最多列出 200 份，请缩小搜索范围。'
           }}
         </p>
-        <p v-if="stale" class="notice warn small" role="alert">
+        <p v-if="initialLoading && initialMate !== undefined" class="small muted" role="status">
+          {{ en ? 'Checking both file records…' : '正在核对两份文件的登记记录…' }}
+        </p>
+        <p v-else-if="pairRejected" class="notice warn small" role="alert" data-test="read-pair-rejected">
+          {{
+            en
+              ? 'Could not confirm both FASTQ files and their distinct SHA-256 records. Neither was selected. Check the delivery again or choose both manually.'
+              : '无法确认两份 FASTQ 及其不同的 SHA-256 记录，均未预选。请返回交付验收重新核对，或手动选择两端。'
+          }}
+        </p>
+        <p v-else-if="pairPrefilled" class="notice small" role="status" data-test="read-pair-prefilled">
+          {{
+            en
+              ? 'R1 and R2 preselected from file records. Check the files and order before packing. No new checksum was computed.'
+              : '已按登记记录预选 R1 和 R2。请在打包前核对文件和顺序，本页未重新计算校验值。'
+          }}
+        </p>
+        <p v-else-if="stale" class="notice warn small" role="alert">
           {{
             en
               ? 'The file list changed or the file is unavailable. Select again.'

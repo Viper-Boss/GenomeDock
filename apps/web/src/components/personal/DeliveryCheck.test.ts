@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { createPinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -44,7 +45,7 @@ async function inspect(files: FileRecord[]) {
     const record = files.find((f) => path.endsWith('/' + encodeURIComponent(f.id)))
     return { file: record, index_candidates: [], matches: [] }
   })
-  const view = mount(DeliveryCheck, { global: { plugins: [router, i18n] } })
+  const view = mount(DeliveryCheck, { global: { plugins: [createPinia(), router, i18n] } })
   await flushPromises()
   expect(view.find(link).exists()).toBe(false)
   for (const box of view.findAll('.choice input')) await box.setValue(true)
@@ -84,6 +85,7 @@ it('hides the shortcut while a supplied digest is invalid, unconfirmed or mismat
   await digest.setValue('a'.repeat(64))
   expect(view.find(link).exists()).toBe(false)
   mock.post.mockResolvedValue({
+    id: 'checked',
     kind: 'sha256',
     input_file_id: 'a',
     state: 'completed',
@@ -100,4 +102,21 @@ it('hides the shortcut while a supplied digest is invalid, unconfirmed or mismat
   await view.get('textarea').setValue('a'.repeat(64) + '  private-sample.fq')
   expect(view.find(link).exists()).toBe(false)
   expect(mock.post).toHaveBeenCalledOnce()
+})
+
+it('routes raw folders and reads separately without implicit files or posting, and hides shortcuts once a review starts', async () => {
+  const { view, router } = await inspect([])
+  const folder = view.get('[data-test=delivery-instrument]')
+  const reads = view.get('[data-test=delivery-reads]')
+  expect(folder.attributes('href')).toBe('/convert?kind=instrument_zip')
+  expect(reads.attributes('href')).toBe('/convert?kind=reads_pack')
+  expect(folder.text()).toContain('Optional reference fingerprint')
+  expect(reads.text()).toContain('reference to create CRAM')
+  await folder.trigger('click')
+  await flushPromises()
+  expect(router.currentRoute.value.fullPath).toBe('/convert?kind=instrument_zip')
+  expect(mock.post).not.toHaveBeenCalled()
+  const selected = await inspect([file('test')])
+  expect(selected.view.find('[data-test=archive-options]').exists()).toBe(false)
+  expect(mock.post).not.toHaveBeenCalled()
 })

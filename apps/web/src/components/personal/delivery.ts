@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { FileDetail, FileRecord, Job } from '../../api/types'
+import { reconcileManifest } from './deliveryManifest'
 
 export const isAlignment = (format: string) => ['bam', 'cram', 'sam'].includes(format)
 const isReads = (format: string) => ['fastq', 'fastq_gz'].includes(format)
@@ -11,30 +12,79 @@ export interface Expectations {
 }
 
 type Item = Pick<FileRecord, 'path' | 'format' | 'exists'>
-// Require the same directory, stem, lane and chunk. A name is never proof of sample identity.
-export function deliveryGaps(items: Item[], expected: Expectations) {
-  const present = items.filter((item) => item.exists)
-  const reads = present.filter((item) => isReads(item.format))
-  const pairs = new Map<string, number[]>()
+// Require the same directory, prefix, lane and chunk. A name is never proof of sample identity.
+function readKey(path: string) {
+  const split = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/')) + 1
+  const name = path.slice(split)
+  const match = name.match(/^(.*[._-]|)R([12])([._-]\d+)?\.(?:fastq|fq)(?:\.gz)?$/i)
+  return match && { key: JSON.stringify([path.slice(0, split), match[1], match[3]]), end: match[2] }
+}
+
+function readGroups<T extends Item>(reads: T[]) {
+  const groups = new Map<string, { first: T[]; second: T[] }>()
   let ambiguous = 0
   for (const item of reads) {
-    const match = item.path.match(/^(.*[\\/]|)([^\\/]*[._-]|)R([12])([._-]\d+)?\.(?:fastq|fq)(?:\.gz)?$/i)
-    if (!match) {
+    const tag = readKey(item.path)
+    if (!tag) {
       ambiguous++
       continue
     }
-    const key = JSON.stringify([match[1], match[2], match[4]])
-    const counts = pairs.get(key) ?? [0, 0]
-    counts[Number(match[3]) - 1]++
-    pairs.set(key, counts)
+    const group = groups.get(tag.key) ?? { first: [], second: [] }
+    if (tag.end === '1') group.first.push(item)
+    else group.second.push(item)
+    groups.set(tag.key, group)
   }
-  let paired = 0,
-    incomplete = 0
-  for (const [left, right] of pairs.values()) {
-    if (left === 1 && right === 1) paired++
-    else if (left > 1 || right > 1) ambiguous += left + right
+  const pairs: [T, T][] = []
+  let incomplete = 0
+  for (const { first, second } of groups.values()) {
+    if (first.length === 1 && second.length === 1) pairs.push([first[0], second[0]])
+    else if (first.length > 1 || second.length > 1) ambiguous += first.length + second.length
     else incomplete++
   }
+  return { pairs, incomplete, ambiguous }
+}
+
+export function isDeliveryPair(a: FileRecord, b: FileRecord) {
+  const valid = (f: FileRecord) =>
+    f.exists === true &&
+    isReads(f.format) &&
+    !f.extension_mismatch &&
+    Number.isSafeInteger(f.byte_size) &&
+    f.byte_size > 0 &&
+    typeof f.path === 'string' &&
+    /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(f.id) &&
+    !(f.id in Object.prototype)
+  if (!valid(a) || !valid(b) || a.id === b.id) return false
+  const left = readKey(a.path),
+    right = readKey(b.path)
+  return !!left && !!right && left.key === right.key && left.end === '1' && right.end === '2'
+}
+
+// Keep unavailable or unverified siblings in the grouping to avoid silently
+// promoting one of multiple candidates. Never compose a pair from click order.
+export function verifiedMates(files: FileRecord[], matched: ReadonlyMap<string, string>) {
+  const result = new Map<string, FileRecord>()
+  for (const [a, b] of readGroups(files.filter((f) => isReads(f.format))).pairs) {
+    const first = matched.get(a.id),
+      second = matched.get(b.id)
+    if (
+      first &&
+      second &&
+      digestState(first, null) === 'pending' &&
+      digestState(second, null) === 'pending' &&
+      first.trim().toLowerCase() !== second.trim().toLowerCase() &&
+      isDeliveryPair(a, b)
+    )
+      result.set(a.id, b)
+  }
+  return result
+}
+
+export function deliveryGaps(items: Item[], expected: Expectations) {
+  const present = items.filter((item) => item.exists)
+  const reads = present.filter((item) => isReads(item.format))
+  const { pairs, incomplete, ambiguous } = readGroups(reads)
+  const paired = pairs.length
   return {
     alignment: expected.alignment && !present.some((f) => ['bam', 'cram'].includes(f.format)),
     variants: expected.variants && !present.some((f) => ['vcf', 'vcf_gz', 'bcf'].includes(f.format)),
@@ -61,24 +111,8 @@ export function parseManifest(
   selected: Pick<FileRecord, 'display_name' | 'id'>[],
   available: Set<string>,
 ) {
-  const names = new Map<string, string | null>()
-  for (const f of selected) names.set(f.display_name, names.has(f.display_name) ? null : f.id)
-  const values = new Map<string, string>()
-  const seen = new Set<string>()
-  let lines = 0
-  for (const line of text.split(/\r?\n/)) {
-    if (!line.trim()) continue
-    lines++
-    const match = /^(\S+) [ *]([^\\/:*\x00-\x1f\x7f]+)$/.exec(line)
-    if (!match) continue
-    const [, hash, name] = match
-    const id = names.get(name)
-    if (!id || !available.has(id) || name !== name.trim() || name === '.' || name === '..') continue
-    if (seen.has(id)) values.delete(id)
-    else if (/^[0-9a-f]{64}$/i.test(hash)) values.set(id, hash.toLowerCase())
-    seen.add(id)
-  }
-  return { values, rejected: lines - values.size }
+  const { values, rejected } = reconcileManifest(text, selected, available)
+  return { values, rejected }
 }
 
 export function indexState({ file, index_candidates }: FileDetail) {

@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { api } from '../api/client'
 import { useFileSearch } from '../api/fileSearch'
+import { isFileCheck, taskName } from '../views/jobHistory'
 import { Search, FileText, ArrowUpRight, ListChecks } from 'lucide-vue-next'
 import type { FileRecord, Job } from '../api/types'
 
@@ -87,9 +88,17 @@ const results = computed(() => {
     .map((x) => ({ ...x, icon: ArrowUpRight }))
   const matches = s
     ? jobs.value
-        .filter((j) => j.title.toLowerCase().includes(s))
+        .filter((j) => typeof j.id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(j.id))
+        .map((j) => {
+          // Old check titles may include a file name. Never display or search them.
+          const check = isFileCheck(j)
+          const label = check ? taskName(j, locale.value === 'en') : j.title
+          const short = check ? '#' + j.id.slice(0, 8) : ''
+          const keywords = check ? (j.kind === 'quickcheck' ? 'quickcheck 快速检查 快检' : 'sha256') : ''
+          return { label, short, keywords, to: '/jobs?id=' + encodeURIComponent(j.id), icon: ListChecks }
+        })
+        .filter((item) => (item.label + ' ' + item.short + ' ' + item.keywords).toLowerCase().includes(s))
         .slice(0, 5)
-        .map((j) => ({ label: j.title, to: '/jobs?id=' + encodeURIComponent(j.id), icon: ListChecks }))
     : []
   return [
     ...p,
@@ -162,6 +171,7 @@ onMounted(async () => {
           @click="go(i)"
         >
           <component :is="r.icon" :size="16" /><span class="ellipsis">{{ r.label }}</span>
+          <span v-if="'short' in r && r.short" class="mono small task-id">{{ r.short }}</span>
         </li>
       </ul>
       <div class="muted small" role="status">
@@ -227,6 +237,10 @@ li {
   align-items: center;
 }
 li svg {
+  flex: none;
+}
+.task-id {
+  margin-left: auto;
   flex: none;
 }
 .backdrop {
