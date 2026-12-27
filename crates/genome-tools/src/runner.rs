@@ -237,6 +237,7 @@ impl RunOutput {
 #[derive(Debug, Clone)]
 pub enum RunError {
     Cancelled { stderr_tail: Vec<String> },
+    InvalidOutput,
     Spawn(String),
     Io(String),
 }
@@ -245,6 +246,7 @@ impl std::fmt::Display for RunError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             RunError::Cancelled { .. } => write!(f, "cancelled"),
+            RunError::InvalidOutput => write!(f, "tool output did not pass verification"),
             RunError::Spawn(e) => write!(f, "failed to start engine: {e}"),
             RunError::Io(e) => write!(f, "I/O error: {e}"),
         }
@@ -273,7 +275,27 @@ pub async fn run(
     redact: Vec<String>,
     on_start: impl FnOnce(Vec<u32>),
 ) -> Result<RunOutput, RunError> {
+    run_with_stdout(cmds, cancel, redact, on_start, None).await
+}
+
+/// Bounded, non-blocking consumer of a pipeline's last stdout. Returning
+/// false rejects the output. No bytes go into the normal log/capture buffer.
+pub trait StdoutSink: Send + 'static {
+    fn consume(&mut self, chunk: &[u8]) -> bool;
+    fn finish(self: Box<Self>) -> bool;
+}
+
+pub async fn run_with_stdout(
+    cmds: Vec<ToolCommand>,
+    cancel: CancellationToken,
+    redact: Vec<String>,
+    on_start: impl FnOnce(Vec<u32>),
+    mut sink: Option<Box<dyn StdoutSink>>,
+) -> Result<RunOutput, RunError> {
     assert!(!cmds.is_empty(), "empty pipeline");
+    if sink.is_some() && cmds.last().is_some_and(|cmd| cmd.stdout_file.is_some()) {
+        return Err(RunError::Io("conflicting stdout destinations".into()));
+    }
     let tail: Tail = Arc::new(Mutex::new(VecDeque::new()));
     let redact = Arc::new(
         redact
@@ -364,21 +386,32 @@ pub async fn run(
     on_start(children.iter().filter_map(|c| c.id()).collect());
 
     // Capture stdout of the last process concurrently to avoid pipe stalls.
+    let rejected = CancellationToken::new();
+    let stop = rejected.clone();
     let stdout_task = children.last_mut().and_then(|c| c.stdout.take()).map(|mut out| {
         tokio::spawn(async move {
             let mut buf = Vec::new();
             let mut chunk = vec![0u8; 64 * 1024];
             loop {
                 match out.read(&mut chunk).await {
-                    Ok(0) | Err(_) => break,
+                    Ok(0) => break,
+                    Err(_) => return Err(RunError::Io("cannot read tool output".into())),
                     Ok(k) => {
-                        if buf.len() < STDOUT_CAPTURE_LIMIT {
+                        if let Some(sink) = sink.as_mut() {
+                            if !sink.consume(&chunk[..k]) {
+                                stop.cancel();
+                                return Err(RunError::InvalidOutput);
+                            }
+                        } else if buf.len() < STDOUT_CAPTURE_LIMIT {
                             buf.extend_from_slice(&chunk[..k]);
                         }
                     }
                 }
             }
-            buf
+            if sink.is_some_and(|s| !s.finish()) {
+                return Err(RunError::InvalidOutput);
+            }
+            Ok(buf)
         })
     });
 
@@ -387,12 +420,19 @@ pub async fn run(
         tokio::select! {
             res = wait_all => Some(res),
             _ = cancel.cancelled() => None,
+            _ = rejected.cancelled() => None,
         }
     };
     let Some(codes) = codes else {
         terminate(&mut children, &guard).await;
         for r in readers {
             let _ = r.await;
+        }
+        if let Some(task) = stdout_task {
+            task.abort();
+        }
+        if !cancel.is_cancelled() {
+            return Err(RunError::InvalidOutput);
         }
         let t = tail.lock().unwrap_or_else(|p| p.into_inner()).iter().cloned().collect();
         return Err(RunError::Cancelled { stderr_tail: t });
@@ -402,8 +442,8 @@ pub async fn run(
         let _ = r.await;
     }
     let stdout = match stdout_task {
-        Some(t) => t.await.unwrap_or_default(),
-        None => Vec::new(),
+        Some(t) => t.await.map_err(|_| RunError::Io("output reader stopped".into()))?,
+        None => Ok(Vec::new()),
     };
     let mut code = 0;
     let mut sigpipe_only = false;
@@ -421,6 +461,12 @@ pub async fn run(
     if code == 0 && sigpipe_only {
         code = -1;
     }
+    // Preserve a real engine exit failure if it caused a short stream.
+    let stdout = if code != 0 && !rejected.is_cancelled() {
+        stdout.unwrap_or_default()
+    } else {
+        stdout?
+    };
     let stderr_tail = tail.lock().unwrap_or_else(|p| p.into_inner()).iter().cloned().collect();
     Ok(RunOutput {
         code,
@@ -474,6 +520,45 @@ async fn terminate(children: &mut [Child], guard: &ProcessTreeGuard) {
             }
             let _ = ch.start_kill();
             let _ = ch.wait().await;
+        }
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn streams_without_retaining_stdout() {
+    // Use the test binary's deterministic list output without a shell.
+    struct Total(usize);
+    impl StdoutSink for Total {
+        fn consume(&mut self, chunk: &[u8]) -> bool {
+            let Some(left) = self.0.checked_sub(chunk.len()) else {
+                return false;
+            };
+            self.0 = left;
+            true
+        }
+        fn finish(self: Box<Self>) -> bool {
+            self.0 == 0
+        }
+    }
+    let command = || vec![ToolCommand::new(std::env::current_exe().unwrap()).args(["--list", "runner::"])];
+    let output = run(command(), CancellationToken::new(), vec![], |_| {}).await.unwrap();
+    assert!(output.success() && !output.stdout.is_empty());
+    let expected = output.stdout.len();
+    for length in [expected, expected - 1, expected + 1] {
+        let result = run_with_stdout(
+            command(),
+            CancellationToken::new(),
+            vec![],
+            |_| {},
+            Some(Box::new(Total(length))),
+        )
+        .await;
+        if length == expected {
+            let output = result.unwrap();
+            assert!(output.success() && output.stdout.is_empty());
+        } else {
+            assert!(matches!(result, Err(RunError::InvalidOutput)));
         }
     }
 }

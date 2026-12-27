@@ -38,7 +38,11 @@ fn row_to_job(r: &Row) -> rusqlite::Result<Job> {
         kind: JobKind::parse(&kind).unwrap_or(JobKind::Quickcheck),
         title: r.get(2)?,
         input_file_id: r.get(3)?,
-        input_redacted: input.as_deref().map(|p| redact_path(Path::new(p))),
+        input_redacted: if JobKind::parse(&kind).is_some_and(JobKind::is_pack_task) {
+            None
+        } else {
+            input.as_deref().map(|p| redact_path(Path::new(p)))
+        },
         output_redacted: output.as_deref().map(|p| redact_path(Path::new(p))),
         output_path: output,
         state: JobState::parse(&state).unwrap_or(JobState::Failed),
@@ -60,9 +64,22 @@ fn row_to_job(r: &Row) -> rusqlite::Result<Job> {
 
 /// Insert a job in `created` state. If `client_request_id` was already used,
 /// the existing job is returned instead (duplicate click protection).
-pub fn insert(conn: &Connection, n: &NewJob) -> AppResult<(Job, bool)> {
+pub fn insert(conn: &mut Connection, n: &NewJob) -> AppResult<(Job, bool)> {
+    insert_job(conn, n, false)
+}
+
+/// Persist a validated request and its full event history atomically. Other
+/// connections must never see a cancellable row with no queue owner.
+pub fn enqueue(conn: &mut Connection, n: &NewJob) -> AppResult<(Job, bool)> {
+    insert_job(conn, n, true)
+}
+
+fn insert_job(conn: &mut Connection, n: &NewJob, queue: bool) -> AppResult<(Job, bool)> {
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(db_err)?;
     if let Some(crid) = &n.client_request_id {
-        if let Some(existing) = conn
+        if let Some(existing) = tx
             .query_row(
                 &format!("SELECT {COLS} FROM jobs WHERE client_request_id = ?1"),
                 [crid],
@@ -74,9 +91,29 @@ pub fn insert(conn: &Connection, n: &NewJob) -> AppResult<(Job, bool)> {
             return Ok((existing, false));
         }
     }
+    crate::files::check_inputs(&tx, n.input_file_id.as_deref(), &n.params)?;
+    if let Some(id) = n.params["checkpoint_id"].as_str() {
+        // A retry can be planned before discard and reach the queue after it.
+        // Never resurrect a detached ID or run two owners of the same pieces.
+        let group = checkpoint_group(&tx, id)?;
+        let prior = n.params["request"]["checkpoint_id"].as_str();
+        if (prior.is_some() && (prior != Some(id) || group.is_empty()))
+            || (prior.is_none() && !group.is_empty())
+            || group.iter().any(|j| {
+                !j.state.is_terminal()
+                    || j.params["discard_pending"] == true
+                    || !owns_checkpoint(j, n.kind, &n.input_file_id, &n.params)
+            })
+        {
+            return Err(AppError::new(ErrorCode::Conflict).with_messages(
+                "断点正在使用或已清除，请刷新任务状态",
+                "Checkpoints are busy or have been cleared. Refresh the task.",
+            ));
+        }
+    }
     let id = new_id();
     let t = now();
-    conn.execute(
+    tx.execute(
         "INSERT INTO jobs (id, type, title, input_file_id, input_path, output_path, state,
             progress_kind, created_at, params_json, client_request_id)
          VALUES (?1,?2,?3,?4,?5,?6,'created',?7,?8,?9,?10)",
@@ -94,8 +131,15 @@ pub fn insert(conn: &Connection, n: &NewJob) -> AppResult<(Job, bool)> {
         ],
     )
     .map_err(db_err)?;
-    add_event(conn, &id, None, Some(JobState::Created), "job_created", None)?;
-    Ok((get(conn, &id)?.ok_or_else(AppError::not_found)?, true))
+    add_event(&tx, &id, None, Some(JobState::Created), "job_created", None)?;
+    let job = if queue {
+        transition(&tx, &id, JobState::Validating, "validated", None)?;
+        transition(&tx, &id, JobState::Queued, "queued", None)?
+    } else {
+        get(&tx, &id)?.ok_or_else(AppError::not_found)?
+    };
+    tx.commit().map_err(db_err)?;
+    Ok((job, true))
 }
 
 pub fn get(conn: &Connection, id: &str) -> AppResult<Option<Job>> {
@@ -112,9 +156,10 @@ pub fn input_path(conn: &Connection, id: &str) -> AppResult<Option<String>> {
         .map(Option::flatten)
 }
 
-/// `group`: all | running | waiting | completed | failed
+/// `group`: all | running | waiting | completed | failed | archive
 pub fn list(conn: &Connection, group: &str, page: u32, page_size: u32) -> AppResult<(Vec<Job>, u64)> {
     let filter = match group {
+        "archive" => "type IN ('instrument_zip','reads_zip','reads_cram','pack_verify')",
         "running" => "state IN ('running','verifying','cancel_requested','cancelling')",
         "waiting" => "state IN ('created','validating','waiting_reference','waiting_space','queued')",
         "completed" => "state = 'completed'",
@@ -128,7 +173,7 @@ pub fn list(conn: &Connection, group: &str, page: u32, page_size: u32) -> AppRes
     let offset = page.saturating_sub(1) as i64 * page_size as i64;
     let mut stmt = conn
         .prepare(&format!(
-            "SELECT {COLS} FROM jobs WHERE {filter} ORDER BY created_at DESC LIMIT {page_size} OFFSET {offset}"
+            "SELECT {COLS} FROM jobs WHERE {filter} ORDER BY created_at DESC, rowid DESC LIMIT {page_size} OFFSET {offset}"
         ))
         .map_err(db_err)?;
     let rows = stmt
@@ -244,13 +289,124 @@ pub fn set_command(conn: &Connection, id: &str, summary: &str, tools: &serde_jso
     Ok(())
 }
 
-pub fn set_result(conn: &Connection, id: &str, result: &serde_json::Value) -> AppResult<()> {
+fn owns_checkpoint(job: &Job, kind: JobKind, input: &Option<String>, params: &serde_json::Value) -> bool {
+    matches!(kind, JobKind::CramToBam | JobKind::BamToCram | JobKind::Realign)
+        && input.is_some()
+        && job.kind == kind
+        && job.input_file_id == *input
+        && job.params["reference_id"] == params["reference_id"]
+        && job.params["target_reference_id"] == params["target_reference_id"]
+}
+
+fn checkpoint_group(conn: &Connection, id: &str) -> AppResult<Vec<Job>> {
+    let mut q = conn
+        .prepare(&format!(
+            "SELECT {COLS} FROM jobs WHERE json_extract(params_json,'$.checkpoint_id')=?1"
+        ))
+        .map_err(db_err)?;
+    let jobs = q.query_map([id], row_to_job).map_err(db_err)?;
+    jobs.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)
+}
+
+/// Invalidate retry handles without replacing previous results (including
+/// segment counts). Future retries still opt into recovery but get a new ID.
+fn detach_checkpoint(conn: &Connection, id: &str) -> AppResult<()> {
     conn.execute(
+        "UPDATE jobs SET params_json=json_remove(
+           json_set(params_json, '$.request.reference_id',json_extract(params_json,'$.reference_id')),
+           '$.checkpoint_id','$.request.checkpoint_id','$.discard_pending'),
+           result_json=CASE WHEN json_type(result_json,'$.checkpoint')='object'
+                       THEN json_set(result_json,'$.checkpoint.cleaned',json('true')) ELSE result_json END
+         WHERE json_extract(params_json,'$.checkpoint_id')=?1",
+        [id],
+    )
+    .map_err(db_err)?;
+    Ok(())
+}
+
+/// Reserve all owners before attempting the OS checkpoint lock. A pending
+/// cleanup can be resumed after restart or a failed disk operation.
+pub fn begin_discard(conn: &mut Connection, job_id: &str, id: &str) -> AppResult<()> {
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(db_err)?;
+    let group = checkpoint_group(&tx, id)?;
+    let job = group.iter().find(|j| j.id == job_id).ok_or_else(AppError::not_found)?;
+    let busy = || {
+        AppError::new(ErrorCode::Conflict).with_messages(
+            "断点正在使用或关联已变化，请先检查重试任务和工作流",
+            "Checkpoints are busy or their links changed. Check retries and workflows first.",
+        )
+    };
+    if group
+        .iter()
+        .any(|j| !j.state.is_terminal() || !owns_checkpoint(j, job.kind, &job.input_file_id, &job.params))
+    {
+        return Err(busy());
+    }
+    let used: bool = tx
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM workflow_steps s JOIN workflows w ON w.id=s.workflow_id
+          JOIN jobs j ON j.id=s.job_id WHERE w.state IN ('pending','running')
+          AND json_extract(j.params_json,'$.checkpoint_id')=?1)",
+            [id],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    if used {
+        return Err(busy());
+    }
+    tx.execute(
+        "UPDATE jobs SET params_json=json_set(params_json,'$.discard_pending',json('true'))
+                WHERE json_extract(params_json,'$.checkpoint_id')=?1",
+        [id],
+    )
+    .map_err(db_err)?;
+    tx.commit().map_err(db_err)
+}
+
+pub fn finish_discard(conn: &mut Connection, id: &str) -> AppResult<Vec<Job>> {
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(db_err)?;
+    let group = checkpoint_group(&tx, id)?;
+    if group.is_empty()
+        || group
+            .iter()
+            .any(|j| !j.state.is_terminal() || j.params["discard_pending"] != true)
+    {
+        return Err(AppError::new(ErrorCode::Conflict));
+    }
+    detach_checkpoint(&tx, id)?;
+    let updated = group
+        .iter()
+        .map(|j| get(&tx, &j.id)?.ok_or_else(AppError::not_found))
+        .collect::<AppResult<_>>()?;
+    tx.commit().map_err(db_err)?;
+    Ok(updated)
+}
+
+pub fn set_result(conn: &mut Connection, id: &str, result: &serde_json::Value) -> AppResult<()> {
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(db_err)?;
+    tx.execute(
         "UPDATE jobs SET result_json = ?2 WHERE id = ?1",
         params![id, to_json(result)],
     )
     .map_err(db_err)?;
-    Ok(())
+    if result["checkpoint"]["cleaned"] == true {
+        let job = get(&tx, id)?.ok_or_else(AppError::not_found)?;
+        if let Some(checkpoint) = job.params["checkpoint_id"].as_str() {
+            // A pre-upgrade database may still have another active retry.
+            if checkpoint_group(&tx, checkpoint)?.iter().all(|j| {
+                (j.id == id || j.state.is_terminal()) && owns_checkpoint(j, job.kind, &job.input_file_id, &job.params)
+            }) {
+                detach_checkpoint(&tx, checkpoint)?;
+            }
+        }
+    }
+    tx.commit().map_err(db_err)
 }
 
 pub fn events(conn: &Connection, job_id: &str) -> AppResult<Vec<JobEvent>> {
@@ -282,30 +438,58 @@ pub fn events(conn: &Connection, job_id: &str) -> AppResult<Vec<JobEvent>> {
 /// `interrupted`; jobs that never started are returned so they can be
 /// re-queued.
 pub fn recover_after_restart(conn: &Connection) -> AppResult<Vec<String>> {
-    let (mut pending, _) = list(conn, "running", 1, 200)?;
-    pending.extend(list(conn, "waiting", 1, 200)?.0);
+    // Never use the paginated UI list here: changing states between pages
+    // skips rows. Keep the snapshot small even for jobs with large reports.
+    let tx = conn.unchecked_transaction().map_err(db_err)?;
+    let pending = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT j.id, j.state, cancelled.job_id IS NOT NULL
+             FROM jobs j LEFT JOIN (
+               SELECT DISTINCT s.job_id FROM workflow_steps s JOIN workflows w ON w.id=s.workflow_id
+               WHERE w.state='cancelled' AND s.job_id IS NOT NULL
+             ) cancelled ON cancelled.job_id=j.id
+             WHERE j.state IN ('created','validating','queued','waiting_reference','waiting_space',
+                               'running','verifying','cancel_requested','cancelling')
+             ORDER BY j.created_at, j.rowid",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?))
+            })
+            .map_err(db_err)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?
+    };
     let mut requeue = Vec::new();
-    for j in pending.into_iter().filter(|j| !j.state.is_terminal()) {
-        match j.state {
+    for (id, state, cancelled) in pending {
+        let mut state = JobState::parse(&state).ok_or_else(|| AppError::internal("invalid job state"))?;
+        // A crash may happen after cancelling the workflow but before its
+        // child receives the cancellation. Never restart that child.
+        if cancelled && state.can_transition(JobState::CancelRequested) {
+            state = transition(&tx, &id, JobState::CancelRequested, "workflow_cancelled", None)?.state;
+        }
+        match state {
             JobState::Created
             | JobState::Validating
             | JobState::Queued
             | JobState::WaitingReference
-            | JobState::WaitingSpace => requeue.push(j.id),
+            | JobState::WaitingSpace => requeue.push(id),
             JobState::CancelRequested | JobState::Cancelling => {
-                transition(conn, &j.id, JobState::Cancelled, "cancelled_on_restart", None)?;
+                transition(&tx, &id, JobState::Cancelled, "cancelled_on_restart", None)?;
             }
             _ => {
                 set_error(
-                    conn,
-                    &j.id,
+                    &tx,
+                    &id,
                     ErrorCode::JobInterrupted.as_str(),
                     "程序重启时任务仍在运行 / job was running when the program stopped",
                 )?;
-                transition(conn, &j.id, JobState::Interrupted, "interrupted_on_restart", None)?;
+                transition(&tx, &id, JobState::Interrupted, "interrupted_on_restart", None)?;
             }
         }
     }
+    tx.commit().map_err(db_err)?;
     Ok(requeue)
 }
 
@@ -325,6 +509,357 @@ mod tests {
             progress_kind: ProgressKind::Estimated,
             client_request_id: crid.map(Into::into),
         }
+    }
+
+    const CHECKPOINT: &str = "0123456789abcdef0123456789abcdef";
+
+    fn failed_with_retry(c: &mut Connection) -> AppResult<(String, NewJob)> {
+        let file = crate::files::insert(c, &crate::files::tests::sample("/data/x/s.cram"))?;
+        let reference = crate::references::insert(
+            c,
+            &crate::references::NewReference {
+                name: "source".into(),
+                fasta_path: "/ref/source.fa".into(),
+                ..Default::default()
+            },
+        )?;
+        let mut n = nj(None);
+        n.input_file_id = Some(file.id.clone());
+        n.params = serde_json::json!({
+            "checkpoint_id":CHECKPOINT,"file_id":file.id,"reference_id":reference.id,
+            "request":{"resumable":true}
+        });
+        let (first, _) = insert(c, &n)?;
+        transition(c, &first.id, JobState::Failed, "f", None)?;
+        n.params["request"]["checkpoint_id"] = serde_json::json!(CHECKPOINT);
+        Ok((first.id, n))
+    }
+
+    #[test]
+    fn concurrent_discard_and_retry_cannot_both_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("race.db");
+        let a = Db::open(&path).unwrap();
+        let b = Db::open(&path).unwrap();
+        let (first, retry) = a.with(failed_with_retry).unwrap();
+        let gate = std::sync::Barrier::new(2);
+        let (discard, queued) = std::thread::scope(|scope| {
+            let t = scope.spawn(|| {
+                gate.wait();
+                a.with(|c| begin_discard(c, &first, CHECKPOINT))
+            });
+            gate.wait();
+            let job = b.with(|c| insert(c, &retry));
+            (t.join().unwrap(), job)
+        });
+        match (discard, queued) {
+            (Ok(()), Err(e)) | (Err(e), Ok((_, true))) => assert_eq!(e.code, ErrorCode::Conflict),
+            other => panic!("expected exactly one owner, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn interrupted_discard_is_recoverable_and_invalidates_stale_retries() {
+        use crate::workflows;
+        use genome_core::model::WorkflowState;
+        Db::open_in_memory()
+            .unwrap()
+            .with(|c| {
+                let (first, retry) = failed_with_retry(c)?;
+                let mut wrong = retry.clone();
+                wrong.kind = JobKind::BamToCram;
+                assert_eq!(insert(c, &wrong).unwrap_err().code, ErrorCode::Conflict);
+                let (second, _) = insert(c, &retry)?;
+                transition(c, &second.id, JobState::Queued, "q", None)?;
+                assert_eq!(insert(c, &retry).unwrap_err().code, ErrorCode::Conflict);
+                assert_eq!(
+                    begin_discard(c, &first, CHECKPOINT).unwrap_err().code,
+                    ErrorCode::Conflict
+                );
+                let wf = workflows::insert(
+                    c,
+                    &workflows::NewWorkflow {
+                        template_id: "genome_qc".into(),
+                        title: "QC".into(),
+                        input_file_id: retry.input_file_id.clone(),
+                        output_dir: None,
+                        cleanup_intermediates: false,
+                        steps: vec![workflows::NewWorkflowStep {
+                            tool_id: "convert".into(),
+                            label: "convert".into(),
+                            params: serde_json::json!({}),
+                        }],
+                    },
+                )?;
+                workflows::set_state(c, &wf.id, WorkflowState::Running, None)?;
+                workflows::update_step(c, wf.steps[0].id, WorkflowState::Running, Some(&second.id), None, None)?;
+                transition(c, &second.id, JobState::Running, "r", None)?;
+                set_result(
+                    c,
+                    &second.id,
+                    &serde_json::json!({"checkpoint":{"cleaned":false,"reused":2},"records":123}),
+                )?;
+                transition(c, &second.id, JobState::Completed, "done", None)?;
+                assert_eq!(
+                    begin_discard(c, &first, CHECKPOINT).unwrap_err().code,
+                    ErrorCode::Conflict
+                );
+                workflows::set_state(c, &wf.id, WorkflowState::Completed, None)?;
+                assert!(finish_discard(c, CHECKPOINT).is_err());
+                begin_discard(c, &first, CHECKPOINT)?;
+                assert_eq!(insert(c, &retry).unwrap_err().code, ErrorCode::Conflict);
+                begin_discard(c, &second.id, CHECKPOINT)?;
+                let updated = finish_discard(c, CHECKPOINT)?;
+                assert_eq!(updated.len(), 2);
+                for j in updated {
+                    assert!(j.params.get("checkpoint_id").is_none() && j.params.get("discard_pending").is_none());
+                    assert!(j.params["request"].get("checkpoint_id").is_none());
+                    assert_eq!(j.params["request"]["reference_id"], retry.params["reference_id"]);
+                    assert_eq!(j.params["request"]["resumable"], true);
+                    if j.id == first {
+                        assert!(j.result.is_none());
+                    } else {
+                        assert_eq!(
+                            j.result.unwrap(),
+                            serde_json::json!({"checkpoint":{"cleaned":true,"reused":2},"records":123})
+                        );
+                    }
+                }
+                assert_eq!(insert(c, &retry).unwrap_err().code, ErrorCode::Conflict);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn successful_publish_removes_all_shared_checkpoint_handles() {
+        Db::open_in_memory()
+            .unwrap()
+            .with(|c| {
+                let (first, retry) = failed_with_retry(c)?;
+                let (second, _) = insert(c, &retry)?;
+                transition(c, &second.id, JobState::Queued, "q", None)?;
+                transition(c, &second.id, JobState::Running, "r", None)?;
+                let result = serde_json::json!({"checkpoint":{"cleaned":true,"reused":2},"records":123});
+                set_result(c, &second.id, &result)?;
+                let done = transition(c, &second.id, JobState::Completed, "done", None)?;
+                assert_eq!(done.result, Some(result));
+                assert!(done.params.get("checkpoint_id").is_none());
+                let old = get(c, &first)?.unwrap();
+                assert!(old.params.get("checkpoint_id").is_none() && old.result.is_none());
+                assert_eq!(insert(c, &retry).unwrap_err().code, ErrorCode::Conflict);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn active_jobs_hold_secondary_inputs_and_both_references() {
+        use crate::{files, references};
+        let db = Db::open_in_memory().unwrap();
+        db.with(|c| {
+            let input = files::insert(c, &files::tests::sample("/data/x/input.cram"))?;
+            let other = files::insert(c, &files::tests::sample("/data/x/other.cram"))?;
+            let mut refs = vec![];
+            for name in ["source", "target"] {
+                refs.push(
+                    references::insert(
+                        c,
+                        &references::NewReference {
+                            name: name.into(),
+                            fasta_path: format!("/ref/{name}.fa"),
+                            ..Default::default()
+                        },
+                    )?
+                    .id,
+                );
+            }
+            let mut pair = nj(None);
+            pair.kind = JobKind::ToolRun;
+            pair.input_file_id = Some(input.id.clone());
+            pair.params = serde_json::json!({"file_id":input.id, "second_file_id":other.id});
+            let (a, _) = insert(c, &pair)?;
+            let mut realign = nj(None);
+            realign.kind = JobKind::Realign;
+            realign.input_file_id = Some(input.id.clone());
+            realign.params = serde_json::json!({"reference_id":refs[0], "target_reference_id":refs[1]});
+            let (b, _) = insert(c, &realign)?;
+            let mut gtf = nj(None);
+            gtf.kind = JobKind::GeneImport;
+            gtf.params = serde_json::json!({"request":{"gene_import":{"reference_id":refs[1]}}});
+            let (g, _) = insert(c, &gtf)?;
+            for id in [&a.id, &b.id, &g.id] {
+                transition(c, id, JobState::Queued, "q", None)?;
+            }
+            transition(c, &a.id, JobState::Running, "r", None)?;
+            transition(c, &a.id, JobState::CancelRequested, "c", None)?;
+            for (err, count) in [
+                (files::delete_registration(c, &input.id).unwrap_err(), 2),
+                (files::delete_registration(c, &other.id).unwrap_err(), 1),
+                (references::delete(c, &refs[0]).unwrap_err(), 1),
+                (references::delete(c, &refs[1]).unwrap_err(), 2),
+            ] {
+                assert_eq!(err.code, ErrorCode::InUse);
+                assert_eq!(err.detail, Some(format!("profiles=0;files=0;jobs={count};workflows=0")));
+            }
+            transition(c, &a.id, JobState::Cancelled, "c", None)?;
+            transition(c, &b.id, JobState::Interrupted, "i", None)?;
+            transition(c, &g.id, JobState::Failed, "f", None)?;
+            assert!(files::delete_registration(c, &other.id)?);
+            references::delete(c, &refs[1])?;
+            for request in [pair, realign, gtf] {
+                assert_eq!(insert(c, &request).unwrap_err().code, ErrorCode::NotFound);
+            }
+            assert!(files::delete_registration(c, &input.id)?);
+            references::delete(c, &refs[0])?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn workflow_protects_the_output_between_job_and_step_completion() {
+        use crate::{files, workflows};
+        use genome_core::model::WorkflowState;
+        let db = Db::open_in_memory().unwrap();
+        db.with(|c| {
+            let input = files::insert(c, &files::tests::sample("/data/x/s.cram"))?;
+            let wf = workflows::insert(
+                c,
+                &workflows::NewWorkflow {
+                    template_id: "genome_qc".into(),
+                    title: "QC".into(),
+                    input_file_id: Some(input.id.clone()),
+                    output_dir: None,
+                    cleanup_intermediates: false,
+                    steps: vec![workflows::NewWorkflowStep {
+                        tool_id: "realign".into(),
+                        label: "realign".into(),
+                        params: serde_json::json!({}),
+                    }],
+                },
+            )?;
+            let mut n = nj(None);
+            n.kind = JobKind::Realign;
+            n.input_file_id = Some(input.id);
+            let (job, _) = insert(c, &n)?;
+            workflows::set_state(c, &wf.id, WorkflowState::Running, None)?;
+            workflows::update_step(c, wf.steps[0].id, WorkflowState::Running, Some(&job.id), None, None)?;
+            transition(c, &job.id, JobState::Queued, "q", None)?;
+            transition(c, &job.id, JobState::Running, "r", None)?;
+            let output = files::insert(c, &files::tests::sample("/data/x/s.bam"))?;
+            assert_eq!(
+                files::delete_registration(c, &output.id).unwrap_err().code,
+                ErrorCode::InUse
+            );
+            set_result(c, &job.id, &serde_json::json!({"output_file_id":output.id}))?;
+            transition(c, &job.id, JobState::Completed, "done", None)?;
+            let err = files::delete_registration(c, &output.id).unwrap_err();
+            assert_eq!(err.detail.as_deref(), Some("profiles=0;files=0;jobs=0;workflows=1"));
+            workflows::set_state(c, &wf.id, WorkflowState::Completed, None)?;
+            assert!(files::delete_registration(c, &output.id)?);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn concurrent_enqueue_and_removal_never_orphan_a_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("race.db");
+        let a = Db::open(&path).unwrap();
+        let b = Db::open(&path).unwrap();
+        let id = a
+            .with(|c| crate::files::insert(c, &crate::files::tests::sample("/data/x/s.cram")))
+            .unwrap()
+            .id;
+        let mut n = nj(None);
+        n.input_file_id = Some(id.clone());
+        let gate = std::sync::Barrier::new(2);
+        let (removed, enqueued) = std::thread::scope(|scope| {
+            let t = scope.spawn(|| {
+                gate.wait();
+                a.with(|c| crate::files::delete_registration(c, &id))
+            });
+            gate.wait();
+            let job = b.with(|c| insert(c, &n));
+            (t.join().unwrap(), job)
+        });
+        match removed {
+            Ok(true) => assert_eq!(enqueued.unwrap_err().code, ErrorCode::NotFound),
+            Err(e) => {
+                assert_eq!(e.code, ErrorCode::InUse);
+                assert!(enqueued.unwrap().1);
+            }
+            Ok(false) => panic!("registration was present before both writes"),
+        }
+    }
+
+    #[test]
+    fn enqueue_rolls_back_on_event_failure_and_never_requeues_a_duplicate() {
+        Db::open_in_memory()
+            .unwrap()
+            .with(|c| {
+                let job = nj(Some("same-submission"));
+                c.execute_batch(
+                    "CREATE TEMP TRIGGER reject_queue BEFORE INSERT ON job_events
+                 WHEN NEW.message_code='queued' BEGIN SELECT RAISE(ABORT, 'simulated failure'); END;",
+                )
+                .unwrap();
+                assert!(enqueue(c, &job).is_err());
+                assert_eq!(list(c, "all", 1, 1)?.1, 0);
+                assert_eq!(
+                    c.query_row("SELECT count(*) FROM job_events", [], |row| row.get::<_, i64>(0))
+                        .unwrap(),
+                    0
+                );
+                c.execute_batch("DROP TRIGGER reject_queue").unwrap();
+                let (queued, fresh) = enqueue(c, &job)?;
+                assert!(fresh);
+                assert_eq!(queued.state, JobState::Queued);
+                transition(c, &queued.id, JobState::CancelRequested, "cancel_requested", None)?;
+                let (same, fresh) = enqueue(c, &job)?;
+                assert!(!fresh);
+                assert_eq!(same.id, queued.id);
+                assert_eq!(same.state, JobState::CancelRequested);
+                let history = events(c, &queued.id)?;
+                assert_eq!(
+                    history.iter().map(|e| e.message_code.as_str()).collect::<Vec<_>>(),
+                    ["job_created", "validated", "queued", "cancel_requested"]
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn archive_pages_include_checks_and_are_stable_with_tied_timestamps() {
+        let db = Db::open_in_memory().unwrap();
+        db.with(|c| {
+            let mut ids = vec![];
+            for i in 0..105 {
+                let mut n = nj(None);
+                n.kind = [
+                    JobKind::ReadsCram,
+                    JobKind::ReadsZip,
+                    JobKind::InstrumentZip,
+                    JobKind::PackVerify,
+                ][i % 4];
+                ids.push(insert(c, &n)?.0.id);
+                insert(c, &nj(None))?;
+            }
+            c.execute("UPDATE jobs SET created_at='2026-01-01T00:00:00Z'", [])
+                .map_err(db_err)?;
+            let (first, total) = list(c, "archive", 1, 100)?;
+            let (rest, total_late) = list(c, "archive", 2, 100)?;
+            assert_eq!((total, total_late, first.len(), rest.len()), (105, 105, 100, 5));
+            let actual: Vec<_> = first.into_iter().chain(rest).map(|job| job.id).collect();
+            ids.reverse();
+            assert_eq!(actual, ids);
+            assert_eq!(list(c, "all", 1, 100)?.1, 210);
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]
@@ -358,6 +893,79 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn restart_recovers_the_full_queue_and_never_revives_a_cancelled_workflow() {
+        use crate::workflows;
+        use genome_core::model::WorkflowState;
+        Db::open_in_memory()
+            .unwrap()
+            .with(|c| {
+                let mut waiting = Vec::new();
+                let mut running = Vec::new();
+                for index in 0..207 {
+                    let (q, _) = enqueue(c, &nj(None))?;
+                    waiting.push(q.id);
+                    let (j, _) = enqueue(c, &nj(None))?;
+                    transition(c, &j.id, JobState::Running, "started", None)?;
+                    if index == 0 {
+                        transition(c, &j.id, JobState::Verifying, "verifying", None)?;
+                    }
+                    running.push(j.id);
+                }
+                let wf = workflows::insert(
+                    c,
+                    &workflows::NewWorkflow {
+                        template_id: "genome_qc".into(),
+                        title: "QC".into(),
+                        input_file_id: None,
+                        output_dir: None,
+                        cleanup_intermediates: false,
+                        steps: vec![workflows::NewWorkflowStep {
+                            tool_id: "stats".into(),
+                            label: "stats".into(),
+                            params: serde_json::json!({}),
+                        }],
+                    },
+                )?;
+                let (child, _) = enqueue(c, &nj(None))?;
+                workflows::update_step(c, wf.steps[0].id, WorkflowState::Running, Some(&child.id), None, None)?;
+                workflows::set_state(c, &wf.id, WorkflowState::Cancelled, None)?;
+                let (stopping, _) = enqueue(c, &nj(None))?;
+                transition(c, &stopping.id, JobState::CancelRequested, "stop", None)?;
+                transition(c, &stopping.id, JobState::Cancelling, "clean", None)?;
+                // A failed recovery must not leave half a queue modified.
+                c.execute_batch(
+                    "CREATE TEMP TRIGGER reject_stop BEFORE INSERT ON job_events
+                 WHEN NEW.message_code='cancelled_on_restart' BEGIN SELECT RAISE(ABORT,'simulated'); END;",
+                )
+                .unwrap();
+                assert!(recover_after_restart(c).is_err());
+                let original = get(c, &running[0])?.unwrap();
+                assert_eq!(original.state, JobState::Verifying);
+                assert!(original.error_code.is_none());
+                c.execute_batch("DROP TRIGGER reject_stop").unwrap();
+                for _ in 0..2 {
+                    let mut recovered = recover_after_restart(c)?;
+                    waiting.sort();
+                    recovered.sort();
+                    assert_eq!(recovered, waiting);
+                    assert_eq!(count_by_state(c, &[JobState::Interrupted])?, running.len() as u64);
+                    for id in [&child.id, &stopping.id] {
+                        assert_eq!(get(c, id)?.unwrap().state, JobState::Cancelled);
+                        assert_eq!(
+                            events(c, id)?
+                                .iter()
+                                .filter(|e| e.message_code == "cancelled_on_restart")
+                                .count(),
+                            1
+                        );
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]

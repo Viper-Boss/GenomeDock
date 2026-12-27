@@ -187,10 +187,13 @@ pub async fn auto_match(app: &App, file_id: &str) -> AppResult<Vec<FileReference
     }
     if file.reference_id.is_none() && exact.len() == 1 {
         let (fid, rid) = (file_id.to_string(), exact[0].clone());
-        app.db
-            .call(move |c| genome_storage::files::set_reference(c, &fid, Some(&rid)))
-            .await?;
-        app.emit(Event::FilesChanged);
+        if app
+            .db
+            .call(move |c| genome_storage::files::auto_bind(c, &fid, &rid))
+            .await?
+        {
+            app.emit(Event::FilesChanged);
+        }
     }
     let fid = file_id.to_string();
     app.db.call(move |c| store::matches_for_file(c, &fid)).await

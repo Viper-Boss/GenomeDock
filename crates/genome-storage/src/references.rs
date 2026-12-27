@@ -171,46 +171,28 @@ pub fn contigs(conn: &Connection, id: &str) -> AppResult<Vec<ContigDigest>> {
     Ok(rows)
 }
 
-/// Delete a reference unless files or running jobs still use it.
-pub fn delete(conn: &Connection, id: &str) -> AppResult<()> {
-    let linked: i64 = conn
-        .query_row("SELECT COUNT(*) FROM files WHERE reference_id = ?1", [id], |r| r.get(0))
-        .map_err(db_err)?;
-    if linked > 0 {
-        return Err(AppError::new(ErrorCode::InUse).with_messages(
-            format!("该参考基因组仍被 {linked} 个文件关联，请先取消关联"),
-            format!("Reference is still linked to {linked} file(s); unlink them first"),
-        ));
-    }
-    let running: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM jobs WHERE state NOT IN ('completed','failed','cancelled','interrupted')
-             AND json_extract(params_json, '$.reference_id') = ?1",
-            [id],
-            |r| r.get(0),
-        )
-        .map_err(db_err)?;
-    if running > 0 {
-        return Err(AppError::new(ErrorCode::InUse).with_messages(
-            "有未完成的任务正在使用该参考基因组",
-            "Unfinished jobs are using this reference",
-        ));
-    }
-    conn.execute("DELETE FROM reference_genomes WHERE id = ?1", [id])
-        .map_err(db_err)?;
+/// Keep removal idempotent, including cleanup after a failed import.
+pub fn delete(conn: &mut Connection, id: &str) -> AppResult<()> {
+    crate::files::Registration::Reference(id).remove(conn)?;
     Ok(())
 }
 
 pub fn save_match(conn: &Connection, file_id: &str, reference_id: &str, report: &MatchReport) -> AppResult<()> {
-    conn.execute(
-        "INSERT INTO file_reference_matches (file_id, reference_id, match_status, report_json, checked_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)
+    let saved = conn
+        .execute(
+            "INSERT INTO file_reference_matches (file_id, reference_id, match_status, report_json, checked_at)
+         SELECT ?1, ?2, ?3, ?4, ?5
+         WHERE EXISTS (SELECT 1 FROM files WHERE id=?1)
+           AND EXISTS (SELECT 1 FROM reference_genomes WHERE id=?2)
          ON CONFLICT(file_id, reference_id) DO UPDATE SET
            match_status = excluded.match_status, report_json = excluded.report_json,
            checked_at = excluded.checked_at",
-        params![file_id, reference_id, report.status.as_str(), to_json(report), now()],
-    )
-    .map_err(db_err)?;
+            params![file_id, reference_id, report.status.as_str(), to_json(report), now()],
+        )
+        .map_err(db_err)?;
+    if saved == 0 {
+        return Err(AppError::not_found());
+    }
     Ok(())
 }
 
@@ -293,7 +275,10 @@ mod tests {
             // linked file blocks delete
             let f = crate::files::insert(c, &crate::files::tests::sample("/x/s.cram"))?;
             crate::files::set_reference(c, &f.id, Some(&r.id))?;
-            assert_eq!(delete(c, &r.id).unwrap_err().code, ErrorCode::InUse);
+            assert!(!crate::files::auto_bind(c, &f.id, &r.id)?);
+            let err = delete(c, &r.id).unwrap_err();
+            assert_eq!(err.code, ErrorCode::InUse);
+            assert_eq!(err.detail.as_deref(), Some("profiles=0;files=1;jobs=0;workflows=0"));
             crate::files::set_reference(c, &f.id, None)?;
             let rep = genome_core::reference::match_contigs(&[], &contigs);
             save_match(c, &f.id, &r.id, &rep)?;
@@ -301,6 +286,14 @@ mod tests {
             assert_eq!(matches_for_file(c, &f.id)?.len(), 1);
             delete(c, &r.id)?;
             assert!(get(c, &r.id)?.is_none());
+            // The delete won while matching was in progress.
+            assert_eq!(save_match(c, &f.id, &r.id, &rep).unwrap_err().code, ErrorCode::NotFound);
+            assert_eq!(
+                crate::files::set_reference(c, &f.id, Some(&r.id)).unwrap_err().code,
+                ErrorCode::NotFound
+            );
+            assert!(!crate::files::auto_bind(c, &f.id, &r.id)?);
+            assert!(crate::files::get(c, &f.id)?.unwrap().reference_id.is_none());
             Ok(())
         })
         .unwrap();

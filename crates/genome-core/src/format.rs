@@ -323,14 +323,63 @@ fn first_lines(buf: &[u8], n: usize) -> Vec<&[u8]> {
 }
 
 fn looks_like_fastq(buf: &[u8]) -> bool {
-    let lines = first_lines(buf, 4);
-    lines.len() >= 3
-        && lines[0].first() == Some(&b'@')
-        && lines[2].first() == Some(&b'+')
-        && !lines[1].is_empty()
-        && lines[1]
+    // A prefix is only a format hint. The read importer validates the full stream.
+    if !buf.starts_with(b"@") {
+        return false;
+    }
+    let head = &buf[..buf.len().min(PEEK_BYTES)];
+    let mut lines = head.split(|&b| b == b'\n').map(|s| s.strip_suffix(b"\r").unwrap_or(s));
+    let header = lines.next().unwrap_or_default();
+    if !header.get(1).is_some_and(u8::is_ascii_graphic) {
+        return false;
+    }
+    let Some(first) = lines.next() else { return false };
+    if first.is_empty()
+        || !first
             .iter()
-            .all(|c| c.is_ascii_alphabetic() || *c == b'.' || *c == b'-' || *c == b'\r')
+            .all(|c| c.is_ascii_alphabetic() || matches!(c, b'.' | b'-'))
+    {
+        return false;
+    }
+    let Some(second) = lines.next() else { return false };
+    if second.starts_with(b"+") {
+        // Preserve the original sniffing rule for a conventional four-line record.
+        return true;
+    }
+    // For wrapped records require nucleotide lines, a matching separator
+    // and printable quality bytes. Do not scan past the bounded prefix.
+    let dna = |s: &[u8]| !s.is_empty() && s.iter().all(|b| b"ACGTURYSWKMBDHVN".contains(&b.to_ascii_uppercase()));
+    if !dna(first) || !dna(second) {
+        return false;
+    }
+    let mut remaining = first.len() + second.len();
+    loop {
+        let Some(line) = lines.next() else { return false };
+        if let Some(name) = line.strip_prefix(b"+") {
+            let id = header[1..].split(u8::is_ascii_whitespace).next().unwrap_or_default();
+            if !name.is_empty() && name != id && name != &header[1..] {
+                return false;
+            }
+            break;
+        }
+        if !dna(line) {
+            return false;
+        }
+        remaining += line.len();
+    }
+    for line in lines {
+        if line.is_empty() {
+            return head.len() == PEEK_BYTES && head.ends_with(b"\n");
+        }
+        if line.len() > remaining || !line.iter().all(u8::is_ascii_graphic) {
+            return false;
+        }
+        remaining -= line.len();
+        if remaining == 0 {
+            return true;
+        }
+    }
+    head.len() == PEEK_BYTES
 }
 
 fn looks_like_sam(buf: &[u8]) -> bool {
@@ -422,6 +471,31 @@ mod tests {
         );
         let g = detect_bytes(b"##fileformat=VCFv4.2\n##ALT=<ID=NON_REF>\n", "x.g.vcf");
         assert!(g.gvcf);
+    }
+
+    #[test]
+    fn recognizes_wrapped_fastq_without_trusting_extensions() {
+        let fq = b"@r1 description\r\nACGT\r\nny\r\nR\r\n+r1\r\n@!+\r\n+IIJ";
+        assert_eq!(detect_bytes(fq, "data").format, FileFormat::Fastq);
+        assert_eq!(detect_bytes(&gz(fq), "data.gz").format, FileFormat::FastqGz);
+        assert_eq!(
+            detect_bytes(b"@SQ\tSN:1\tLN:100\nACGT\nACGT\n+\nIIIIIIII\n", "x.fq").format,
+            FileFormat::Sam
+        );
+        for bad in [
+            &b"@title\nfirst\nsecond\n+\nhello\n"[..],
+            b"@r\nACGT\nNN\n+other\nIIIIII\n",
+            b"@r\nACGT\nNN\n+\nIIII\n",
+            b"@r\nACGT\nNN\n+\nII II!\n",
+        ] {
+            assert_eq!(detect_bytes(bad, "x.fq").format, FileFormat::Unknown);
+        }
+        let beyond = format!(
+            "@r\nAC\n{}\n+\n{}\n",
+            "A".repeat(PEEK_BYTES),
+            "I".repeat(PEEK_BYTES + 2)
+        );
+        assert!(!looks_like_fastq(beyond.as_bytes()));
     }
 
     #[test]
