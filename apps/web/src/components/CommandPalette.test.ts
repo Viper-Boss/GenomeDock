@@ -17,6 +17,9 @@ it('opens archive history in either language using the keyboard', async () => {
       expect(w.get('[role=option]').text()).toBe(query)
       await w.get('input').trigger('keydown', { key: 'Enter' })
       expect(mocks.push).toHaveBeenLastCalledWith('/jobs?group=archive')
+      await w.get('input').setValue(locale==='en'?'SHA256SUMS':'换机复查')
+      await w.get('input').trigger('keydown',{key:'Enter'})
+      expect(mocks.push).toHaveBeenLastCalledWith('/convert?kind=pack_verify')
     }
   } finally {
     w.unmount()

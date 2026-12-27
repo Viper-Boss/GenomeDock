@@ -17,24 +17,30 @@ export function receipt(job: Job) {
   return { id, kind, output, index }
 }
 
-// Build a portable, unescaped sha256sum text file. Keep the recorded basename
-// verbatim or reject it entirely. Never fall back to slicing untrusted text.
-export function sumsText(record: NonNullable<ReturnType<typeof receipt>>, path: string) {
+// Keep the recorded basename verbatim or reject it entirely. Never fall back
+// to slicing untrusted text. Shared by receipt export and local verification.
+export function sumsBasename(path: string, withIndex: boolean) {
   if (typeof path !== 'string' || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\uFFFD]/u.test(path)) return null
   const windows = /^[A-Za-z]:[\\/]/.test(path)
   if (!windows && (!/^\/(?!\/)/.test(path) || path.includes('\\'))) return null
   const parts = (windows ? path.slice(3) : path.slice(1)).split(/[\\/]/)
   if (parts.some((part) => !part || part === '.' || part === '..' || part.includes(':'))) return null
   const name = parts[parts.length - 1]
-  const ext = record.index ? '.cram' : '.zip'
+  const ext = withIndex ? '.cram' : '.zip'
   if (!name.toLowerCase().endsWith(ext)) return null
   const stem = name.slice(0, -ext.length)
   if (
     !/^[\p{L}\p{N}_][\p{L}\p{N}\p{M} _+().-]*$/u.test(stem) ||
     /[. ]$/.test(stem) ||
     /^(?:CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³]) *(?:\.|$)/i.test(stem) ||
-    new TextEncoder().encode(name + (record.index ? '.crai' : '')).length > 255
+    new TextEncoder().encode(name + (withIndex ? '.crai' : '')).length > 255
   )
     return null
+  return name
+}
+
+export function sumsText(record: NonNullable<ReturnType<typeof receipt>>, path: string) {
+  const name = sumsBasename(path, !!record.index)
+  if (!name) return null
   return record.output + '  ' + name + '\n' + (record.index ? record.index + '  ' + name + '.crai\n' : '')
 }

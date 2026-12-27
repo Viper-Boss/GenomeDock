@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeftRight, CircleAlert, FileArchive, FolderArchive, FolderOpen, Play } from 'lucide-vue-next'
+import { ArrowLeftRight, CircleAlert, FileArchive, FolderArchive, FolderOpen, Play, ShieldCheck } from 'lucide-vue-next'
 import ReadPack from '../components/ReadPack.vue'
 import InstrumentPack from '../components/InstrumentPack.vue'
 import PathPicker from '../components/PathPicker.vue'
@@ -14,6 +14,7 @@ import type { FileDetail, FileRecord, Job, JobKind, ReferenceRecord } from '../a
 import { useApp } from '../stores/app'
 import { bytes } from '../utils/format'
 
+const PortableCheck = defineAsyncComponent(() => import('../components/PortableCheck.vue'))
 const { t, locale } = useI18n()
 const route = useRoute()
 const router = useRouter()
@@ -33,7 +34,13 @@ const KINDS: KindDef[] = [
 
 const packing = computed(() => route.query.kind === 'reads_pack')
 const instrument = computed(() => route.query.kind === 'instrument_zip')
-const converting = computed(() => !packing.value && !instrument.value)
+const checking = computed(() => route.query.kind === 'pack_verify')
+const converting = computed(() => !packing.value && !instrument.value && !checking.value)
+function checkCreated(job: Job) {
+  if (checking.value && job.kind === 'pack_verify' && /^[a-zA-Z0-9_-]{1,128}$/.test(job.id)) {
+    void router.push({ path: '/jobs', query: { group: 'archive', id: job.id } })
+  }
+}
 const packFile = computed(() => typeof route.query.file === 'string' ? route.query.file : '')
 const initialRead = ref(packing.value ? packFile.value : '')
 watch([packing, packFile], ([active, id]) => {
@@ -172,9 +179,13 @@ async function start() {
         <button class="btn instrument-entry" :aria-pressed="instrument" @click="!instrument && router.push({ path: '/convert', query: { kind: 'instrument_zip' } })">
           <FolderArchive :size="16" />{{ locale === 'en' ? 'Instrument files' : '仪器目录归档' }}
         </button>
+        <button class="btn check-entry" :aria-pressed="checking" @click="!checking && router.push({ path: '/convert', query: { kind: 'pack_verify' } })">
+          <ShieldCheck :size="16" />{{ locale === 'en' ? 'Verify from list' : '用清单复查' }}
+        </button>
       </div>
     </div>
 
+    <PortableCheck v-if="checking" @created="checkCreated" />
     <KeepAlive :max="1">
       <ReadPack v-if="packing" :key="initialRead" :initial-file="initialRead" />
     </KeepAlive>
@@ -305,11 +316,15 @@ async function start() {
 </template>
 
 <style scoped>
-.convert-switch { display: flex; flex-wrap: wrap; gap: 5px; border-radius: 12px; border: 1px solid var(--border); padding: 4px; background: var(--card); }
-.convert-switch button { flex: 1; border-color: transparent; color: var(--primary); }
+.convert-switch { display: flex; max-width: 100%; flex-wrap: wrap; gap: 5px; border-radius: 12px; border: 1px solid var(--border); padding: 4px; background: var(--card); }
+.convert-switch button { flex: 1 0 auto; border-color: transparent; color: var(--primary); }
 .convert-switch button[aria-pressed="true"] { background: var(--primary-soft); border-color: var(--primary); }
 @media (max-width: 820px) { .convert-switch { width: 100%; } .convert-switch button { min-height: 38px; height: auto; white-space: normal; padding: 6px; } }
-@media (max-width: 530px) { .convert-switch button { flex-direction:column;min-width:0;font-size:12px;gap:4px;overflow-wrap:anywhere } }
+@media (max-width: 660px) {
+  .convert-switch { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .convert-switch button { min-width: 0; font-size: 13px; line-height: 1.4; gap: 5px; overflow-wrap: anywhere; }
+  .convert-switch svg { flex: none; }
+}
 .steps { display: flex; gap: 8px; padding: 12px 16px; flex-wrap: wrap; }
 .step { display: flex; align-items: center; gap: 8px; color: var(--text-3); font-weight: 550; flex: 1; min-width: 120px; }
 .step .n { width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--border-strong); display: flex; align-items: center; justify-content: center; font-size: 13px; }

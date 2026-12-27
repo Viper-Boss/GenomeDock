@@ -77,7 +77,9 @@ describe('private archival result', () => {
     })
     expect(w.text()).toContain('增加 25.0%')
     expect(w.text()).toContain('自动登记失败')
-    expect(w.text()).toContain('自定义参考')
+    expect(w.text()).toContain('参考版本未确认')
+    expect(w.find('#reference-export').exists()).toBe(true)
+    expect(w.html()).not.toContain('d'.repeat(64))
     expect(w.text()).toContain('3 / 4')
     const summary = w.get('details')
     ;(summary.element as HTMLDetailsElement).open = true

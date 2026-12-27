@@ -18,6 +18,7 @@ import { isTauri, revealPath } from '../utils/desktop'
 import { api } from '../api/client'
 import VerifyPack from './VerifyPack.vue'
 import PackChecksums from './PackChecksums.vue'
+import ReferenceReceipt from './ReferenceReceipt.vue'
 import CopyText from './CopyText.vue'
 
 const props = defineProps<{ job: Job }>()
@@ -148,7 +149,7 @@ async function showPath(reveal = false) {
     <div v-if="data.reference" class="reference small">
       <HardDrive :size="15" aria-hidden="true" />
       <div>
-        <b>{{ data.reference.assembly ?? (en ? 'Custom reference' : '自定义参考') }}</b> ·
+        <b>{{ data.reference.assembly ?? (en ? 'Assembly unconfirmed' : '参考版本未确认') }}</b> ·
         {{ fmt(data.reference.sequence_count) }} {{ en ? 'sequences' : '条序列' }} ·
         {{ fmt(data.reference.bases) }} bp
         <div class="muted">
@@ -162,6 +163,7 @@ async function showPath(reveal = false) {
                 : '仅在清单中记录参考指纹，压缩包不含 FASTA。'
           }}
         </div>
+        <ReferenceReceipt :job="job" />
       </div>
     </div>
     <div v-if="cram" class="small note">

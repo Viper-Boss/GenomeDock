@@ -24,6 +24,11 @@ const pages = computed(() => [
   { label: t('nav.convert'), to: '/convert' },
   { label: t('kinds.instrument_zip'), to: '/convert?kind=instrument_zip', keywords: '测序仪 原始信号 目录 归档 打包 zip bcl cbcl pod5 fast5 blow5 slow5 raw instrument' },
   { label: t('kinds.reads_pack'), to: '/convert?kind=reads_pack', keywords: '原始测序仪数据打包 双端 短读段 压缩 reads zip cram fastq fq gz archive' },
+  {
+    label: locale.value === 'en' ? 'Verify from list' : '用清单复查',
+    to: '/convert?kind=pack_verify',
+    keywords: '换机恢复 换机复查 SHA256SUMS 备份校验 清单复查 参考原件 checksum list verify backup portable',
+  },
   { label: t('kinds.cram_to_bam'), to: '/convert?kind=cram_to_bam' },
   { label: t('kinds.to_fastq'), to: '/convert?kind=to_fastq' },
   { label: t('nav.references'), to: '/references' },

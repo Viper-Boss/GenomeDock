@@ -20,6 +20,7 @@ export function archiveName(j: Job, en: boolean) {
     case 'instrument_zip':
       return en ? 'Instrument archive · ZIP' : '仪器归档 · ZIP'
     case 'pack_verify':
+      if (j.params?.portable === true) return en ? 'Checksum list · SHA-256' : '清单复查 · SHA-256'
       return en ? 'Backup check · SHA-256' : '备份复查 · SHA-256'
     default:
       return j.title
@@ -47,6 +48,7 @@ export function useJobHistory() {
   const router = useRouter(),
     route = useRoute(),
     live = useLive()
+  const historyPath = route.path
   const group = ref<Group>(route.query.group === 'archive' ? 'archive' : 'all'),
     page = ref(1),
     total = ref(0)
@@ -127,7 +129,7 @@ export function useJobHistory() {
   function choose(record: Job) {
     if (selectedId.value !== record.id || !job.value) clearDetail(record.id)
     selected.value = record
-    if (validId(record.id) && route.query.id !== record.id) {
+    if (route.path === historyPath && validId(record.id) && route.query.id !== record.id) {
       const query =
         group.value === 'archive' && route.query.group === 'archive'
           ? { group: 'archive', id: record.id }
@@ -228,6 +230,9 @@ export function useJobHistory() {
     if (id && (id !== prev || state === 'completed' || state === 'failed')) void loadExtra(id)
   })
   watch([() => route.query.id, () => route.query.group], ([id, filter]) => {
+    // A route change can reach a still-mounted pane during navigation.
+    // Never replace the destination's query with a task from this list.
+    if (route.path !== historyPath) return
     if (filter === 'archive' && group.value !== 'archive') {
       group.value = 'archive'
       page.value = 1

@@ -3,13 +3,15 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { ChevronLeft, ChevronRight, FileText, ListChecks, RefreshCw, RotateCcw } from 'lucide-vue-next'
+import { ChevronLeft, ChevronRight, FileText, ListChecks, RefreshCw, RotateCcw, ShieldCheck } from 'lucide-vue-next'
 import JobAction from '../components/JobAction.vue'
 import JobStateTag from '../components/JobState.vue'
 import JobProgress from '../components/JobProgress.vue'
 import CopyText from '../components/CopyText.vue'
 import { diagnostics } from '../diagnostics'
 import RealignReport from '../components/RealignReport.vue'
+import ArchiveInspection from '../components/ArchiveInspection.vue'
+import ArchiveCheckResult from '../components/ArchiveCheckResult.vue'
 import ReadPackResult from '../components/ReadPackResult.vue'
 import QualitySummary from '../components/QualitySummary.vue'
 import ReportModal from '../components/ReportModal.vue'
@@ -18,7 +20,7 @@ import { archiveName, groups, isArchive, useJobHistory } from './jobHistory'
 import type { Job } from '../api/types'
 import { useApp } from '../stores/app'
 import { useLive } from '../stores/live'
-import { bytes, dateTime, elapsed } from '../utils/format'
+import { dateTime, elapsed } from '../utils/format'
 
 const { t, locale } = useI18n()
 const en = computed(() => locale.value === 'en')
@@ -121,6 +123,14 @@ async function retry() {
         <h1>{{ t('jobs.title') }}</h1>
         <p>{{ t('jobs.subtitle') }}</p>
       </div>
+      <button
+        v-if="group === 'archive'"
+        id="jobs-verify-list"
+        class="btn sm"
+        @click="router.push({path:'/convert', query:{kind:'pack_verify'}})"
+      >
+        <ShieldCheck :size="15" aria-hidden="true" /> {{ en ? 'Verify from list' : '用清单复查' }}
+      </button>
       <button class="btn sm" id="jobs-refresh" :disabled="loading || fetching" @click="refresh">
         <RefreshCw :size="14" aria-hidden="true" /> {{ en ? 'Refresh' : '刷新' }}
       </button>
@@ -278,17 +288,8 @@ async function retry() {
                 : '未能确认重试结果，请先刷新任务历史。'
             }}
           </div>
-          <section v-if="job.kind === 'pack_verify' && (job.state === 'completed' || job.state === 'failed')" id="pack-verified"
-            class="notice stack small" :class="job.state === 'completed' ? 'ok' : 'err'"
-            :data-code="job.state === 'completed' ? 'match' : job.error_code === 'CHECKSUM_FAILED' ? 'mismatch' : 'unverified'" role="status">
-            <b v-if="job.state === 'completed'">{{ locale === 'en' ? 'SHA-256 matches the saved archive record' : 'SHA-256 与原归档记录一致' }}</b>
-            <b v-else-if="job.error_code === 'CHECKSUM_FAILED'">{{ locale === 'en' ? 'SHA-256 mismatch · keep your other copies' : '校验值不一致，请保留其他副本' }}</b>
-            <b v-else>{{ locale === 'en' ? 'Verification incomplete' : '未完成核验' }}</b>
-            <span v-if="job.result?.verified">{{job.result.copy ? (locale==='en'?'Backup copy':'备份副本') : (locale==='en'?'Original output':'原输出')}} ·
-              {{ job.result.index_bytes ? 'CRAM + CRAI' : 'ZIP' }} · {{bytes(job.result.bytes+job.result.index_bytes)}}</span>
-            <span>{{locale==='en'?'Compares saved bytes only. The reference and biological content were not evaluated.':'仅比对归档记录中的文件字节，未重新核验参考或测序内容。'}}</span>
-            <div v-if="job.params?.source_job_id"><button class="btn sm" @click="router.push({path:'/jobs',query:{id:job.params.source_job_id}})">{{locale==='en'?'Open original job':'查看原归档任务'}}</button></div>
-          </section>
+          <ArchiveInspection v-if="isArchive(job)" :key="job.id" :job="job" />
+          <ArchiveCheckResult v-if="job.kind === 'pack_verify'" :job="job" />
           <ReadPackResult v-if="job.state==='completed' && (job.kind==='reads_zip' || job.kind==='reads_cram' || job.kind==='instrument_zip') && job.result" :key="job.id" :job="job" />
           <div v-if="job.result?.checkpoint" class="small muted">{{ locale === 'en' ? 'Verified segments reused' : '已复用校验通过的分段' }} {{ job.result.checkpoint.reused }} / {{ job.result.checkpoint.total }}</div>
           <div v-if="job.kind==='clinvar_update' && job.result" class="notice stack small">

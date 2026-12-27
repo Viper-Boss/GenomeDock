@@ -59,7 +59,10 @@ function deferred<T>() {
 async function render(id = '', group?: string) {
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/jobs', component: JobsView }],
+    routes: [
+      { path: '/jobs', component: JobsView },
+      { path: '/convert', component: { render: () => null } },
+    ],
   })
   await router.push({ path: '/jobs', query: { ...(id ? { id } : {}), ...(group ? { group } : {}) } })
   const pinia = createPinia()
@@ -236,4 +239,63 @@ it('isolates a failed listing from a valid link, reports missing details, and ne
   await router.push({ path: '/jobs', query: { id: '../sensitive.zip' } })
   await flushPromises()
   expect(api.get.mock.calls).toHaveLength(n)
+})
+
+it('distinguishes a trusted checksum list from archive history and never promises decoding', async () => {
+  const current = {
+    ...check,
+    params: { portable: true },
+    result: { verified: true, bytes: 999, index_bytes: 87, portable: true, reference_verified: true },
+  }
+  api.get.mockImplementation(async (url: string) =>
+    url.includes('group=archive') ? rows([current]) : url.endsWith(check.id) ? current : response(url),
+  )
+  const { view, router } = await render(current.id, 'archive')
+  expect(view.get('.task-title').text()).toContain('Checksum list')
+  const result = view.get('#pack-verified')
+  expect(result.attributes('data-code')).toBe('match')
+  expect(result.text()).toContain('SHA-256 matches your checksum list')
+  expect(result.text()).toContain('FASTA bytes match')
+  expect(result.text()).toContain('CRAM + CRAI')
+  expect(result.text()).toContain('cannot establish origin')
+  expect(result.text()).not.toContain('Original output')
+  expect(view.text()).not.toContain('private-sample')
+  expect(view.find('#archive-inspection').exists()).toBe(false)
+  await result.get('button').trigger('click')
+  await flushPromises()
+  expect(router.currentRoute.value.fullPath).toBe('/convert?kind=pack_verify')
+})
+
+it.each([
+  ['failed', 'REFERENCE_MISMATCH', null, 'reference', 'Reference file mismatch'],
+  ['failed', 'CHECKSUM_FAILED', null, 'mismatch', 'SHA-256 mismatch'],
+  ['completed', null, null, 'unverified', 'Verification incomplete'],
+  ['completed', null, { verified: true, bytes: 2, index_bytes: 0 }, 'unverified', 'Verification incomplete'],
+  [
+    'completed',
+    null,
+    { portable: true, verified: true, bytes: 2, index_bytes: 0 },
+    'match',
+    'The reference was not checked.',
+  ],
+] as const)(
+  'shows portable results only for a complete receipt %s / %s / %j',
+  async (state, code, result, marker, label) => {
+    const current = { ...check, state, error_code: code, result, params: { portable: true } }
+    api.get.mockImplementation(async (url: string) => (url.endsWith(check.id) ? current : response(url)))
+    const { view } = await render(check.id)
+    expect(view.get('#pack-verified').attributes('data-code')).toBe(marker)
+    expect(view.get('#pack-verified').text()).toContain(label)
+    expect(view.find('[data-test=reference-verified]').exists()).toBe(false)
+    expect(view.find('#archive-inspection').exists()).toBe(false)
+  },
+)
+
+it('exposes manual output inspection only for an unsuccessful archive, never automatically', async () => {
+  const job = { ...old, state: 'interrupted', result: null }
+  api.get.mockImplementation(async (url: string) => (url.endsWith(job.id) ? job : response(url)))
+  const { view } = await render(job.id)
+  expect(view.find('#archive-inspect').exists()).toBe(true)
+  expect(view.find('#archive-observation').exists()).toBe(false)
+  expect(api.post).not.toHaveBeenCalled()
 })
