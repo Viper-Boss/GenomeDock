@@ -4,6 +4,7 @@
 //! Optionally compare a registered FASTA. Never infer it from a file name.
 use super::*;
 use genome_core::model::Job;
+pub(crate) mod receipt;
 mod recovered;
 
 fn invalid() -> AppError {
@@ -322,10 +323,45 @@ pub(crate) async fn prepare(app: &App, req: &CreateJobRequest, params: &mut Valu
     Ok(selected[0].stamp.path.clone())
 }
 
+// Restart and retry must never silently switch to a different verification
+// mode if private provenance metadata is missing or inconsistent.
+pub(crate) fn check_recovered_request(job: &Job, req: &CreateJobRequest) -> AppResult<()> {
+    let p = &job.params;
+    if req.kind != JobKind::PackVerify {
+        return Err(invalid());
+    }
+    if let Some(input) = &req.recovered {
+        let allowed = CreateJobRequest {
+            kind: JobKind::PackVerify,
+            recovered: Some(input.clone()),
+            client_request_id: req.client_request_id.clone(),
+            ..Default::default()
+        };
+        if json!(allowed) != json!(req)
+            || p["recovered"] != true
+            || p["source_job_id"] != input.source_job_id
+            || p.get("portable").is_some()
+            || p.get("copy").is_some()
+            || !matches!(p["source_kind"].as_str(), Some("reads_zip" | "instrument_zip"))
+            || match &input.receipt {
+                Some(receipt) => p["from_receipt"] != true || p["source_kind"] != receipt["kind"],
+                None => p.get("from_receipt").is_some(),
+            }
+        {
+            return Err(invalid());
+        }
+    } else if p.get("recovered").is_some() || p.get("from_receipt").is_some() {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 pub(crate) async fn execute(ctx: &Ctx) -> FResult<Value> {
     let selected = folder::source(&ctx.app, &ctx.job.id).await?;
-    if ctx.flag("recovered") {
-        return recovered::execute(ctx, PathBuf::from(selected)).await;
+    let req: CreateJobRequest = serde_json::from_value(ctx.job.params["request"].clone()).map_err(|_| invalid())?;
+    check_recovered_request(&ctx.job, &req)?;
+    if let Some(input) = req.recovered {
+        return recovered::execute(ctx, PathBuf::from(selected), &input).await;
     }
     let (files, source, reference_hash) = if ctx.flag("portable") {
         let expected =

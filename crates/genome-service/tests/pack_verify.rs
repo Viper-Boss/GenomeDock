@@ -314,6 +314,112 @@ fn recovered(id: &str, directory: &Path) -> CreateJobRequest {
     .unwrap()
 }
 
+fn with_receipt(id: &str, directory: &Path, receipt: &serde_json::Value) -> CreateJobRequest {
+    serde_json::from_value(json!({
+        "kind":"pack_verify", "recovered":{"source_job_id":id,"directory":directory,"receipt":receipt}
+    }))
+    .unwrap()
+}
+
+fn reads_receipt(zip: &[u8], raw: &[u8]) -> serde_json::Value {
+    json!({
+        "format":"GenomeDock-extracted-v1", "kind":"reads_zip",
+        "archive_sha256":sha(zip),"archive_bytes":zip.len(),"input_bytes":raw.len(),
+        "files":[{"entry":"R1.fastq","bytes":raw.len(),"sha256":sha(raw)}]
+    })
+}
+
+#[test]
+fn receipt_schema_is_closed_and_bounded() {
+    let reads = reads_receipt(b"zip", b"a");
+    let instrument = json!({
+        "format":"GenomeDock-extracted-v1","kind":"instrument_zip","archive_sha256":sha(b"zip"),
+        "archive_bytes":3, "input_bytes":0, "inventory_sha256":sha(b"bcl"),"file_count":1,
+        "formats":{"bcl.gz":1},"skipped":99_999
+    });
+    let body = |receipt: &serde_json::Value| {
+        json!({
+            "kind":"pack_verify", "recovered":{"source_job_id":"previous","directory":"x","receipt":receipt}
+        })
+    };
+    let rejects = |r: &serde_json::Value| {
+        assert!(serde_json::from_value::<CreateJobRequest>(body(r)).is_err(), "{r}");
+    };
+    rejects(&json!(null));
+    for record in [&reads, &instrument] {
+        let decoded: CreateJobRequest = serde_json::from_value(body(record)).unwrap();
+        assert_eq!(decoded.recovered.unwrap().receipt.as_ref(), Some(record));
+        for (k, v) in [
+            ("format", json!("GenomeDock-extracted-v2")),
+            ("format", json!({"GenomeDock-extracted-v1": null})),
+            ("archive_bytes", json!(1u64 << 53)),
+            ("archive_bytes", json!(0)),
+            ("archive_bytes", json!(1.5)),
+            ("archive_sha256", json!("A".repeat(64))),
+            ("input_bytes", json!(-1)),
+            ("kind", json!("reads_cram")),
+            ("directory", json!("PrivateQA")),
+        ] {
+            let mut malformed = record.clone();
+            malformed[k] = v;
+            rejects(&malformed);
+        }
+    }
+    let mut paired = reads.clone();
+    paired["files"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"entry":"R2.fastq.gz","bytes":3,"sha256":sha(b"abc")}));
+    paired["input_bytes"] = json!(4);
+    assert!(serde_json::from_value::<CreateJobRequest>(body(&paired)).is_ok());
+    paired["files"][1]["entry"] = json!("R1.fastq");
+    rejects(&paired);
+    let mut positional = reads.clone();
+    positional["files"][0] = json!(["R1.fastq", 1, sha(b"a")]);
+    rejects(&positional);
+    positional["files"] = json!([]);
+    rejects(&positional);
+    for (k, v) in [
+        ("entry", json!("R2.fastq")),
+        ("entry", json!("../R1.fastq")),
+        ("bytes", json!(0)),
+        ("bytes", json!(2)),
+        ("sha256", json!("f".repeat(63))),
+        ("path", json!("PrivateQA")),
+    ] {
+        let mut malformed = reads.clone();
+        malformed["files"][0][k] = v;
+        rejects(&malformed);
+    }
+    for (k, v) in [
+        ("file_count", json!(0)),
+        ("file_count", json!(40_001)),
+        ("formats", json!({".bcl":1})),
+        ("formats", json!({"bcl":0,"cbcl":1})),
+        ("formats", json!({"bcl":2})),
+        ("formats", json!({})),
+        ("formats", json!({"bcl":1,"other":1})),
+        ("skipped", json!(100_000)),
+        ("input_bytes", json!((8u64 << 40) + 1)),
+        ("files", json!([])),
+        ("inventory_sha256", json!("B".repeat(64))),
+    ] {
+        let mut malformed = instrument.clone();
+        malformed[k] = v;
+        rejects(&malformed);
+    }
+    for (record, key) in [
+        (&instrument, r#""bcl.gz":1"#),
+        (&reads, r#""bytes":1"#),
+        (&reads, r#""archive_bytes":3"#),
+    ] {
+        let payload = body(record).to_string();
+        let repeated = payload.replace(key, &format!("{key},{key}"));
+        assert_ne!(payload, repeated);
+        assert!(serde_json::from_str::<CreateJobRequest>(&repeated).is_err());
+    }
+}
+
 #[tokio::test]
 async fn reads_zip_request_id_is_bound_to_the_original_submission_in_both_directions() {
     let tmp = tempfile::tempdir().unwrap();
@@ -486,6 +592,42 @@ async fn recovered_instrument_requires_new_inventory_and_a_separate_tree() {
         }))
     );
     check_recovered(done, &archive.id, JobKind::InstrumentZip);
+    let zip = PathBuf::from(archive.output_path.as_ref().unwrap());
+    let bytes = fs::read(&zip).unwrap();
+    let checked = jobs::create(&f.app, portable(&zip, &bytes, None)).await.unwrap();
+    let checked = wait(&f.app, checked, JobState::Completed).await;
+    let record = archive.result.as_ref().unwrap();
+    let receipt = json!({
+        "format":"GenomeDock-extracted-v1","kind":"instrument_zip","archive_sha256":record["sha256"],
+        "archive_bytes":record["bytes"],"input_bytes":record["input_bytes"],
+        "inventory_sha256":record["inventory_sha256"],"file_count":record["file_count"],
+        "formats":record["formats"],"skipped":record["skipped"]
+    });
+    let from_receipt = with_receipt(&checked.id, root, &receipt);
+    let check = jobs::create(&f.app, from_receipt.clone()).await.unwrap();
+    let mut done = wait(&f.app, check, JobState::Completed).await;
+    jobs::public_job(&mut done);
+    assert_eq!(
+        done.result,
+        Some(json!({
+            "verified":true,"recovered":true,"from_receipt":true,"source_job_id":checked.id,"source_kind":"instrument_zip",
+            "files":1,"bytes":4,"skipped":1,"source_skipped":2
+        }))
+    );
+    assert_eq!(
+        done.params,
+        json!({
+            "recovered":true,"from_receipt":true,"source_job_id":checked.id,"source_kind":"instrument_zip"
+        })
+    );
+    check_privacy(&done);
+    let renamed = root.join("Lane/moved.bcl");
+    fs::rename(&target, &renamed).unwrap();
+    let check = jobs::create(&f.app, from_receipt).await.unwrap();
+    let failed = wait(&f.app, check, JobState::Failed).await;
+    assert_eq!(failed.error_code.as_deref(), Some("CHECKSUM_FAILED"));
+    fs::rename(&renamed, &target).unwrap();
+    assert_eq!(fs::read(&zip).unwrap(), bytes);
     fs::write(&target, "1235").unwrap();
     let job = jobs::create(&f.app, req.clone()).await.unwrap();
     let failed = wait(&f.app, job, JobState::Failed).await;
@@ -671,6 +813,229 @@ fn check_portable(mut job: Job, digests: &[String]) {
     for hash in digests {
         assert!(!snapshot.contains(hash));
     }
+}
+
+#[tokio::test]
+async fn receipt_reconnects_on_fresh_database_without_original_or_zip_access() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(tmp.path(), 2).await;
+    let original = files::get(&f.app, &f.file_id).await.unwrap().path;
+    let raw = fs::read(&original).unwrap();
+    let receipt = reads_receipt(&f.bytes, &raw);
+    let root = f.copy.parent().unwrap();
+    let entry = root.join("R1.fastq");
+    fs::copy(&original, &entry).unwrap();
+    let mut cfg = f.app.cfg.clone();
+    cfg.data_dir = tmp.path().join("fresh");
+    cfg.ensure_dirs().unwrap();
+    genome_storage::Db::open(&cfg.db_path())
+        .unwrap()
+        .with(|db| genome_storage::settings::set(db, "offline", &true))
+        .unwrap();
+    f.app.stop().await;
+    let app = App::start(cfg).await.unwrap();
+    assert_eq!(jobs::list(&app, "all", 1, 10).await.unwrap().1, 0);
+    let check = jobs::create(&app, portable(&f.archive, &f.bytes, None)).await.unwrap();
+    let checked = wait(&app, check, JobState::Completed).await;
+    // Only the private successful check is needed, not a newly opened ZIP.
+    fs::rename(&f.archive, &f.copy).unwrap();
+    fs::write(root.join("manifest.json"), b"ignored").unwrap();
+    let mut req = with_receipt(&checked.id, root, &receipt);
+    req.client_request_id = Some("test-receipt".into());
+    let mut events = app.subscribe();
+    let job = jobs::create(&app, req.clone()).await.unwrap();
+    let mut done = wait(&app, job, JobState::Completed).await;
+    assert_eq!(jobs::create(&app, req.clone()).await.unwrap().id, done.id);
+    assert_eq!(done.params["request"]["recovered"]["receipt"], receipt);
+    assert!(done.params["request"]["recovered"].get("directory").is_none());
+    let params = json!({"recovered":true,"from_receipt":true,"source_job_id":checked.id,"source_kind":"reads_zip"});
+    let result = json!({
+        "verified":true,"recovered":true,"from_receipt":true,"source_job_id":checked.id,
+        "source_kind":"reads_zip","bytes":raw.len(),"files":1,"skipped":0
+    });
+    jobs::public_job(&mut done);
+    assert_eq!(done.result, Some(result));
+    assert_eq!(done.params, params);
+    let safe = |value: serde_json::Value| {
+        check_privacy(&value);
+        let wire = value.to_string();
+        for secret in [
+            sha(&raw),
+            sha(&f.bytes),
+            "R1.fastq".to_owned(),
+            "archive_sha256".to_owned(),
+        ] {
+            assert!(!wire.contains(&secret));
+        }
+    };
+    safe(json!(done));
+    safe(json!(jobs::events(&app, &done.id).await.unwrap()));
+    let mut count = 0;
+    while let Ok(event) = events.try_recv() {
+        if let Event::JobUpdated(mut job) = event {
+            jobs::public_job(&mut job);
+            assert_eq!(job.params, params);
+            safe(json!(job));
+            count += 1;
+        }
+    }
+    assert!(count > 0);
+    let mut changed = receipt.clone();
+    changed["files"][0]["sha256"] = json!(sha(b"other"));
+    let mut different_path = req.clone();
+    different_path.recovered.as_mut().unwrap().directory = f.archive.parent().unwrap().to_str().unwrap().into();
+    let mut different_fields = req.clone();
+    different_fields.recovered.as_mut().unwrap().receipt = Some(changed);
+    let mut other_kind = portable(&f.copy, &f.bytes, None);
+    other_kind.client_request_id = req.client_request_id.clone();
+    for bad in [different_fields, different_path, other_kind] {
+        let err = jobs::create(&app, bad).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict);
+        safe(json!(err));
+    }
+    assert_eq!(fs::read(&original).unwrap(), raw);
+    assert_eq!(fs::read(&entry).unwrap(), raw);
+    assert_eq!(fs::read(&f.copy).unwrap(), f.bytes);
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn receipt_requires_matching_private_portable_zip_and_rebinds_on_retry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(tmp.path(), 2).await;
+    let root = f.copy.parent().unwrap();
+    let raw = fs::read(files::get(&f.app, &f.file_id).await.unwrap().path).unwrap();
+    let receipt = reads_receipt(&f.bytes, &raw);
+    let check = jobs::create(&f.app, portable(&f.archive, &f.bytes, None))
+        .await
+        .unwrap();
+    let checked = wait(&f.app, check, JobState::Completed).await;
+    let req = with_receipt(&checked.id, root, &receipt);
+    let main = f.copy.with_extension("cram");
+    fs::write(&main, &f.bytes).unwrap();
+    fs::write(main.with_extension("cram.crai"), b"index").unwrap();
+    for (request, state) in [
+        (verify(&f.source_id, None), JobState::Completed),
+        (portable(&main, &f.bytes, Some(b"index")), JobState::Completed),
+        (portable(&f.archive, b"wrong", None), JobState::Failed),
+    ] {
+        let other = jobs::create(&f.app, request).await.unwrap();
+        let other = wait(&f.app, other, state).await;
+        f.rejected(with_receipt(&other.id, root, &receipt), ErrorCode::InvalidInput)
+            .await;
+    }
+    f.rejected(with_receipt(&f.source_id, root, &receipt), ErrorCode::InvalidInput)
+        .await;
+    f.rejected(with_receipt("absent", root, &receipt), ErrorCode::NotFound)
+        .await;
+    f.rejected(
+        with_receipt(&checked.id, tmp.path(), &receipt),
+        ErrorCode::PathForbidden,
+    )
+    .await;
+    f.rejected(recovered(&checked.id, root), ErrorCode::InvalidInput).await;
+    for (k, v) in [("archive_sha256", json!(sha(b"other"))), ("archive_bytes", json!(1))] {
+        let mut changed = receipt.clone();
+        changed[k] = v;
+        f.rejected(with_receipt(&checked.id, root, &changed), ErrorCode::Conflict)
+            .await;
+    }
+    for bad in [
+        CreateJobRequest {
+            portable: portable(&f.archive, &f.bytes, None).portable,
+            ..req.clone()
+        },
+        CreateJobRequest {
+            verification: verify(&f.source_id, None).verification,
+            ..req.clone()
+        },
+        CreateJobRequest {
+            reference_id: Some("other".into()),
+            ..req.clone()
+        },
+        CreateJobRequest {
+            kind: JobKind::Sha256,
+            ..req.clone()
+        },
+    ] {
+        f.rejected(bad, ErrorCode::InvalidInput).await;
+    }
+    let entry = root.join("R1.fastq");
+    let mut damaged = raw.clone();
+    damaged[0] ^= 1;
+    fs::write(&entry, &damaged).unwrap();
+    let check = jobs::create(&f.app, req).await.unwrap();
+    let failed = wait(&f.app, check, JobState::Failed).await;
+    assert_eq!(failed.error_code.as_deref(), Some("CHECKSUM_FAILED"));
+    assert!(failed.result.is_none());
+    assert_eq!(fs::read(&entry).unwrap(), damaged);
+    fs::write(&entry, &raw).unwrap();
+    let check = jobs::retry(&f.app, &failed.id).await.unwrap();
+    let ok = wait(&f.app, check, JobState::Completed).await;
+    f.rejected(with_receipt(&ok.id, root, &receipt), ErrorCode::InvalidInput)
+        .await;
+    let mut changed = checked.result.unwrap();
+    changed["bytes"] = json!(1);
+    f.app
+        .db
+        .with(|db| genome_storage::jobs::set_result(db, &checked.id, &changed))
+        .unwrap();
+    let err = jobs::retry(&f.app, &failed.id).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict);
+    check_privacy(&err);
+    assert_eq!(fs::read(&f.archive).unwrap(), f.bytes);
+    f.app.stop().await;
+}
+
+#[tokio::test]
+async fn receipt_survives_cancel_and_queued_restart_without_downgrading_provenance() {
+    use genome_storage::jobs::{enqueue, NewJob};
+    let tmp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(tmp.path(), 8192).await;
+    let root = f.copy.parent().unwrap();
+    let raw = fs::read(files::get(&f.app, &f.file_id).await.unwrap().path).unwrap();
+    fs::write(root.join("R1.fastq"), &raw).unwrap();
+    let receipt = reads_receipt(&f.bytes, &raw);
+    let check = jobs::create(&f.app, portable(&f.archive, &f.bytes, None))
+        .await
+        .unwrap();
+    let checked = wait(&f.app, check, JobState::Completed).await;
+    let job = jobs::create(&f.app, with_receipt(&checked.id, root, &receipt))
+        .await
+        .unwrap();
+    jobs::cancel(&f.app, &job.id).await.unwrap();
+    let cancelled = wait(&f.app, job, JobState::Cancelled).await;
+    let retry = jobs::retry(&f.app, &cancelled.id).await.unwrap();
+    let finished = wait(&f.app, retry, JobState::Completed).await;
+    assert_eq!(finished.result.as_ref().unwrap()["from_receipt"], true);
+    assert_eq!(finished.params["request"]["recovered"]["receipt"], receipt);
+    let cfg = f.app.cfg.clone();
+    f.app.stop().await;
+    // Model a shutdown between committing the queue transaction and dispatch.
+    let mut pending = NewJob {
+        kind: JobKind::PackVerify,
+        title: finished.title,
+        input_file_id: None,
+        input_path: Some(root.to_str().unwrap().to_owned()),
+        output_path: None,
+        params: finished.params,
+        progress_kind: finished.progress_kind,
+        client_request_id: None,
+    };
+    let queued = f.app.db.with(|db| enqueue(db, &pending)).unwrap().0;
+    pending.params.as_object_mut().unwrap().remove("from_receipt");
+    let damaged = f.app.db.with(|db| enqueue(db, &pending)).unwrap().0;
+    let app = App::start(cfg).await.unwrap();
+    let done = wait(&app, queued, JobState::Completed).await;
+    assert_eq!(done.result, finished.result);
+    let failed = wait(&app, damaged, JobState::Failed).await;
+    assert_eq!(failed.error_code.as_deref(), Some("INVALID_INPUT"));
+    let err = jobs::retry(&app, &failed.id).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidInput);
+    check_privacy(&err);
+    assert_eq!(fs::read(root.join("R1.fastq")).unwrap(), raw);
+    assert_eq!(fs::read(&f.archive).unwrap(), f.bytes);
+    app.stop().await;
 }
 
 #[tokio::test]

@@ -62,14 +62,21 @@ pub struct PackVerification {
     pub copy_path: Option<String>,
 }
 
-/// Verify extracted payloads against a previous ZIP job. The selected folder
-/// is stored only in the private input_path column, including on retry.
+/// Verify extracted payloads against a previous ZIP job, or against an
+/// explicit receipt bound to a successful portable check on this machine.
+/// The folder stays in input_path. The receipt stays in the retry request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecoveredVerification {
     pub source_job_id: String,
     #[serde(skip_serializing, default)]
     pub directory: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "verify::receipt::parse"
+    )]
+    pub receipt: Option<Value>,
 }
 
 /// A manually selected file and expected byte digests. The path lives
@@ -152,10 +159,14 @@ pub fn public_job(job: &mut Job) {
         job.output_redacted = None;
         job.command_summary = None;
         if job.kind == JobKind::PackVerify && job.params["recovered"] == true {
+            let from_receipt = job.params["from_receipt"] == true;
             job.params = json!({
                 "recovered": true, "source_job_id": job.params["source_job_id"],
                 "source_kind": job.params["source_kind"],
             });
+            if from_receipt {
+                job.params["from_receipt"] = json!(true);
+            }
             return;
         }
         if job.kind == JobKind::PackVerify && job.params["portable"] == true {
@@ -1131,8 +1142,12 @@ async fn enqueue(app: &Arc<App>, new: NewJob) -> AppResult<Job> {
                     || new.params["recovered"] == true)
                 && (job.kind != new.kind
                     || job.params["reference_id"] != new.params["reference_id"]
-                    || job.params["request"]["portable"] != new.params["request"]["portable"]
-                    || job.params["request"]["recovered"] != new.params["request"]["recovered"]
+                    || job.params["request"] != new.params["request"]
+                    || job.params["source_job_id"] != new.params["source_job_id"]
+                    || job.params["source_kind"] != new.params["source_kind"]
+                    || job.params["from_receipt"] != new.params["from_receipt"]
+                    || job.params["recovered"] != new.params["recovered"]
+                    || job.params["portable"] != new.params["portable"]
                     || store::input_path(c, &job.id)? != new.input_path)
             {
                 return Err(AppError::new(ErrorCode::Conflict));
@@ -1221,7 +1236,14 @@ pub async fn retry(app: &Arc<App>, id: &str) -> AppResult<Job> {
             "Only failed, cancelled or interrupted jobs can be retried",
         ));
     }
-    let mut req: CreateJobRequest = serde_json::from_value(job.params["request"].clone()).unwrap_or_default();
+    let saved = serde_json::from_value::<CreateJobRequest>(job.params["request"].clone());
+    let mut req = if job.kind == JobKind::PackVerify {
+        let req = saved.map_err(|_| AppError::new(ErrorCode::InvalidInput))?;
+        verify::check_recovered_request(&job, &req)?;
+        req
+    } else {
+        saved.unwrap_or_default()
+    };
     if job.kind == JobKind::PackVerify && job.params["recovered"] == true {
         req.recovered.as_mut().ok_or_else(AppError::not_found)?.directory = folder::source(app, id).await?;
     }

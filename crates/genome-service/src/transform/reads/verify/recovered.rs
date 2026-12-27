@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Check extracted payloads against private job records. Never open a ZIP or
-//! manifest here. This does not attest to the location of a backup medium.
+//! Check extracted payloads against a ZIP job or an explicit local receipt.
+//! Never open a ZIP or manifest here. No proof of independent backup media.
 use super::*;
 use genome_core::paths::PathPolicy;
 use progress::Meter;
@@ -25,9 +25,13 @@ struct Payload {
     digest: String,
 }
 
-fn reads(result: &Value) -> AppResult<Vec<Payload>> {
+pub(super) fn fixed_name(index: usize, entry: &str) -> Option<&'static str> {
+    let names = [["R1.fastq", "R1.fastq.gz"], ["R2.fastq", "R2.fastq.gz"]];
+    names.get(index)?.iter().copied().find(|&s| s == entry)
+}
+
+fn reads(result: &Value, paired: bool) -> AppResult<Vec<Payload>> {
     let entries = result["files"].as_array().ok_or_else(invalid)?;
-    let paired = result["paired"].as_bool().ok_or_else(invalid)?;
     if entries.len() != if paired { 2 } else { 1 } {
         return Err(invalid());
     }
@@ -35,11 +39,7 @@ fn reads(result: &Value) -> AppResult<Vec<Payload>> {
     let mut reads = Vec::new();
     for (i, entry) in entries.iter().enumerate() {
         // No untrusted string becomes a path component, even for an old job.
-        let (raw, gz) = [("R1.fastq", "R1.fastq.gz"), ("R2.fastq", "R2.fastq.gz")][i];
-        let name = [raw, gz]
-            .into_iter()
-            .find(|&s| entry["entry"] == s)
-            .ok_or_else(invalid)?;
+        let name = fixed_name(i, entry["entry"].as_str().ok_or_else(invalid)?).ok_or_else(invalid)?;
         let bytes = entry["bytes"].as_u64().filter(|&n| n > 0).ok_or_else(invalid)?;
         let digest = entry["sha256"]
             .as_str()
@@ -59,20 +59,42 @@ fn reads(result: &Value) -> AppResult<Vec<Payload>> {
 }
 
 struct Plan {
-    source: Job,
+    source_id: String,
+    kind: JobKind,
+    from_receipt: bool,
+    expected: Value,
     originals: Vec<PathBuf>,
     reads: Vec<Payload>,
 }
 
 impl Plan {
-    async fn load(app: &App, id: &str) -> AppResult<Self> {
+    async fn load(app: &App, input: &jobs::RecoveredVerification) -> AppResult<Self> {
+        let id = &input.source_job_id;
+        if let Some(expected) = &input.receipt {
+            let kind = receipt::bind(app, id, expected).await?;
+            let reads = match kind {
+                JobKind::ReadsZip => reads(expected, expected["files"].as_array().is_some_and(|v| v.len() == 2))?,
+                JobKind::InstrumentZip => vec![],
+                _ => return Err(invalid()),
+            };
+            // No original registration exists in the portable workflow.
+            // Keep this provenance distinct on every snapshot and result.
+            return Ok(Self {
+                source_id: id.clone(),
+                kind,
+                from_receipt: true,
+                expected: expected.clone(),
+                originals: vec![],
+                reads,
+            });
+        }
         let source = recorded(app, id).await?;
-        let result = source.result.as_ref().ok_or_else(invalid)?;
+        let result = source.result.ok_or_else(invalid)?;
         let mut originals = vec![PathBuf::from(folder::source(app, id).await?)];
         let reads = match source.kind {
             JobKind::InstrumentZip if result["inventory_sha256"].as_str().is_some_and(valid_digest) => vec![],
             JobKind::ReadsZip => {
-                let entries = reads(result)?;
+                let entries = reads(&result, result["paired"].as_bool().ok_or_else(invalid)?)?;
                 if entries.len() == 2 {
                     let second = source.params["second_file_id"]
                         .as_str()
@@ -90,7 +112,10 @@ impl Plan {
             _ => return Err(invalid()),
         };
         Ok(Self {
-            source,
+            source_id: source.id,
+            kind: source.kind,
+            from_receipt: false,
+            expected: result,
             originals,
             reads,
         })
@@ -98,7 +123,7 @@ impl Plan {
 
     fn check_root(&self, policy: &PathPolicy, directory: &Path) -> AppResult<PathBuf> {
         let root = instrument::checked_root(policy, directory)?;
-        let recursive = self.source.kind == JobKind::InstrumentZip;
+        let recursive = self.kind == JobKind::InstrumentZip;
         for path in &self.originals {
             let original = if recursive {
                 path.as_path()
@@ -131,8 +156,8 @@ impl Plan {
             return Err(changed());
         }
         let pin = Handle::from_path(root)?;
-        let summary = if self.source.kind == JobKind::InstrumentZip {
-            instrument::verify_recovered(policy, root, self.source.result.as_ref().ok_or_else(invalid)?, meter)?
+        let summary = if self.kind == JobKind::InstrumentZip {
+            instrument::verify_recovered(policy, root, &self.expected, meter)?
         } else {
             check_reads(policy, root, &self.reads, &self.originals, meter)?
         };
@@ -140,15 +165,17 @@ impl Plan {
             return Err(changed());
         }
         let mut receipt = json!({
-            "verified":true, "recovered":true, "source_job_id":self.source.id,
-            "source_kind":self.source.kind, "files":summary["files"],
+            "verified":true, "recovered":true, "source_job_id":self.source_id,
+            "source_kind":self.kind, "files":summary["files"],
             "bytes":summary["bytes"], "skipped":summary["skipped"]
         });
+        if self.from_receipt {
+            receipt["from_receipt"] = json!(true);
+        }
         // The scan of a restored folder can skip fewer entries because the
         // original run included items that were never archived.
-        if self.source.kind == JobKind::InstrumentZip {
-            let original = self.source.result.as_ref().ok_or_else(invalid)?;
-            let skipped = original["skipped"]
+        if self.kind == JobKind::InstrumentZip {
+            let skipped = self.expected["skipped"]
                 .as_u64()
                 .filter(|s| *s <= 100_000)
                 .ok_or_else(invalid)?;
@@ -266,10 +293,13 @@ fn check_reads(
 }
 
 pub(super) async fn prepare(app: &App, input: &jobs::RecoveredVerification, params: &mut Value) -> AppResult<PathBuf> {
-    let plan = Plan::load(app, &input.source_job_id).await?;
+    let plan = Plan::load(app, input).await?;
     params["recovered"] = json!(true);
-    params["source_job_id"] = json!(plan.source.id);
-    params["source_kind"] = json!(plan.source.kind);
+    if plan.from_receipt {
+        params["from_receipt"] = json!(true);
+    }
+    params["source_job_id"] = json!(plan.source_id);
+    params["source_kind"] = json!(plan.kind);
     params["create_index"] = json!(false);
     params["quickcheck_after"] = json!(false);
     let directory = PathBuf::from(&input.directory);
@@ -280,9 +310,12 @@ pub(super) async fn prepare(app: &App, input: &jobs::RecoveredVerification, para
         .map_err(clean_error)
 }
 
-pub(super) async fn execute(ctx: &Ctx, root: PathBuf) -> FResult<Value> {
+pub(super) async fn execute(ctx: &Ctx, root: PathBuf, input: &jobs::RecoveredVerification) -> FResult<Value> {
     ctx.check_cancel()?;
-    let plan = Plan::load(&ctx.app, &ctx.param_str("source_job_id").ok_or_else(invalid)?).await?;
+    let plan = Plan::load(&ctx.app, input).await?;
+    if ctx.job.params["source_kind"] != json!(plan.kind) {
+        return Err(invalid().into());
+    }
     let policy = ctx.app.policy.clone();
     ctx.set_state(JobState::Verifying, "verifying").await?;
     progress::run(ctx, move |meter| plan.check(&policy, &root, meter).map_err(clean_error)).await
