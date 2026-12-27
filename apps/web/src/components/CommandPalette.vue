@@ -28,6 +28,8 @@ const pages = computed(() => [
   { label: t('nav.downloads'), to: '/downloads' },
   { label: t('nav.jobs'), to: '/jobs' },
   { label: t('nav.explorer'), to: '/explorer', keywords: 'qc 质控 genome browser 基因浏览器' },
+  { label: locale.value === 'en' ? '3D chromosomes' : '3D 染色体', to: '/studio', keywords: '基因组影室 chromosome studio' },
+  { label: locale.value === 'en' ? 'DNA art' : 'DNA 艺术画', to: '/studio?tab=art', keywords: '壁纸 wallpaper poster 星云' },
   { label: t('nav.profiles'), to: '/profiles', keywords: 'gene sample 基因 变异 收藏 笔记' },
   { label: t('nav.kinship'), to: '/kinship', keywords: 'kinship parent gd110 亲子鉴定 亲权 cpi' },
   { label: t('nav.traits'), to: '/traits', keywords: 'traits eyes 身高 血型 瞳色 遗传 pgs height' },

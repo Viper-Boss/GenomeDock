@@ -16,6 +16,7 @@ export const router = createRouter({
     { path: '/profiles', component: () => import('./views/ProfilesView.vue') },
     { path: '/kinship', component: () => import('./views/KinshipView.vue') },
     { path: '/traits', component: () => import('./views/TraitsView.vue') },
+    { path: '/studio', component: () => import('./views/StudioView.vue') },
     { path: '/explorer', component: () => import('./views/ExplorerView.vue') },
     { path: '/vcf', component: () => import('./views/VcfWorkbenchView.vue') },
     { path: '/tools', component: () => import('./views/ToolsView.vue') },
