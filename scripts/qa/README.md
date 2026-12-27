@@ -9,7 +9,7 @@
 | `GD_QA_CHROMIUM` | Chromium 或 Chrome 可执行文件 |
 | `GD_QA_PLAYWRIGHT` | 已安装的 `playwright` 模块目录 |
 | `GD_QA_MINIMAP2` | FASTQ 打包检查必需，本机 Minimap2 2.31-r1302 可执行文件 |
-| `GD_QA_SHOTS` | 归档、复查和任务历史检查可选，保存合成截图的目录 |
+| `GD_QA_SHOTS` | 可选，保存归档、复查、任务历史和对话助手等检查的合成截图 |
 | `GD_QA_CHR21` | 可选，本地公开参考 FASTA，见下文 |
 | `GD_QA_BCFTOOLS` | 可选，本机 bcftools 可执行文件 |
 
@@ -19,6 +19,18 @@
 
 - `node scripts/qa/desktop-connect.mjs` 使用本地已构建的 Web 页面及 Chromium，按表格配置浏览器和 Playwright。默认使用 `apps/web/dist`，也可设 `GD_QA_DIST` 指向单独的构建目录。只模拟桌面桥接与回环响应，检查首次延迟、重试、更换连接、引导资料不完整与提交后 401，不应出现 NAS 密码框或自动重发任务。还在 1280 像素中文和 320 像素英文下检查粘贴双端文件、清空旧单端选择、按需查看 FASTA 路径、重选取消及阻止 UNC 路径。只用合成路径。不能据此判断原生文件框或 WebView2 的行为。
 - `node scripts/qa/first-archive.mjs` 使用表中前五项。新建两个独立的临时服务与浏览器，以中英文、320 像素宽度和键盘操作检查首次向导、保留离线偏好、统计关闭、只提交一次、分别进入 FASTQ 和仪器页面。设置 `GD_QA_SHOTS` 可保留无真实路径的引擎页与最后一步。
+
+## 对话助手与模型设置
+
+五项检查均使用表中前四项，在临时工作区用真实本机服务和无头 Chromium 操作。归档与连续任务另需 `GD_QA_MINIMAP2`。报告与连续任务从 `apps/web` 的已安装依赖加载 `pdf-lib`，回读实际下载的 PDF。除归档脚本外，均可设置 `GD_QA_SHOTS` 保存截图，建议使用空目录。
+
+- `node scripts/qa/assistant-mode.mjs` 检查默认手动模式、切入和退出对话、键盘焦点、减少动态效果、滚动位置及 320–1440 像素布局。检查本地指令、离线限制和拒绝模型擅自更换操作标签。
+- `node scripts/qa/assistant-settings.mjs` 分别选择 OpenAI、DeepSeek、Ollama 和自填兼容服务。检查模型切换、密钥清除、发送前预览与取消、错误脱敏、切回本地、退出和发送前再次离线。主动测试连接只用 `overview` 标签，停止等待后忽略迟到响应。首次使用建议仅展示候选项，用户点选后才在本地查看文件。
+- `node scripts/qa/assistant-archives.mjs` 用合成单端、双端 FASTQ 和两份序列名与长度相同、内容不同的 FASTA。核对 SHA-256 按需显示、单端 ZIP 逐字节回读、选择参考后生成 CRAM 与 CRAI 并用 samtools 验证。退出对话后检查原件和手动模式的双端草稿仍保留。
+- `node scripts/qa/assistant-reports.mjs` 用合成 BAM 和 FASTA 分别检查英文桌面和中文窄屏。先下载无个人质控的工作区摘要，再确认一次综合质控，核对四项子任务、深度分布图和手动下载的质控 PDF。追问复用同一工作流，解除关联后须重新选择。
+- `node scripts/qa/assistant-chain.mjs` 用一条中文指令串联双端 FASTQ 参考压缩、综合质控、图表与 PDF。分别确认压缩和质控，核对后一步使用刚登记的 CRAM 和同一份参考，再将图表和 PDF 数值与合成数据的预期结果比对。
+
+服务全程开启完全离线模式。前两项仅在浏览器中模拟可用的模型目录、操作规划和首次使用建议响应，使用合成密钥，不连接云端或本机 Ollama。无需配置真实密钥。这些检查不验证供应商可用性、实际模型输出或计费。后三项使用本地指令和真实本机任务，不调用模型。
 
 ## 交付清单与双端预选
 

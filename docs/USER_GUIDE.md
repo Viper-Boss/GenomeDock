@@ -10,6 +10,49 @@
 6. 任务中心选中任务，查看质量概览，点击「导出指标摘要」保存 JSON。缺失率只在样本统计齐全时显示，分母为记录数乘以样本数。原始 HTML 和本地输出可能含识别信息，请勿直接分享。
 7. 工具箱的「研究预览」展示本地 ClinVar 查询、亲子比对入口和手动人偶，不做诊断或亲缘判定。个人预测只在「遗传特征」另行授权后可用。
 
+## AI 接管模式
+
+启动后仍是手动工作台。点顶部「AI 接管模式」翻到[独立对话页](media/incremental/assistant-home.png)。返回时恢复原页面和滚动位置，开启系统的减少动态效果后会直接切换。对话只在当前页面保留。已提交任务可回任务中心查看。
+
+### 第一次使用
+
+1. 不用申请密钥。先在手动工作台登记文件，使用 CRAM 时导入准确的参考 FASTA。也可以直接进对话，点「帮我选下一步」。
+2. 输入短指令，按回车发送，按 Shift+回车换行。一次最多 500 个字符、六步操作。用选择框指定文件和参考，不要粘贴路径、序列、位点或密钥。
+3. 检查每个任务卡中的输入、参考、空间和输出位置，按提示确认。对话只能安排当前支持的操作。取消任务要在进度卡上再次确认，退出对话不会取消已提交任务。
+
+| 可以这样说 | 接下来会发生什么 |
+|---|---|
+| 刚拿到数据，先做什么？ | [建议卡](media/incremental/assistant-guidance.png)列出可选起点。也可问如何保留原件、节省空间、检查质量或整理结果。点选后才进入对应操作。 |
+| 计算 SHA-256 | 选择登记文件并确认读取。完成后主动展开摘要，和交付方给的可信值核对。 |
+| 打包测序仪原始目录 | 扫描后先看入选项和跳过的文件。ZIP 可选记录参考指纹，不能代替完整目录备份。 |
+| 把双端 FASTQ 压缩为 CRAM，再做综合质控，画图出 PDF | 指定两端、正确参考和输出，确认归档。新 CRAM 和索引通过后，检查第二张卡带入的 CRAM 与参考，再确认质控。不要删除原件或 FASTA。 |
+| 我的平均深度是多少？再画一张图 | 查看所选质控的实测结果。可切换深度分布和分序列覆盖。当前没有选中报告时，先按时间和编号选择。 |
+| 生成 PDF 报告 | 先预览。点击「下载质控 PDF」时才保存。没有可用质控时可能显示工作区汇总，汇总不含个人质控结果。 |
+| 查看任务进度 | 列出本地任务。状态不确定时先核实任务中心，避免重复创建。 |
+
+[合成样例的追问和图表](media/incremental/assistant-followup.png) · [窄屏 PDF 下载](media/incremental/assistant-pdf-mobile.png)。输入框上方的「当前质控」标记用于下一次追问。点 × 取消关联后再选另一份。图中的数值只属于合成输入。综合报告展示测量结果和局限，不能诊断疾病。
+
+### 设置自己的 API
+
+入口在[系统设置 → AI 与 API](media/incremental/assistant-entry.png)的「进入对话并配置 API」，也可直接点对话页右上角或输入框下方的引擎名称。软件不附带模型账户或密钥。只用本地指令时可跳过以下步骤。
+
+1. 如需调用模型，请先到「系统设置 → 隐私与统计」核对联网状态。完全离线会阻止模型请求，包括 Ollama。离开完全离线模式不会自行开启匿名统计。NAS 使用云端密钥前应通过可信的 HTTPS 访问。
+2. 在对话设置中选择下表的一项。查看[自定义服务示例](media/incremental/assistant-custom.png)时请注意，截图使用占位地址，无法直接调用。
+3. 先核对服务地址和模型，再在密码框填入对应密钥。换地址、模型或供应商后需重填。点「使用此引擎」只选择本次配置，不会自动请求模型。
+4. 可选「测试连接」。它会用固定的 `overview` 标签发起一次真实请求，可能收费，不查询你的工作区。失败时检查模型是否可用、地址是否正确、密钥权限与 JSON 输出支持。停止等待不会撤回已送达的请求。
+5. 普通命令由本地规则识别，模型只复核固定标签和调整独立展示项的顺序。推荐会提交一个固定目标及候选项，从中选出一至三项。发送前可查看确切目标、模型和标签，选择「发送这些标签」「本次用本地指令」或「取消」。模型无权选择样本或直接运行工具。
+6. 点引擎名称后选「断开」可清除配置。新建对话、返回手动、注销、离开页面或检测到离线、服务连接中断也会清除密钥。已保存的报告由自己保管。参见[隐私政策](PRIVACY.md#对话与自填-api)。
+
+| 选项 | 需要提供 |
+|---|---|
+| 本地指令 | 无需模型、密钥或外网。遇到不支持的问题，可以点输入框下方的问号查看指令。 |
+| OpenAI | 自己账户的 API 密钥及可用模型权限。使用 [Responses 结构化输出](https://developers.openai.com/api/docs/guides/structured-outputs/)，当前模板为 [gpt-5.4-mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini)。 |
+| DeepSeek | 自己的密钥。使用 [Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion/) 和 [deepseek-flash](https://api-docs.deepseek.com/quick_start/pricing/)。 |
+| Ollama | 先在运行 GenomeDock 服务的主机或容器中准备好 [Ollama Chat](https://docs.ollama.com/api/chat) 和下拉框中的本地模型。固定访问该环境的 `127.0.0.1:11434`，不需要密钥。 |
+| 自定义 API | 支持 Chat Completions 和 JSON 输出的公网 HTTPS 服务，限 443 端口。填写服务商指定的前缀（必要时带 `/v1`）或完整的 `/chat/completions` 端点、模型 ID 和专用密钥。不要在地址中放密钥、参数或私人信息。 |
+
+**English.** Start with **AI autopilot → Set up API**, or open **Settings → AI & API**. Local commands work with full offline mode enabled. To opt into a provider, check **Privacy & stats**, enter your own credentials and review the destination. A connection test sends a single `overview` label and may cost money. Try “Where do I start?” or “Run QC, show a chart and prepare a PDF”. You must choose the inputs, confirm each job and explicitly save a report. The app recognizes a limited vocabulary locally. Only fixed labels, an optional goal, model settings and fixed instructions reach the configured model. Closing the chat drops the temporary key.
+
 ## 测序归档与参考压缩
 
 **第一次备份，先看交付文件的后缀。** 首次向导的[引擎检查](media/incremental/first-tools-zh.png)会显示本地工具状态。只打包 ZIP 无需安装比对工具或下载参考。向导最后在「完成后打开」选归档页面，点「开始使用」。以后从「格式转换」进入。
