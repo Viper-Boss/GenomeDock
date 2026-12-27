@@ -87,6 +87,7 @@ export async function connect(
   step,
   language = 'en',
   password = randomBytes(24).toString('hex'),
+  { firstRun = false } = {},
 ) {
   step('server start')
   // Avoid holding a Windows build artifact open. Unix temp volumes may be noexec.
@@ -151,7 +152,8 @@ export async function connect(
   }
   step('offline setup')
   await api('/auth/setup', { username: 'admin', password })
-  await api('/onboarding', { usage_stats_enabled: false, theme: 'light', language })
+  if (firstRun) await api('/settings/general', { theme: 'light', language }, 'PUT')
+  else await api('/onboarding', { usage_stats_enabled: false, theme: 'light', language })
   await api('/settings/offline', { enabled: true }, 'PUT')
   const status = await api('/usage-stats')
   assert.equal(status.enabled, false)
