@@ -19,6 +19,8 @@ async function main() {
   const { ctx, api, base, externalRequests } = await connect(session, {}, step, 'en', secret)
   const first = await ctx.newPage()
   const second = await ctx.newPage()
+  // The first tab must still exercise actual SSE expiry without a channel.
+  await first.addInitScript(() => Object.defineProperty(window, 'BroadcastChannel', { value: undefined }))
   const tabs = [first, second]
   const eventsURL = base + '/api/v1/events'
   const loginURL = base + '/login'
@@ -31,7 +33,7 @@ async function main() {
   let errors = 0
   const attempts = [0, 0],
     unauthorized = [0, 0]
-  for (const [i, page] of tabs.entries()) {
+  function observe(page, i) {
     page.setDefaultTimeout(12000)
     page.on('pageerror', () => errors++)
     page.on('request', (req) => {
@@ -41,6 +43,7 @@ async function main() {
       if (res.status() === 401) unauthorized[i]++
     })
   }
+  tabs.forEach(observe)
   const ready = async (page, path) => {
     await Promise.all([
       page.waitForResponse((r) => r.url() === eventsURL && r.status() === 200),
@@ -128,21 +131,106 @@ async function main() {
     'PASS logout cleared both workspaces and notifications in ' + elapsed + ' ms without a reconnect loop',
   )
   step('sign in again and reopen the event stream')
-  await first.locator('#username').fill('admin')
-  await first.locator('#password').fill(secret)
-  const [login] = await Promise.all([
-    first.waitForResponse(base + '/api/v1/auth/login'),
-    first.waitForResponse((r) => r.url() === eventsURL && r.status() === 200),
-    first.locator('form button.primary').click(),
-  ])
-  assert.equal(login.status(), 200)
-  await first.locator('#workspace-nav a[href="/files"]').click()
-  await fileVisible(first)
+  async function loginAgain(page) {
+    await page.locator('#username').fill('admin')
+    await page.locator('#password').fill(secret)
+    const [login] = await Promise.all([
+      page.waitForResponse(base + '/api/v1/auth/login'),
+      page.waitForResponse((r) => r.url() === eventsURL && r.status() === 200),
+      page.locator('form button.primary').click(),
+    ])
+    assert.equal(login.status(), 200)
+    await page.locator('#workspace-nav a[href="/files"]').click()
+    await fileVisible(page)
+  }
+  await loginAgain(first)
   assert.equal((await api('/auth/status')).authenticated, true)
   assert.equal((await api('/account/sessions')).length, 1)
   assert.equal(attempts[0], stopped[0] + 1)
+  console.log('PASS original password signs in again with a single event stream')
+  await first.close()
+  await second.close()
+
+  step('fast re-login with an idle private draft')
+  const idle = await ctx.newPage()
+  const active = await ctx.newPage()
+  attempts.fill(0)
+  unauthorized.fill(0)
+  observe(idle, 0)
+  observe(active, 1)
+  let idleProbes = 0
+  idle.on('request', (req) => {
+    if (req.url() === base + '/api/v1/auth/status') idleProbes++
+  })
+  // Hold the real same-origin message until the new cookie is installed,
+  // as can happen when a background tab's event queue is delayed.
+  await idle.addInitScript(() => {
+    const held = []
+    window.BroadcastChannel = class extends BroadcastChannel {
+      constructor(name) {
+        super(name)
+        if (name === 'genomedock.logout.v1') {
+          this.addEventListener('message', (event) => {
+            event.stopImmediatePropagation()
+            const handle = this.onmessage
+            held.push(() => {
+              handle.call(this, event)
+              return event.data
+            })
+          })
+        }
+      }
+    }
+    window.heldLogout = () => held.length
+    window.releaseLogout = () => held.splice(0).map((run) => run())
+  })
+  await ready(idle, '/jobs')
+  await idle.locator('#workspace-nav a[href="/files"]').click()
+  await fileVisible(idle)
+  await idle.locator('.page-head button.primary').click()
+  await idle.locator('#picker-path').fill(join(session.pub, 'private-draft.vcf'))
+  const probes = idleProbes
+  await ready(active, '/files')
+  await active.bringToFront()
+  // If the server closes the old stream mid-login, defer the idle tab's
+  // reconnect until its new cookie is set. This case must not rely on a 401.
+  let resume
+  const renewed = new Promise((resolve) => {
+    resume = resolve
+  })
+  await idle.route(eventsURL, async (route) => {
+    await renewed
+    await route.continue()
+  })
+  await active.locator('.topbar .user button').click()
+  await signedOut(active, 4000)
+  await loginAgain(active)
+  resume()
+  assert.equal((await api('/auth/status')).authenticated, true)
+  step('deliver prior logout without allowing stale drafts or automatic login')
+  await idle.waitForFunction(() => window.heldLogout() > 0)
+  assert.equal(await idle.locator('#picker-path').count(), 1)
+  assert.deepEqual(await idle.evaluate(() => window.releaseLogout()), ['signed-out'])
+  await signedOut(idle, 4000)
+  assert.equal(await idle.locator('#picker-path').count(), 0)
+  assert.equal(unauthorized[0], 0)
+  assert.equal(idleProbes, probes)
+  const idleStreams = attempts[0]
+  // A fresh shared cookie must not reopen the locked tab via history either.
+  step('back navigation stays on login despite the new cookie')
+  await idle.goBack({ waitUntil: 'domcontentloaded' })
+  await idle.waitForURL(loginURL, { waitUntil: 'commit', timeout: 4000 })
+  await signedOut(idle, 4000)
+  assert.equal(idleProbes, probes)
+  assert.equal(attempts[0], idleStreams)
+  assert.equal(active.url(), base + '/files')
+  await fileVisible(active)
+  step('the old tab can sign in deliberately')
+  await loginAgain(idle)
+  assert.equal(attempts[0], idleStreams + 1)
+  await fileVisible(active)
   assert.equal(errors, 0)
   assert.equal(externalRequests(), 0)
-  console.log('PASS original password signs in again with a single event stream')
+  console.log('PASS fast re-login locks the prior tab until explicit login and preserves the new workspace')
 }
 await run('session-close', main, () => stage)

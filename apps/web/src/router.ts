@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createRouter, createWebHistory } from 'vue-router'
-import { invalidateSession, onUnauthorized } from './api/client'
+import { invalidateSession, onUnauthorized, requiresSignIn } from './api/client'
 import { useApp } from './stores/app'
 import { useLive } from './stores/live'
 
@@ -48,18 +48,22 @@ router.beforeEach(async (to) => {
     endSession()
     return true
   }
+  if (requiresSignIn()) return '/login'
   const current = revision
   try {
     const a = app.auth ?? (await app.loadAuth())
-    if (current !== revision || !a?.authenticated) return '/login'
+    if (current !== revision) return false
+    if (!a?.authenticated) return '/login'
     if (!loaded) {
       await app.loadAfterLogin()
-      if (current !== revision || !app.auth?.authenticated) return '/login'
+      if (current !== revision) return false
+      if (!app.auth?.authenticated) return '/login'
       useLive().start()
       loaded = true
     }
   } catch {
-    if (current !== revision || !app.auth?.authenticated) return '/login'
+    if (current !== revision) return false
+    if (!app.auth?.authenticated) return '/login'
     // Permit the current authenticated workspace to show its offline state.
     useLive().start()
     return true

@@ -20,14 +20,74 @@ let token: string | null = null
 let ready: Promise<void> | null = null
 const unauthorizedHandlers = new Set<() => void>()
 let sessionEpoch = 0
+let session = new AbortController()
+let channel: BroadcastChannel | undefined
+let signedOut = false
+let serverSession = false
+
+// A different tab can obtain a fresh cookie before our next SSE reconnect.
+// Keep this tab locked until its own successful login. Never send cookies,
+// account details, filenames or session identifiers between tabs.
+export function requiresSignIn() {
+  return signedOut
+}
+
+function watchSignOut() {
+  serverSession = true
+  if (channel || typeof window.BroadcastChannel !== 'function') return
+  try {
+    const current = new window.BroadcastChannel('genomedock.logout.v1')
+    channel = current
+    current.onmessage = ({ data }) => {
+      if (channel !== current || data !== 'signed-out') return
+      signedOut = true
+      invalidateSession()
+      unauthorized()
+    }
+  } catch {
+    // A browser may disable same-origin channels. HTTP and SSE still enforce 401.
+  }
+}
+
+function authResult(method: string, path: string, data: unknown) {
+  if (isTauri() || !path.startsWith('/api/v1/auth/') || !data || typeof data !== 'object') return
+  const reply = data as { ok?: boolean; authenticated?: boolean; mode?: string }
+  if (method === 'GET' && path === '/api/v1/auth/status' && reply.mode === 'server' && reply.authenticated === true) {
+    watchSignOut()
+  } else if (method === 'POST' && reply.ok === true) {
+    if (path === '/api/v1/auth/logout') {
+      signedOut = true
+      try {
+        channel?.postMessage('signed-out')
+      } catch {
+        // Even if the notification fails, the server has ended this session.
+      }
+      invalidateSession()
+    } else if (path === '/api/v1/auth/login' || path === '/api/v1/auth/setup') {
+      // Close the previous channel, discarding any delayed signal for an old login.
+      invalidateSession()
+      signedOut = false
+      watchSignOut()
+    }
+  }
+}
 
 // Ignore both successes and errors from an older browser session.
 export function invalidateSession() {
   sessionEpoch++
+  serverSession = false
+  if (channel) {
+    channel.onmessage = null
+    channel.close()
+    channel = undefined
+  }
+  const previous = session
+  session = new AbortController()
+  previous.abort()
 }
 
-function checkSession(epoch: number) {
-  if (sessionEpoch !== epoch) {
+function checkSession(epoch: number, login = false) {
+  if (sessionEpoch !== epoch || (signedOut && !login)) {
     throw new ApiError(401, {
       code: 'SESSION_ENDED',
       message_zh: '会话已结束',
@@ -38,6 +98,9 @@ function checkSession(epoch: number) {
 }
 
 function unauthorized() {
+  // A 401 can arrive just before the tab's logout notification. The stale
+  // page must not immediately authenticate itself using a replacement cookie.
+  if (serverSession) signedOut = true
   unauthorizedHandlers.forEach((handler) => handler())
 }
 
@@ -68,32 +131,44 @@ function headers(json: boolean): Record<string, string> {
 
 export async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const epoch = sessionEpoch
+  const login = method === 'POST' && (path === '/api/v1/auth/login' || path === '/api/v1/auth/setup')
   await init()
-  checkSession(epoch)
+  checkSession(epoch, login)
   let res: Response
   let text = ''
 
+  // Respect a component's own cancel button and cancel even unowned requests
+  // on logout. Older WebViews do not implement AbortSignal.any.
+  const owner = session.signal
+  const controller = new AbortController()
+  const cancel = () => controller.abort()
+  owner.addEventListener('abort', cancel)
+  signal?.addEventListener('abort', cancel)
+  if (signal?.aborted) cancel()
   try {
     res = await fetch(base + path, {
       method,
-      signal,
+      signal: controller.signal,
       headers: headers(body !== undefined),
       body: body === undefined ? undefined : JSON.stringify(body),
       credentials: 'same-origin',
     })
-    checkSession(epoch)
+    checkSession(epoch, login)
     if (res.status === 401 && !path.startsWith('/api/v1/auth/')) unauthorized()
     text = await res.text()
   } catch {
-    checkSession(epoch)
+    checkSession(epoch, login)
     throw new ApiError(0, {
       code: 'OFFLINE',
       message_zh: '无法连接到 GenomeDock 服务',
       message_en: 'Cannot reach the GenomeDock service',
       retryable: true,
     })
+  } finally {
+    signal?.removeEventListener('abort', cancel)
+    owner.removeEventListener('abort', cancel)
   }
-  checkSession(epoch)
+  checkSession(epoch, login)
   let data: unknown = null
   if (text) {
     try {
@@ -116,6 +191,7 @@ export async function request<T>(method: string, path: string, body?: unknown, s
       ? data as ApiErrorBody
       : { code: 'HTTP_' + res.status, message_zh: '请求失败', message_en: 'Request failed', retryable: true })
   }
+  authResult(method, path, data)
   return data as T
 }
 
@@ -127,10 +203,12 @@ export async function requestText(path: string): Promise<string> {
   try {
     res = await fetch(base + path, {
       method: 'GET',
+      signal: session.signal,
       headers: headers(false),
       credentials: 'same-origin',
     })
   } catch {
+    checkSession(epoch)
     throw new ApiError(0, {code: 'OFFLINE', message_zh: '无法加载报告内容', message_en: 'Failed to load report content', retryable: true})
   }
   checkSession(epoch)
@@ -143,7 +221,10 @@ export async function requestText(path: string): Promise<string> {
       retryable: false,
     })
   }
-  const text = await res.text()
+  const text = await res.text().catch((error) => {
+    checkSession(epoch)
+    throw error
+  })
   checkSession(epoch)
   return text
 }
@@ -168,9 +249,18 @@ export type ServerEvent = { type: string; data: any }
 
 /** Server-sent events over fetch (so the bearer token can be sent). */
 export function subscribeEvents(onEvent: (e: ServerEvent) => void, onState?: (connected: boolean) => void): () => void {
+  if (signedOut) return () => {}
   let stopped = false
   let wake: (() => void) | undefined
   let ctrl: AbortController | null = null
+  const owner = session.signal
+  const stop = () => {
+    stopped = true
+    owner.removeEventListener('abort', stop)
+    ctrl?.abort()
+    wake?.()
+  }
+  owner.addEventListener('abort', stop)
   let delay = 1000
   const loop = async () => {
     await init()
@@ -180,7 +270,7 @@ export function subscribeEvents(onEvent: (e: ServerEvent) => void, onState?: (co
         const res = await fetch(base + '/api/v1/events', { headers: headers(false), credentials: 'same-origin', signal: ctrl.signal })
         if (stopped) return
         if (res.status === 401) {
-          stopped = true
+          stop()
           onState?.(false)
           unauthorized()
           return
@@ -232,11 +322,7 @@ export function subscribeEvents(onEvent: (e: ServerEvent) => void, onState?: (co
     }
   }
   loop()
-  return () => {
-    stopped = true
-    ctrl?.abort()
-    wake?.()
-  }
+  return stop
 }
 
 let seq = 0
