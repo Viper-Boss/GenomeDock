@@ -18,6 +18,7 @@ export class ApiError extends Error {
 let base = ''
 let token: string | null = null
 let ready: Promise<void> | null = null
+let desktopGeneration = 0
 const unauthorizedHandlers = new Set<() => void>()
 let sessionEpoch = 0
 let session = new AbortController()
@@ -109,16 +110,68 @@ export function onUnauthorized(fn: () => void) {
   return () => unauthorizedHandlers.delete(fn)
 }
 
-export function init(): Promise<void> {
-  if (!ready) {
-    ready = (async () => {
-      if (isTauri()) {
-        const info = await backendInfo()
-        base = info.base_url
-        token = info.token
-      }
-    })()
+// The desktop reconnect page ends the old session first. Never reset the
+// browser's signed-out state, or replay a request made on the old connection.
+export function resetDesktopConnection(): void {
+  if (!isTauri()) return
+  desktopGeneration++
+  ready = null
+  base = ''
+  token = null
+}
+
+// The WebView may start before Tauri has registered the local backend.
+// Retry only this read-only IPC call, never a fetch or a submitted job.
+async function initDesktop(generation: number) {
+  const deadline = performance.now() + 4000
+  for (const delay of [0, 100, 200, 400, 800, 1600]) {
+    if (generation !== desktopGeneration || performance.now() + delay >= deadline) break
+    if (delay) await new Promise<void>((resolve) => setTimeout(resolve, delay))
+    const remaining = deadline - performance.now()
+    if (generation !== desktopGeneration || remaining <= 0) break
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let info: Awaited<ReturnType<typeof backendInfo>> | null
+    try {
+      info = await Promise.race([
+        backendInfo(),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), remaining)
+        }),
+      ])
+    } catch {
+      continue
+    } finally {
+      clearTimeout(timer)
+    }
+    // Match the shell's exact origin and token. A late IPC reply cannot
+    // replace the credentials of a subsequent, successful initialization.
+    if (generation !== desktopGeneration || performance.now() >= deadline) break
+    if (typeof info?.base_url !== 'string' || typeof info.token !== 'string') break
+    const port = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(info.base_url)?.[1]
+    if (!port || Number(port) > 65535 || !/^[a-f0-9]{64}$/.test(info.token)) break
+    base = info.base_url
+    token = info.token
+    return
   }
+  throw new ApiError(0, {
+    code: 'DESKTOP_INIT',
+    message_zh: '桌面本地服务尚未就绪，请稍后重试。',
+    message_en: 'The local desktop service is not ready. Please try again shortly.',
+    retryable: true,
+  })
+}
+
+export function init(): Promise<void> {
+  if (ready) return ready
+  if (!isTauri()) {
+    ready = Promise.resolve()
+    return ready
+  }
+  const generation = desktopGeneration
+  ready = initDesktop(generation).catch((error) => {
+    if (generation === desktopGeneration) ready = null
+    throw error
+  })
   return ready
 }
 
@@ -263,7 +316,15 @@ export function subscribeEvents(onEvent: (e: ServerEvent) => void, onState?: (co
   owner.addEventListener('abort', stop)
   let delay = 1000
   const loop = async () => {
-    await init()
+    try {
+      await init()
+    } catch {
+      if (!stopped) {
+        stop()
+        onState?.(false)
+      }
+      return
+    }
     while (!stopped) {
       ctrl = new AbortController()
       try {
