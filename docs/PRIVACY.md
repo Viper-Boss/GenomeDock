@@ -5,6 +5,22 @@
 GenomeDock 是在**你自己的电脑或 NAS 上**运行的开源软件，NAS 登录账号保存在本地，项目方不运营基因数据服务器。
 项目维护者收不到、也存不下你的任何数据。本页列出软件会进行的**全部**联网行为。
 
+## 对话与自填 API
+
+**默认只使用本地指令。** 打开对话、填写设置和选择「使用此引擎」不会联系模型。GenomeDock 不附带供应商密钥，不运营模型中转服务。对话原文由页面内的规则解析。文件、路径、样本、参考、任务编号、质控数值、图表和报告不发给模型。请勿在聊天框、服务地址或模型名称中输入密钥或任何个人资料。
+
+| 你选的操作 | 本机或自管 NAS 会做什么 |
+|---|---|
+| 测试连接 | 通过所选接口用固定的 `overview` 标签检查返回格式，不读取工作区。可能产生费用。 |
+| 发送这些标签 | 先显示目标、模型和精确标签。确认后发送这些标签和固定的规划指令、模型参数。请求推荐时还会发送一个固定目标及对应备选项。标签可能反映使用了哪类功能。 |
+| 本次用本地指令 | 直接按本地规则处理，不用供应商接口。推荐卡只有在点选后才会打开对应的本地操作。 |
+| 断开、重置或退出 | 应用清除临时配置。重置或退出还会清除当前对话。已经提交的任务、任务记录及另存的 PDF 不随对话删除。 |
+
+- 云端接口为 `api.openai.com`、`api.deepseek.com` 或用户自行指定的公网 HTTPS 域名。请求从 GenomeDock **服务端**发出。解析域名会经过服务主机的 DNS。服务端能读取本次请求中的密钥，使用 Bearer 认证转交所选供应商。对方可见其收到的请求、请求账户、源 IP 和时间，可能计费或留存。OpenAI 请求设置 `store: false`，各供应商的实际留存仍取决于其政策。仅向自己信任的目标提供专用密钥。
+- Ollama 使用服务端回环地址 `127.0.0.1:11434`，不提交密钥，不自动拉取模型。请单独管理本机 Ollama 进程的网络设置。完全离线会阻止全部模型调用，包括 Ollama 和测试连接。关闭完全离线不会自动启用模型。已经送达的请求无法撤回。
+- 当前对话和模型配置只存于页面内存，不写入应用设置、浏览器存储、任务日志或诊断包。切换供应商、地址或模型后需重填密钥。退出对话、新建对话、注销、离开页面、检测到离线或服务连接中断时，应用丢弃临时密钥。页面清理无法保证物理内存立即擦除，也不能清除外部副本。
+- 使用自管 NAS 时请选择可信 HTTPS 并关闭代理、调试工具和监控系统的请求体日志。浏览器扩展、密码管理器、截图、系统剪贴板和下载目录由用户管理。系统文件选择器、用户主动执行的任务以及本地 PDF 仍可涉及敏感信息。详见[安全边界](SECURITY.md#对话模式)。
+
 ## 测序归档与副本复查 · 开发预览
 
 这些操作由当前电脑或自管 NAS 执行，不向项目方或第三方交付样本。请先检查所选路径指向的实际设备，映射盘、挂载盘、同步目录和操作系统备份可能通过网络复制文件。完全离线模式无法控制这些系统服务。
@@ -66,7 +82,7 @@ My genome uses the local service and local ClinVar snapshots. Supplier checksums
 
 Desktop preview builds with `offline-first` start offline with usage statistics disabled on a fresh setup. Existing offline choices and completed setups are respected. This default does not apply to standard builds or NAS installations.
 
-在首次向导或设置中开启，范围为整个服务。开关持久保存。切换成功后停用 aria2、NKN 签到、节点发现和查询，禁止新下载、远程文件大小查询、迅雷交接、工具安装及 SnpEff 任务。若请求尚未结束会拒绝切换。回到联网模式需另行恢复下载或开启统计。
+在首次向导或设置中开启，范围为整个服务。开关持久保存。切换成功后停用 aria2、NKN 签到、节点发现和查询，禁止新下载、远程文件大小查询、迅雷交接、工具安装、模型连接测试与规划请求及 SnpEff 任务。若请求尚未结束会拒绝切换。回到联网模式需另行恢复下载或开启统计。
 
 本地服务、浏览器和已挂载的 NAS 目录仍须可用。没有系统防火墙或第三方进程强制隔离。未验证任意外部二进制、系统 DNS 或网络共享的全部行为。严格隔离场景请同时配置主机或容器网络。报告预览与页面导出仅保留静态内容，禁止脚本和外部资源。原始报告、索引、参考缓存、任务数据库与输出目录可能含路径、样本名或遗传数据。请限制本地访问权限。复制诊断信息仅包含任务类型、状态、错误代码和应用版本，即使旧任务记录有路径也不会复制。指标摘要不导出文件名或路径，仍应视为私人数据。
 
@@ -98,6 +114,7 @@ Desktop preview builds with `offline-first` start offline with usage statistics 
 
 | 行为 | 连接对象 | 说明 |
 |---|---|---|
+| 对话模型连接测试或规划（开发预览） | 选定的 OpenAI、DeepSeek、自填公网 HTTPS 域名或本机 Ollama | 仅在用户主动测试或确认发送后调用。目标、内容和清除方式见[对话与自填 API](#对话与自填-api)。 |
 | 下载身高研究模型 | ftp.ebi.ac.uk | 仅在同意条款并点击下载后通过 HTTPS 取得指定版本。对方可见 IP、时间和模型编号。不携带档案、文件名、基因型或得分。离线模式仅用校验通过的缓存。 |
 | 下载 GD110 重组图谱 | bochet.gcc.biostat.washington.edu | 仅主动点击时用 HTTPS 下载固定版本。对方可见 IP、时间和图谱版本。不会发送队列、汇总表、分型或路径。完全离线时禁止联网，仅复用校验过的 110 个遗传坐标。 |
 | 下载或更新 GENCODE | ftp.ebi.ac.uk | 仅在主动下载或重试时通过 HTTPS 访问固定版本的公开 GTF，可能发送续传字节范围。对方可见 IP、时间和公开版本。完全离线时禁止，查询推荐版在本机完成。不会传送基因名、样本、序列、路径或查询区间。 |
@@ -136,6 +153,8 @@ The offline preview stops application downloads and NKN, blocks remote reference
 GenomeDock runs entirely on your own computer or NAS. NAS accounts stay local. There are no servers operated by the
 project; the maintainers never receive your data.
 
+- **Optional model APIs.** No key is bundled. The app recognizes commands locally. A connection test uses the fixed `overview` label. After review, your own GenomeDock server can send fixed labels, an optional goal and menu, model settings and fixed instructions to OpenAI, DeepSeek, a public HTTPS provider you configure, or Ollama on the server's loopback interface. No chat text, filenames, paths, samples, references or results go to the model. Labels can disclose the kind of action requested.
+- A cloud provider receives your credential, IP address and request time, and may charge or retain records. Only trust a NAS you control, with HTTPS and request logging disabled. The application keeps keys in memory for the current chat. Disconnecting, leaving, resetting, signing out or detecting offline mode drops the key. This cannot recall requests or remove third-party copies. Full offline mode also blocks tests and Ollama. Submitted tasks and saved reports survive chat cleanup.
 - **Genome data** (CRAM/BAM/VCF/FASTQ/FASTA) is processed locally and is **never uploaded or shared over BitTorrent**.
 - **Anonymous usage statistics (NKN) — opt-in for new users.** A random NKN key pair is generated
   locally at first start. After the first-run wizard, at most once every 24 hours the app sends three zero-fee

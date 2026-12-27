@@ -15,7 +15,7 @@ use axum::Json;
 use futures_util::Stream;
 use genome_core::{AppError, ErrorCode};
 use genome_service::settings::*;
-use genome_service::{dashboard, downloads, files, jobs, references, reports, tools, usage, workflows};
+use genome_service::{assistant, dashboard, downloads, files, jobs, references, reports, tools, usage, workflows};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::convert::Infallible;
@@ -58,6 +58,40 @@ pub async fn health(State(s): State<ApiState>) -> Json<Value> {
 
 pub async fn about(State(s): State<ApiState>) -> ApiResult<genome_service::About> {
     Ok(Json(s.app.about().await?))
+}
+
+pub async fn assistant_providers(State(s): State<ApiState>) -> Json<Value> {
+    Json(assistant::providers(&s.app))
+}
+
+pub async fn assistant_plan(State(s): State<ApiState>, req: Request) -> Response {
+    use axum::extract::FromRequest;
+    // No parameters in URLs. Deserialize privately: even extractor diagnostics
+    // must never contain credentials, rejected input or unknown field names.
+    let invalid = AppError::new(ErrorCode::InvalidInput);
+    let json = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"));
+    if !json || req.uri().query().is_some() {
+        return ApiError(invalid).into_response();
+    }
+    let bytes = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        axum::body::Bytes::from_request(req, &s),
+    )
+    .await;
+    match bytes {
+        Ok(Ok(body)) => assistant::plan(&s.app, &body)
+            .await
+            .map(Json)
+            .map_err(ApiError)
+            .into_response(),
+        Ok(Err(rejection)) => (rejection.status(), Json(invalid)).into_response(),
+        Err(_) => ApiError(invalid).into_response(),
+    }
 }
 
 // ------------------------------------------------------------------ auth

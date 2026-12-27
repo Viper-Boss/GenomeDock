@@ -8,6 +8,58 @@
 
 桌面版用 `Authorization: Bearer <token>`，NAS 版用 Cookie `gd_session`。POST、PUT、PATCH、DELETE 均带 `X-GenomeDock: 1`，包括只读 POST。NAS 浏览器请求的 Origin 主机和端口须与 Host 一致。除根路径 `/health` 和 `/api/v1/auth/` 下的接口外，业务接口均需认证。遵守 `Cache-Control: private, no-store`，不要记录含文件名、路径、位点或档案信息的请求和响应。
 
+## 对话规划与推荐
+
+对话默认使用本地规则。GenomeDock 不附带模型密钥。以下两个接口都要登录，规划请求还需 `X-GenomeDock: 1`。浏览器只调用当前 GenomeDock 服务，由服务访问所选供应商。密钥和联网限制见[对话模式的安全边界](SECURITY.md#对话模式)。
+
+### 供应商与模型
+
+`GET /assistant/providers` 返回 `{providers:[{id,models,requires_key,endpoint}],custom_available,offline}`。这是一份本地配置清单，不查询供应商，不证明模型已安装、密钥有效或账户有余额。完全离线时仍可读清单，所有模型请求均被阻止。
+
+| `provider` | `model` | 目标 | `api_key` |
+|---|---|---|---|
+| `openai` | `gpt-5.4-mini` | `https://api.openai.com/v1/responses` | 用户提供 |
+| `deepseek` | `deepseek-flash` | `https://api.deepseek.com/chat/completions` | 用户提供 |
+| `ollama` | `qwen3:4b`、`qwen3:8b`、`llama3.2:3b` | `http://127.0.0.1:11434/api/chat` | 省略 |
+| `custom` | 用户填写 | 支持 JSON 输出的 OpenAI Chat Completions 兼容服务 | 用户提供 |
+
+前三项来自 `providers`。仅当 `custom_available=true` 时可另选 `custom`，没有默认地址。密钥只放在本次请求体的 `api_key`，限 1–512 个 ASCII 字母、数字、点、下划线或短横线。桌面端的请求头仍使用 GenomeDock 自己的令牌。
+
+仅 `custom` 要求并接受 `base_url`。可填 `https://example.org/v1` 或完整的 `https://example.org/v1/chat/completions`。服务去掉末尾斜杠，按需补上 `/chat/completions`，不会代加 `/v1`。地址最多 512 个 ASCII 字符，限公网 HTTPS 域名、443 端口。路径段限字母、数字及 `._~-`，拒绝空段、`.`、`..`、转义、查询、片段和用户凭据。自定义模型名满足 `[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}`，按斜杠分段后不得包含空段、`.` 或 `..`。疑似误填密钥的地址或模型名会被拒绝。
+
+### 请求与结果
+
+`POST /assistant/plan` 使用 `application/json`，不带查询参数。提交一个 JSON 对象，只允许 `provider`、`model`、`signals` 及按需使用的 `api_key`、`base_url`、`goal`。可选字段不用时直接省略。不要提交对话原文、文件标识或工作区信息。示例使用已在服务端本机安装的 Ollama 模型。
+
+```json
+{"provider":"ollama","model":"qwen3:4b","signals":["files","jobs"]}
+```
+
+- `signals` 是有序数组，含 1–6 个互不重复的编码。服务端允许 `overview`、`files`、`jobs`、`sha256`、`quickcheck`、`reads_zip`、`reads_cram`、`instrument_zip`、`run_qc`、`qc_report`、`chart`、`pdf`、`help`、`unknown`。网页在本地处理帮助和无法识别的提问。
+- 不传 `goal` 时，响应示例为 `{"actions":["jobs","files"]}`。服务只返回本次标签的不重复子集，空数组表示无法规划。网页还要求完整保留所有步骤，任务和报告的位置不得改变。只有概览、文件列表和任务列表可以互换顺序。单步请求也需用户确认发送，不能增加新动作。
+- 传 `goal` 时，`signals` 必须与下表整行完全一致，包括顺序。响应如 `{"actions":["quickcheck","run_qc"]}`，包含 1–3 个不同的备选项，按推荐顺序显示。用户选中一项后才进入本地操作，列表不会依次执行。使用本地建议时直接显示菜单前三项，无需调用模型。
+
+| `goal` | 必须提交的 `signals` |
+|---|---|
+| `first_steps` | `["files","sha256","quickcheck","overview","run_qc"]` |
+| `preserve_files` | `["sha256","reads_zip","instrument_zip","files"]` |
+| `save_space` | `["overview","reads_cram","reads_zip","files"]` |
+| `inspect_quality` | `["quickcheck","run_qc","qc_report","chart"]` |
+| `present_results` | `["qc_report","chart","pdf","jobs"]` |
+
+例如，下列请求会返回 1–3 个检查质量的建议，不读取用户文件或创建任务。
+
+```json
+{"provider":"ollama","model":"qwen3:4b","goal":"inspect_quality","signals":["quickcheck","run_qc","qc_report","chart"]}
+```
+
+设置里的“测试连接”也调用本接口，操作列表固定为 `["overview"]`，要求返回同一标签，不查询工作区。测试可能计费。
+
+### 限制与错误
+
+- 请求体最多 4096 字节，读取限时 5 秒。每个服务实例同时只处理一次规划，含连接测试。规划总时限 25 秒，自定义 DNS 等待和建立连接各限 5 秒。上游非流式响应最多 64 KiB，其中模型返回的 JSON 文本最多 1024 字节。模型输出只允许 `actions` 字段，拒绝工具调用、多候选、截断、重复项和越界动作。
+- HTTP 413 或 422 `INVALID_INPUT` 表示请求过大或参数不合规。401 表示会话无效，403 `FORBIDDEN` 可由完全离线或请求来源检查引起。409 `IN_USE` 表示其他规划占用中，429 `RATE_LIMITED` 表示上游限流。其他上游错误、超时或无效结果返回 500 `ENGINE_FAILED`，不转发上游原文。不要自动重试。
+
 ## 文件检索和登记
 
 - `POST /files/search` 与 `GET /files` 共用筛选条件。请求体可为 `{}`，或传 `{"search":"run_1","format":"bam","reference":"matched","sort":"name","page":1,"page_size":50}`。按显示名作字面子串匹配，搜索词最多 4096 字节。`reference` 可选 `matched` 或 `unmatched`，`sort` 可选 `name` 升序或 `size` 降序，默认按登记时间倒序。返回 `{items,total,page,page_size}`，每页最多 200 项。
@@ -146,6 +198,8 @@
 | GET | `/auth/status` · POST `/auth/setup` · `/auth/login` · `/auth/logout` | 管理员账号（NAS） |
 | POST | `/account/password` · GET `/account/sessions` · DELETE `/account/sessions/{prefix}` | 账号安全 |
 | GET | `/dashboard` | 首页统计（全部为真实值） |
+| GET | `/assistant/providers` | 模型清单、自定义支持和离线状态 |
+| POST | `/assistant/plan` | [复核操作标签或推荐下一步](#对话规划与推荐)，不启动任务 |
 | GET | `/files?search=&format=&reference=matched\|unmatched&sort=&page=&page_size=` | 文件列表 |
 | POST | `/files/register` `{paths:[…]}` | 登记（零复制） |
 | GET | `/files/{id}` | 详情、参考匹配、候选资源 |

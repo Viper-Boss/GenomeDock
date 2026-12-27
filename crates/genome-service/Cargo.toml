@@ -21,7 +21,7 @@ tokio-util.workspace = true
 tracing.workspace = true
 chrono.workspace = true
 uuid.workspace = true
-sysinfo.workspace = true
+sysinfo = { workspace = true, features = ["network"] }
 reqwest.workspace = true
 flate2.workspace = true
 same-file.workspace = true

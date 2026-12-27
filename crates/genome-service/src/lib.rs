@@ -4,6 +4,7 @@
 //! GenomeDock service layer. Both the desktop (Tauri) and the NAS/server
 //! (Axum) front doors call into [`App`]; business rules live here once.
 
+pub mod assistant;
 pub mod chains;
 pub mod clinvar;
 pub mod config;
@@ -58,7 +59,8 @@ pub struct App {
     pub db: Db,
     pub policy: PathPolicy,
     pub(crate) workflow_tasks: std::sync::Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
-    pub(crate) network: RwLock<()>,
+    pub(crate) network: Arc<RwLock<()>>,
+    assistant_slot: Arc<tokio::sync::Mutex<()>>,
     offline: std::sync::atomic::AtomicBool,
     pub(crate) tool_lock: RwLock<()>,
     events: broadcast::Sender<Event>,
@@ -156,7 +158,8 @@ impl App {
         let app = Arc::new(App {
             policy,
             workflow_tasks: Default::default(),
-            network: RwLock::new(()),
+            network: Arc::new(RwLock::new(())),
+            assistant_slot: Arc::new(tokio::sync::Mutex::new(())),
             offline: std::sync::atomic::AtomicBool::new(offline),
             tool_lock: RwLock::new(()),
             events: tx,

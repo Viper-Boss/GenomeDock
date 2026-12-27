@@ -344,6 +344,103 @@ async fn reference_import_snapshots_and_events_are_private_but_retry_still_works
 }
 
 #[tokio::test]
+async fn assistant_requires_session_csrf_and_online_permission_even_for_local_models() {
+    const LIST: &str = "/api/v1/assistant/providers";
+    const PLAN: &str = "/api/v1/assistant/plan";
+    const PRIVATE: &str = "synthetic-credential";
+    let (r, _tmp, service) = test_app(true).await;
+    let get = |path: &str| Request::get(path).body(Body::empty()).unwrap();
+    assert_eq!(send(&r, get(LIST)).await.0, StatusCode::UNAUTHORIZED);
+    let raw = json!({"provider":"openai","model":"gpt-5.4-mini","api_key":PRIVATE,"signals":["sha256","run_qc"]});
+    let submit = |request: axum::http::request::Builder| request.body(Body::from(raw.to_string())).unwrap();
+    assert_eq!(
+        send(&r, submit(post(PLAN).header("x-genomedock", "1"))).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let setup = post("/api/v1/auth/setup")
+        .header("x-genomedock", "1")
+        .body(Body::from(r#"{"username":"admin","password":"correct-horse"}"#))
+        .unwrap();
+    let cookie = send(&r, setup).await.2.unwrap();
+    let session = cookie.split(';').next().unwrap();
+    let req = Request::get(LIST)
+        .header(header::COOKIE, session)
+        .body(Body::empty())
+        .unwrap();
+    let res = r.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-store");
+    let info: Value = serde_json::from_slice(&to_bytes(res.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(info["offline"], true);
+    assert_eq!(info["providers"].as_array().unwrap().len(), 3);
+    assert_eq!(info["custom_available"], true);
+    let get_plan = Request::get(PLAN)
+        .header(header::COOKIE, session)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&r, get_plan).await.0, StatusCode::METHOD_NOT_ALLOWED);
+    let authenticated = || post(PLAN).header(header::COOKIE, session);
+    assert_eq!(send(&r, submit(authenticated())).await.0, StatusCode::FORBIDDEN);
+    let valid = || authenticated().header("x-genomedock", "1");
+    let cross = submit(valid().header(header::ORIGIN, "https://invalid.example"));
+    assert!(send(&r, cross).await.1.contains("cross-origin"));
+    for p in info["providers"].as_array().unwrap() {
+        let mut data = json!({"provider":p["id"],"model":p["models"][0],"signals":["quickcheck"]});
+        if p["requires_key"] == true {
+            data["api_key"] = json!(PRIVATE);
+        }
+        let request = valid().body(Body::from(data.to_string())).unwrap();
+        let (status, error, _) = send(&r, request).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(error.contains("offline"));
+        assert!(!error.contains(PRIVATE));
+    }
+    let mut custom = json!({"provider":"custom","model":"demo/version:1","base_url":"https://api.example.org/v1",
+        "api_key":PRIVATE,"signals":["help"]});
+    let build_custom = |body: &Value| valid().body(Body::from(body.to_string())).unwrap();
+    let (status, error, _) = send(&r, build_custom(&custom)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(error.contains("offline"));
+    assert!(!error.contains(PRIVATE) && !error.contains("api.example.org"));
+    custom["base_url"] = json!("https://127.0.0.1/v1");
+    for (request, expected) in [
+        (build_custom(&custom), StatusCode::UNPROCESSABLE_ENTITY),
+        (
+            valid()
+                .body(Body::from(format!(r#"{{"{PRIVATE}":"rejected"}}"#)))
+                .unwrap(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            valid().body(Body::from(PRIVATE.repeat(256))).unwrap(),
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ),
+        (
+            submit(
+                post(&format!("{PLAN}?key={PRIVATE}"))
+                    .header(header::COOKIE, session)
+                    .header("x-genomedock", "1"),
+            ),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            submit(
+                Request::post(PLAN)
+                    .header(header::COOKIE, session)
+                    .header("x-genomedock", "1"),
+            ),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        let (status, error, _) = send(&r, request).await;
+        assert_eq!(status, expected);
+        assert!(!error.contains(PRIVATE));
+        assert_eq!(serde_json::from_str::<Value>(&error).unwrap()["code"], "INVALID_INPUT");
+    }
+    service.stop().await;
+}
+
+#[tokio::test]
 async fn manual_reprobe_conflicts_and_cancelled_request_leaves_no_partial_cache() {
     let (r, _tmp, app) = test_app(true).await;
     let setup = post("/api/v1/auth/setup")
