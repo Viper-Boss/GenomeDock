@@ -114,6 +114,8 @@ pub async fn contigs(app: &App, id: &str) -> AppResult<Value> {
     Ok(json!({"sample_scope":scope,"sequences":sequences}))
 }
 
+const MAX_REGION_BASES: usize = 20_000;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Region {
@@ -129,7 +131,7 @@ impl Region {
         if !safe_name(&self.chrom)
             || self.start == 0
             || self.end < self.start
-            || self.end - self.start >= 20_000
+            || self.end - self.start >= MAX_REGION_BASES as u64
             || self.end > u32::MAX as u64
             || !(1..=1000).contains(&self.threshold)
         {
@@ -331,6 +333,8 @@ async fn inspect_region(app: &App, id: &str, q: Region) -> AppResult<Value> {
 }
 
 fn summarize(q: &Region, raw: &[u8]) -> AppResult<Value> {
+    // The parser must be safe independently of the HTTP handler and tool launch.
+    q.validate()?;
     let failed = || {
         AppError::new(ErrorCode::EngineFailed).with_messages(
             "逐位点深度数据不完整，请检查文件和索引",
@@ -338,7 +342,8 @@ fn summarize(q: &Region, raw: &[u8]) -> AppResult<Value> {
         )
     };
     let mut lines = std::str::from_utf8(raw).map_err(|_| failed())?.lines();
-    let mut depths = Vec::with_capacity((q.end - q.start + 1) as usize);
+    // Grow only as verified rows arrive. No allocation size comes from a coordinate.
+    let mut depths = Vec::new();
     for pos in q.start..=q.end {
         let mut cols = lines.next().ok_or_else(failed)?.split('\t');
         if cols.next() != Some(q.chrom.as_str()) || cols.next().and_then(|s| s.parse::<u64>().ok()) != Some(pos) {
@@ -399,6 +404,33 @@ mod tests {
         ] {
             assert_eq!(sample_scope(&SamHeader::parse(tags)), scope);
         }
+    }
+
+    #[test]
+    fn parser_rejects_invalid_spans_before_processing_depth_rows() {
+        let mut q = Region {
+            reference_id: String::new(),
+            chrom: "chr1".into(),
+            start: 1,
+            end: 1,
+            threshold: 1,
+        };
+        for (start, end) in [(0, 1), (5, 4), (1, 20_001), (1, u64::MAX), (u64::MAX, u64::MAX)] {
+            q.start = start;
+            q.end = end;
+            assert_eq!(summarize(&q, b"invalid row").unwrap_err().code, ErrorCode::InvalidInput);
+        }
+        q.start = 1;
+        q.end = 20_000;
+        let raw = (1..=20_000).map(|i| format!("chr1\t{i}\t2\n")).collect::<String>();
+        let answer = summarize(&q, raw.as_bytes()).unwrap();
+        assert_eq!(answer["length"], 20_000);
+        assert_eq!(answer["depths"].as_array().unwrap().len(), MAX_REGION_BASES);
+        assert_eq!(answer["gap_count"], 0);
+        q.start = u32::MAX.into();
+        q.end = q.start;
+        let edge = summarize(&q, b"chr1\t4294967295\t0\n").unwrap();
+        assert_eq!(edge["gaps"][0]["end"], u32::MAX);
     }
 
     #[test]
