@@ -336,6 +336,9 @@ async function register(paths: string[]) {
   consent.value = false
   const cleared = en.value ? 'Previous file selection cleared. ' : '已清空原文件选择。'
   const multi = batchMode.value && !cram.value
+  // Keep an explicit paired layout, but never let a previous single-end
+  // choice silently discard one of two newly imported files.
+  if (!multi && paths.length > 1 && layout.value === 'single') layout.value = ''
   batchCandidates.value = []
   libraryUpdated.value = false
   candidateOrder.value = []
@@ -394,8 +397,8 @@ async function register(paths: string[]) {
       importNote.value =
         cleared +
         (en.value
-          ? 'Two files available. Select R1 and R2 explicitly.'
-          : '两份文件可用，请手动选择 R1 和 R2。')
+          ? 'Two files available. For a pair, choose Paired and assign R1 and R2. Single-end packs only one file.'
+          : '两份文件可用。如为双端，请选“双端”并手动指定 R1 和 R2。选“单端”只会打包一份文件。')
     } else {
       importNote.value =
         cleared +
@@ -786,7 +789,7 @@ async function start() {
           {{ registering ? (en ? 'Registering files…' : '正在登记文件…') : importNote }}
           <span v-if="libraryUpdated && candidateOrder.length"> {{ updatedLibraryNote() }}</span>
         </p>
-        <fieldset class="layout">
+        <fieldset class="layout" :disabled="registering">
           <legend class="small muted">
             {{ en ? 'Check your delivery sheet for the layout.' : '请根据测序交付说明选择读段类型。' }}
           </legend>

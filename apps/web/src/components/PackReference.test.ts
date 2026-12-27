@@ -75,7 +75,17 @@ async function pick(w: VueWrapper, paths: string[] = [file]) {
   expect(picker.props('multiple')).toBe(false)
   expect(picker.props('allowLocalPaths')).toBe(true)
   expect(picker.props('allowedSuffixes')).toEqual(
-    expect.arrayContaining(['fa', 'fna', 'fasta', 'fa.gz', 'fna.gz', 'fasta.gz', 'fa.bgz', 'fna.bgz', 'fasta.bgz']),
+    expect.arrayContaining([
+      'fa',
+      'fna',
+      'fasta',
+      'fa.gz',
+      'fna.gz',
+      'fasta.gz',
+      'fa.bgz',
+      'fna.bgz',
+      'fasta.bgz',
+    ]),
   )
   expect(picker.props('filterExt')).toEqual(expect.arrayContaining(['fa', 'fasta', 'fna', 'gz', 'bgz']))
   picker.vm.$emit('pick', paths)
@@ -122,7 +132,9 @@ it('cancels the picker and the panel without submitting or changing an existing 
   expect(w.get('bdi').text()).toBe('selected.fasta')
   expect(w.html()).not.toContain('synthetic-private')
   await pick(w, [])
-  expect(w.get('bdi').text()).toBe('selected.fasta')
+  expect(w.text()).not.toContain('selected.fasta')
+  expect(w.get('[role=status]').text()).toContain('Pending file cleared')
+  expect(w.find(send).exists()).toBe(false)
   await w.get(close).trigger('click')
   expect(w.emitted('lock')).toEqual([[true], [false]])
   expect(w.get(start).attributes('aria-expanded')).toBe('false')
@@ -131,6 +143,45 @@ it('cancels the picker and the panel without submitting or changing an existing 
   expect(api.post).not.toHaveBeenCalled()
   await w.get(start).trigger('click')
   expect(w.find(send).exists()).toBe(false)
+})
+
+it('distinguishes same-named pending files on demand and discards the old path on close without pick', async () => {
+  i18n.global.locale.value = 'zh-CN'
+  const w = render()
+  const toggle = '[data-test=fasta-path-toggle]'
+  const source = '[data-test=fasta-source-path]'
+  const first = 'C:\\synthetic-private\\A\\ref.fa'
+  const second = 'C:\\synthetic-private\\B\\ref.fa'
+  await w.get(start).trigger('click')
+  await pick(w, [first])
+  expect(w.get(toggle).attributes('aria-expanded')).toBe('false')
+  expect(w.html()).not.toContain('synthetic-private')
+  await w.get(toggle).trigger('click')
+  expect(w.get(source).text()).toBe(first)
+  expect(w.get(toggle).attributes('aria-expanded')).toBe('true')
+  await w.get(toggle).trigger('keydown.esc')
+  expect(w.html()).not.toContain('synthetic-private')
+  await w.get(toggle).trigger('click')
+  await w.get(browse).trigger('click')
+  expect(w.find(send).exists()).toBe(false)
+  expect(w.html()).not.toContain('synthetic-private')
+  w.getComponent(PathPicker).vm.$emit('close')
+  await nextTick()
+  expect(w.find(send).exists()).toBe(false)
+  expect(w.get('[role=status]').text()).toContain('已选参考不变')
+  expect(w.props('selected')).toBe(old.id)
+  expect(w.emitted('choose')).toBeUndefined()
+  expect(api.post).not.toHaveBeenCalled()
+  await pick(w, [first])
+  await w.get(toggle).trigger('click')
+  await pick(w, [second])
+  expect(w.get('bdi').text()).toBe('ref.fa')
+  expect(w.html()).not.toContain('synthetic-private')
+  await w.get(toggle).trigger('click')
+  expect(w.get(source).text()).toBe(second)
+  await w.get(send).trigger('click')
+  expect(w.html()).not.toContain('synthetic-private')
+  expect(api.post).toHaveBeenCalledExactlyOnceWith('/api/v1/references/import', { path: second })
 })
 
 it('submits a compressed FASTA exactly once and requires a verified library entry plus explicit application', async () => {

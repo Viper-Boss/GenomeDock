@@ -48,7 +48,7 @@ function install({ scenario, marker, language, reads }) {
       value: { read: bad, readText: bad, write: bad, writeText: bad },
     })
     const exec = document.execCommand.bind(document)
-    document.execCommand = (cmd, ...args) => /^(paste|copy|cut)$/i.test(cmd) ? bad() : exec(cmd, ...args)
+    document.execCommand = (cmd, ...args) => (/^(paste|copy|cut)$/i.test(cmd) ? bad() : exec(cmd, ...args))
   }
   window.__TAURI_INTERNALS__ = {
     async invoke(cmd, args) {
@@ -75,6 +75,12 @@ function install({ scenario, marker, language, reads }) {
     exists: true,
     path,
   }))
+  const previous = {
+    ...files[0],
+    id: 'previous',
+    display_name: 'previous.fq.gz',
+    path: 'D:\\' + marker + '\\previous.fq.gz',
+  }
   window.fetch = async (url, options) => {
     const target = new URL(url, location.href)
     const headers = new Headers(options?.headers)
@@ -104,7 +110,8 @@ function install({ scenario, marker, language, reads }) {
           Object.keys(body).length !== 2
         )
           bad()
-        const items = qa.registrations ? files.filter((f) => f.format === body.format) : []
+        const library = qa.registrations ? [previous, ...files] : [previous]
+        const items = library.filter((f) => f.format === body.format)
         return Response.json({ items, total: items.length })
       }
       if (!qa.confirmReads || qa.registrations || JSON.stringify(body) !== JSON.stringify({ paths: reads }))
@@ -214,6 +221,11 @@ async function archivePaths(page, state, verify) {
   const input = get('local-path-input')
   const confirm = get('local-path-confirm')
   const open = get('local-path-open')
+  const single = page.locator('input[name=read-layout][value=single]')
+  const paired = page.locator('input[name=read-layout][value=paired]')
+  const first = get('read-first')
+  const second = get('read-second')
+  const start = get('pack-start')
   const unc = '\\\\nas.invalid\\share\\'
   const pair = reads.map((path) => '"' + path + '"').join('\r\n') + '\r\n'
   async function fits() {
@@ -250,6 +262,11 @@ async function archivePaths(page, state, verify) {
     await fits()
     await verify()
   }
+  stage = 'reads: start with a valid single-end selection'
+  await single.check()
+  await first.selectOption('previous')
+  await page.locator('[data-test=pack-start]:enabled').waitFor()
+  await verify()
   stage = 'reads: reject network and mixed lists'
   await begin('import-reads')
   assert.equal((await state()).dialogs, 0)
@@ -269,6 +286,9 @@ async function archivePaths(page, state, verify) {
   await get('local-path-cancel').click()
   await panel.waitFor({ state: 'detached' })
   assert.equal((await state()).registrations, 0)
+  assert(await single.isChecked())
+  assert.equal(await first.inputValue(), 'previous')
+  assert(await start.isEnabled())
   await verify()
   stage = 'reads: register explicitly, then assign mates'
   await begin('import-reads')
@@ -281,15 +301,28 @@ async function archivePaths(page, state, verify) {
   await page.keyboard.press('Enter')
   await panel.waitFor({ state: 'detached' })
   assert.equal((await state()).registrations, 1)
-  await page.locator('input[name=read-layout][value=paired]').check()
-  const first = get('read-first')
-  const second = get('read-second')
+  stage = 'reads: two new files invalidate the previous single-end layout'
+  await first.locator('option[value=mate-2]').waitFor({ state: 'attached' })
+  assert(!(await single.isChecked()))
+  assert(!(await paired.isChecked()))
+  assert.equal(await first.inputValue(), '')
+  assert(await start.isDisabled())
+  // Check after resolving the destination so slow settings cannot mask
+  // accidental permission to archive only the first file.
+  await first.selectOption('mate-1')
+  await get('pack-target-toggle').waitFor()
+  assert(await start.isDisabled())
+  await get('clear-reads').click()
+  await paired.check()
   assert.equal(await first.inputValue(), '')
   assert.equal(await second.inputValue(), '')
   await first.selectOption('mate-1')
+  await get('pack-target-toggle').waitFor()
+  assert(await start.isDisabled())
   await second.selectOption('mate-2')
   assert.equal(await first.inputValue(), 'mate-1')
   assert.equal(await second.inputValue(), 'mate-2')
+  assert(await start.isEnabled())
   await verify()
   stage = 'reference: require a single local FASTA and allow cancellation'
   await get('fasta-import').click()
@@ -310,6 +343,42 @@ async function archivePaths(page, state, verify) {
   await get('fasta-submit').waitFor()
   assert(await get('fasta-submit').isEnabled())
   assert.equal(await page.locator('.fasta-inline bdi').innerText(), 'local reference.fasta.gz')
+  await fits()
+  await verify()
+  stage = 'reference: reveal only the pending FASTA on demand'
+  const toggle = get('fasta-path-toggle')
+  const source = get('fasta-source-path')
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(await source.count(), 0)
+  assert(!(await page.locator('.fasta-inline').innerHTML()).includes(marker))
+  async function reveal() {
+    await toggle.click()
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+    assert.equal(await source.innerText(), fasta)
+    await fits()
+    await verify(true)
+  }
+  await reveal()
+  await toggle.press('Escape')
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(await source.count(), 0)
+  await verify()
+  await reveal()
+  stage = 'reference: cancelled replacement invalidates the staged file'
+  await begin('fasta-pick')
+  assert.equal(await source.count(), 0)
+  assert.equal(await get('fasta-submit').count(), 0)
+  await input.fill(fasta.replace('E:', 'F:'))
+  await get('local-path-cancel').click()
+  await panel.waitFor({ state: 'detached' })
+  await page
+    .locator('.fasta-inline [role=status]')
+    .filter({ hasText: /已清空待导入|Pending file cleared/ })
+    .waitFor()
+  assert.equal(await get('fasta-submit').count(), 0)
+  assert.equal(await toggle.count(), 0)
+  assert.equal(await page.locator('.fasta-inline bdi').count(), 0)
+  assert(await get('fasta-pick').isEnabled())
   await fits()
   await verify()
   await get('fasta-close').click()
@@ -382,12 +451,14 @@ async function check(scenario, width, language) {
       if (!allowed || leaked(frame.url())) problem = true
     })
     const state = () => page.evaluate(() => window.desktopQA)
-    async function verify() {
+    async function verify(revealed = false) {
       assert.equal(problem, false)
       assert.equal(documents, 1)
       assert.equal((await state()).bad, false)
       assert.equal(await page.locator('input[type=password]').count(), 0)
-      assert.equal(leaked(await page.locator('body').innerText()), false)
+      const text = await page.locator('body').innerText()
+      // Permit exactly one visible match only while explicitly expanded.
+      assert.equal(leaked(revealed ? text.replace(fasta, '') : text), false)
       assert.equal(leaked(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))), false)
     }
     async function welcome() {

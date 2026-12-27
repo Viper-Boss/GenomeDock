@@ -433,6 +433,46 @@ it('registers a single input in place in an empty library, without guessing layo
   expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(false)
 })
 
+it('requires an explicit layout after replacing a single-end selection with two files', async () => {
+  const w = render()
+  await flushPromises()
+  await w.get('[value=single]').setValue(true)
+  await w.get(pick1).setValue('f1')
+  await flushPromises()
+  expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(false)
+  let done!: () => void
+  mocks.post.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        done = () => resolve({ registered: [gzip, raw], errors: [] })
+      }),
+  )
+  await w.get('[data-test=import-reads]').trigger('click')
+  const picker = w.getComponent(PathPicker)
+  picker.vm.$emit('pick', ['r2.fq.gz', 'r1.fq'])
+  picker.vm.$emit('close')
+  await flushPromises()
+  expect(w.get('fieldset.layout').attributes('disabled')).toBeDefined()
+  expect(w.find('input[name=read-layout]:checked').exists()).toBe(false)
+  done()
+  await flushPromises()
+  expect(w.find('input[name=read-layout]:checked').exists()).toBe(false)
+  expect(w.text()).toContain('Single-end packs only one file')
+  expect(w.get<HTMLSelectElement>(pick1).element.value).toBe('')
+  await w.get(pick1).setValue('f1')
+  await flushPromises()
+  expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(true)
+  expect(mocks.jobs).not.toHaveBeenCalled()
+  await w.get('[value=paired]').setValue(true)
+  expect(w.get<HTMLSelectElement>(pick2).element.value).toBe('')
+  expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(true)
+  await w.get(pick2).setValue('f2')
+  await w.get(action).trigger('click')
+  expect(mocks.jobs).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ kind: 'reads_zip', file_id: 'f1', second_file_id: 'f2' }),
+  )
+})
+
 it('distinguishes duplicates by folder, revealing only needed parent directories on request', async () => {
   const one = { ...raw, path: '/private/A/data/demo.R1.fq' }
   const two = { ...raw, id: 'f5', path: '/private/B/data/demo.R1.fq' }

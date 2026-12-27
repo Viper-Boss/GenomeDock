@@ -2,7 +2,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { CircleCheck, FilePlus2, RefreshCw } from 'lucide-vue-next'
+import { CircleCheck, Eye, EyeOff, FilePlus2, RefreshCw } from 'lucide-vue-next'
 import { api, type ApiError } from '../api/client'
 import type { Job, ReferenceRecord } from '../api/types'
 import { useLive, latestJob } from '../stores/live'
@@ -25,6 +25,8 @@ const trigger = ref<HTMLButtonElement>()
 const open = ref(false)
 const picking = ref(false)
 const path = ref('')
+const revealPath = ref(false)
+const replacing = ref(false)
 const sending = ref(false)
 const error = ref('')
 const referenceId = ref('')
@@ -67,6 +69,7 @@ function reset() {
   picking.value = false
   open.value = false
   path.value = ''
+  replacing.value = false
   job.value = undefined
   error.value = ''
   referenceId.value = ''
@@ -79,8 +82,19 @@ function begin() {
   open.value = true
   setLock(true)
 }
+function chooseFile() {
+  if (props.disabled || picking.value || sending.value || job.value) return
+  // A cancelled replacement must never leave a previously staged namesake
+  // ready to import. The verified reference belongs to the parent form.
+  replacing.value = !!path.value
+  path.value = ''
+  revealPath.value = false
+  error.value = ''
+  picking.value = true
+}
 function picked(paths: string[]) {
   if (!visible || !alive || !picking.value || !open.value || !paths.length || sending.value) return
+  replacing.value = false
   error.value = ''
   path.value = ''
   if (paths.length !== 1 || !paths[0] || /[\u0000-\u001f\u007f]/.test(paths[0])) {
@@ -143,7 +157,18 @@ async function refresh() {
   }
 }
 async function submit() {
-  if (!alive || !visible || !open.value || props.disabled || sending.value || !path.value || job.value) return
+  if (
+    !alive ||
+    !visible ||
+    !open.value ||
+    props.disabled ||
+    picking.value ||
+    sending.value ||
+    !path.value ||
+    job.value
+  )
+    return
+  revealPath.value = false
   sending.value = true
   error.value = ''
   setLock(true)
@@ -203,6 +228,7 @@ onDeactivated(() => {
   visible = false
   picking.value = false
   path.value = ''
+  replacing.value = false
   stopPolling()
 })
 onActivated(() => {
@@ -246,11 +272,23 @@ onBeforeUnmount(() => {
             class="btn sm"
             data-test="fasta-pick"
             :disabled="disabled || picking || sending"
-            @click="picking = true"
+            @click="chooseFile"
           >
             {{ path ? l('重新选择', 'Select again') : l('选择 FASTA 文件', 'Choose FASTA file') }}
           </button>
           <bdi v-if="fileName">{{ fileName }}</bdi>
+          <button
+            v-if="path && !sending"
+            type="button"
+            class="btn sm"
+            data-test="fasta-path-toggle"
+            :aria-expanded="revealPath"
+            @click="revealPath = !revealPath"
+            @keydown.esc="revealPath = false"
+          >
+            <component :is="revealPath ? EyeOff : Eye" :size="14" aria-hidden="true" />
+            {{ revealPath ? l('隐藏路径', 'Hide path') : l('核对来源路径', 'Check source path') }}
+          </button>
           <button
             v-if="path"
             type="button"
@@ -262,6 +300,17 @@ onBeforeUnmount(() => {
             {{ sending ? l('正在登记…', 'Submitting…') : l('导入并校验', 'Import and verify') }}
           </button>
         </div>
+        <code v-if="path && revealPath" class="source-path" data-test="fasta-source-path" dir="auto">{{
+          path
+        }}</code>
+        <p v-if="replacing && !picking" role="status">
+          {{
+            l(
+              '已清空待导入的文件，已选参考不变。',
+              'Pending file cleared. Your reference selection is unchanged.',
+            )
+          }}
+        </p>
       </template>
       <template v-else>
         <div class="row wrap" role="status">
@@ -368,7 +417,17 @@ onBeforeUnmount(() => {
     <PathPicker
       v-if="picking"
       allow-local-paths
-      :allowed-suffixes="['fa', 'fna', 'fasta', 'fa.gz', 'fna.gz', 'fasta.gz', 'fa.bgz', 'fna.bgz', 'fasta.bgz']"
+      :allowed-suffixes="[
+        'fa',
+        'fna',
+        'fasta',
+        'fa.gz',
+        'fna.gz',
+        'fasta.gz',
+        'fa.bgz',
+        'fna.bgz',
+        'fasta.bgz',
+      ]"
       :multiple="false"
       :title="l('选择本地参考 FASTA', 'Choose local reference FASTA')"
       :filter-ext="['fa', 'fasta', 'fna', 'gz', 'bgz']"
@@ -403,6 +462,11 @@ onBeforeUnmount(() => {
 .panel bdi {
   min-width: 0;
   word-break: break-word;
+}
+.source-path {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .success {
   color: var(--success);

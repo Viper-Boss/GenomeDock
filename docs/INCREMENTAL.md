@@ -5,8 +5,9 @@
 | 功能 | 验证范围 | 边界 |
 |---|---|---|
 | [首次使用](media/incremental/first-tools-zh.png) | Chrome 中英文向导、键盘回退、320 像素布局和[离线下进入归档页](media/incremental/first-offline-zh-mobile.png)。独立检查桌面默认离线选项保留已有偏好 | 桌面独立预览构建才启用 `offline-first`，一般安装包和服务端默认值未改 |
-| [本机服务重连](media/incremental/desktop-onboarding.png) | 独立 Chromium 模拟桌面桥接，检查启动延迟、读取失败、服务状态错误、重连后先完成首次引导、提交后 401 不重发，以及中英文界面粘贴本机路径、取消与阻止网络路径 | 模拟故障，未让真实桌面服务异常退出 |
+| [本机服务重连](media/incremental/desktop-onboarding.png) | 独立 Chromium 模拟桌面桥接，检查启动延迟、读取失败、服务状态错误、重连后先完成首次引导、提交后 401 不重发，以及中英文界面粘贴本机路径、取消与阻止 UNC 路径。复现旧单端误选后验证两份文件重新登记时需明确类型，核对参考路径后可隐藏，重选取消清空待导入文件 | 模拟故障，未让真实桌面服务异常退出 |
 | [FASTQ ZIP](media/incremental/fastq-zip.png) | Windows 服务与 Chrome 使用合成单端和双端，检查 gzip、清单、逐字节还原、异常配对和重名保护。Rust 另测多段 gzip 与后续记录不合法 | 仅受支持的 FASTQ，每端展开上限 1 TiB，未测真实 30× WGS |
+| 较大 FASTQ 与取消 | Windows 本地服务，离线模式。合成 120,000 对，合计 41,092,545 字节，R1 为 CRLF、R2 含 12 个 gzip 成员。Python 分块读回 ZIP 核对 CRC、每端字节数、SHA-256 和清单。另一次在写入时取消，未见第二份成品或临时目录，首份 ZIP 和原件未变 | 合成内容高度重复。仅验证本机归档与取消，不能据此预测真实数据压缩率或性能 |
 | [多组归档](media/incremental/batch-plan.png) | 登记四份合成 FASTQ，分三组、跨目录重名、重复选择、保留空间仅计一次、提交后丢失响应再只读查询。各组原件和 ZIP 哈希已查 | 一批最多 12 组，仅支持逐组确认的 ZIP。未提交的草稿仅存于当前页面 |
 | 输出目录与空间 | 全局、手选及输入文件目录的切换与显隐，改动全局设置后单组 ZIP 和 CRAM 仍按预检时目录提交。Windows、Linux 空间与未知容量测试 | 空间估算不占用磁盘，网络卷配额及写权限可能变化 |
 | [参考压缩](media/incremental/fastq-cram.png) | 本地 Minimap2 2.31 和 samtools 1.24，选择不同合成参考，核对序列字典、主记录、解码后序列和质量、CRAI、原件校验值、取消和失败清理 | 短读段，需确认 Phred+33。保留原始 FASTQ 及准确参考。无断点续传 |
