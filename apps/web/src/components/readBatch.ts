@@ -10,6 +10,23 @@ export interface ReadBatchDraft {
   estimate: number
 }
 export const MAX_READ_BATCH = 12
+// Each open form owns one set of anonymous labels. Keep the numbering
+// stable across filtering, a different order of selection and row removal.
+// These are display labels only, not filesystem identity checks.
+export function folderNumbers() {
+  const numbers = new Map<string, number>()
+  return (path: string) => {
+    const key = path.replace(/\\/g, '/').replace(/\/+$/, '')
+    const previous = numbers.get(key)
+    if (previous) return previous
+    const number = numbers.size + 1
+    numbers.set(key, number)
+    return number
+  }
+}
+export function readFolder(file: { path: string }) {
+  return file.path?.slice(0, Math.max(file.path.lastIndexOf('/'), file.path.lastIndexOf('\\')) + 1) || ''
+}
 type Input = Pick<FileRecord, 'id' | 'path' | 'display_name' | 'format' | 'byte_size' | 'mtime' | 'sha256'>
 type Reference = Pick<
   ReferenceRecord,
@@ -47,7 +64,7 @@ function reference(r: ReferenceRecord): Reference {
   const { id, name, release_id, fasta_path, seq_count, total_length, total_bytes } = r
   return { id, name, release_id, fasta_path, seq_count, total_length, total_bytes }
 }
-const usable = (f: FileRecord) =>
+export const usableBatchInput = (f: FileRecord) =>
   validId(f.id) &&
   f.exists === true &&
   !f.extension_mismatch &&
@@ -60,7 +77,7 @@ const usable = (f: FileRecord) =>
 export function prepareReadPlan(draft: ReadBatchDraft, existing: ReadPlan[]): ReadPlan | BatchIssue {
   if (existing.length >= MAX_READ_BATCH) return 'limit'
   const { first, second, outputName, reference: ref } = draft
-  if (!usable(first) || (second && !usable(second))) return 'invalid'
+  if (!usableBatchInput(first) || (second && !usableBatchInput(second))) return 'invalid'
   const slash = Math.max(first.path.lastIndexOf('/'), first.path.lastIndexOf('\\'))
   // Explicit even for R1's own folder. A null directory could select the global output folder.
   const directory =
@@ -110,7 +127,7 @@ export function prepareReadPlan(draft: ReadBatchDraft, existing: ReadPlan[]): Re
 export function sameInput(f: FileRecord | undefined, expected: Input) {
   return (
     f &&
-    usable(f) &&
+    usableBatchInput(f) &&
     f.id === expected.id &&
     f.path === expected.path &&
     f.format === expected.format &&

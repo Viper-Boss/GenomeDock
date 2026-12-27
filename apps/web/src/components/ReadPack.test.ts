@@ -721,6 +721,221 @@ it('keeps a replacement import under a per-mode file limit and never guesses pai
   expect(mocks.push).not.toHaveBeenCalled()
 })
 
+it('coalesces per-file changes and never restores revoked candidates from a late registration', async () => {
+  const w = render()
+  await flushPromises()
+  await w.get('#batch-mode').setValue(true)
+  await w.get('[data-test=import-reads]').trigger('click')
+  const picker = w.getComponent(PathPicker)
+  const paths = Array.from({ length: 24 }, (_, i) => '/private/' + i + '.fq')
+  const registered = paths.map((path, i) => ({ ...raw, path, id: 'batch-' + i, display_name: i + '.fq' }))
+  let finish!: (reply: unknown) => void
+  mocks.get.mockClear()
+  mocks.post.mockClear().mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+  )
+  picker.vm.$emit('pick', paths)
+  picker.vm.$emit('close')
+  for (const _ of paths) {
+    useLive().filesTick++
+    await flushPromises()
+  }
+  expect(mocks.post).toHaveBeenCalledTimes(1)
+  const current = [
+    raw,
+    { ...registered[7], display_name: 'renamed.fq' },
+    registered[4],
+    { ...registered[1], exists: false },
+    { ...registered[2], extension_mismatch: true },
+    { ...registered[3], id: '../bad' },
+  ]
+  mocks.post.mockImplementation((_url, body) =>
+    body.format === 'fastq' ? { items: current, total: 401 } : { items: [], total: 0 },
+  )
+  finish({ registered, errors: [] })
+  await flushPromises()
+  expect(mocks.post.mock.calls.map(([url]) => url)).toEqual([
+    '/api/v1/files/register',
+    '/api/v1/files/search',
+    '/api/v1/files/search',
+  ])
+  expect(mocks.get).not.toHaveBeenCalled()
+  expect(w.findAll(pick1 + ' option').map((opt) => opt.attributes('value'))).toEqual([
+    '',
+    'batch-4',
+    'batch-7',
+    'f1',
+  ])
+  expect(w.get(pick1).text()).toContain('renamed.fq')
+  expect(w.text()).toContain('search by file name')
+  expect(w.html()).not.toContain('/private/')
+  expect(mocks.jobs).not.toHaveBeenCalled()
+})
+
+it('expires old candidate snapshots before refresh and keeps a checked off-page selection', async () => {
+  const w = render()
+  await flushPromises()
+  await w.get('#batch-mode').setValue(true)
+  await w.get('[value=single]').setValue(true)
+  await w.get('[data-test=import-reads]').trigger('click')
+  const picker = w.getComponent(PathPicker)
+  const gone = { ...raw, id: 'gone', display_name: 'gone.fq', path: '/private/gone.fq' }
+  mocks.post.mockResolvedValueOnce({ registered: [raw, gone], errors: [] })
+  picker.vm.$emit('pick', ['demo.fq', 'gone.fq'])
+  picker.vm.$emit('close')
+  await flushPromises()
+  await w.get(pick1).setValue('f1')
+  expect(w.get(pick1).text()).toContain('gone.fq')
+  let reply!: (response: unknown) => void
+  mocks.post.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        reply = resolve
+      }),
+  )
+  await w.get('form').trigger('submit')
+  mocks.get.mockClear()
+  mocks.post.mockClear().mockResolvedValue({ items: [], total: 500 })
+  for (let i = 0; i < 8; i++) {
+    useLive().filesTick++
+    await flushPromises()
+  }
+  expect(w.get(pick1).text()).not.toContain('gone.fq')
+  reply({ items: [gone], total: 1 })
+  await flushPromises()
+  expect(w.get(pick1).text()).not.toContain('gone.fq')
+  await vi.waitFor(() => expect(mocks.get).toHaveBeenCalledExactlyOnceWith('/api/v1/files/f1'))
+  await flushPromises()
+  expect(mocks.post).toHaveBeenCalledTimes(2)
+  expect(w.get<HTMLSelectElement>(pick1).element.value).toBe('f1')
+  expect(w.get<HTMLButtonElement>('#batch-add').element.disabled).toBe(false)
+  await w.get('input[type=search]').setValue('gone')
+  await w.get('form').trigger('submit')
+  await w.get('input[type=search]').setValue('')
+  mocks.post.mockRejectedValue(new Error('/private/broken'))
+  await w.get('form').trigger('submit')
+  await flushPromises()
+  expect(w.get(pick1).text()).not.toContain('gone.fq')
+  expect(w.html()).not.toContain('/private/')
+  expect(mocks.jobs).not.toHaveBeenCalled()
+})
+
+it('drops just the revoked mate, including its cached copy, and ignores an older detail failure', async () => {
+  const w = render()
+  await flushPromises()
+  await w.get('#batch-mode').setValue(true)
+  await w.get('[value=paired]').setValue(true)
+  await w.get('[data-test=import-reads]').trigger('click')
+  const picker = w.getComponent(PathPicker)
+  mocks.post.mockResolvedValueOnce({ registered: [raw, gzip], errors: [] })
+  picker.vm.$emit('pick', ['demo.fq', 'demo.fq.gz'])
+  picker.vm.$emit('close')
+  await flushPromises()
+  await w.get(pick1).setValue('f1')
+  await w.get(pick2).setValue('f2')
+  let fail!: (err: Error) => void
+  mocks.get.mockClear().mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        fail = reject
+      }),
+  )
+  useLive().filesTick++
+  await vi.waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2))
+  mocks.post.mockResolvedValue({ items: [], total: 0 })
+  mocks.get.mockImplementation(async (url: string) =>
+    url.endsWith('/f2') ? { file: { ...gzip, exists: false } } : library(url),
+  )
+  useLive().filesTick++
+  await vi.waitFor(() => expect(w.get<HTMLSelectElement>(pick2).element.value).toBe(''))
+  fail(new Error('/private/expired'))
+  await flushPromises()
+  expect(w.get<HTMLSelectElement>(pick1).element.value).toBe('f1')
+  expect(w.get(pick1).text()).not.toContain(gzip.display_name)
+  expect(w.get(pick2).text()).not.toContain(gzip.display_name)
+  expect(w.text()).toContain('file is unavailable')
+  expect(w.get<HTMLButtonElement>('#batch-add').element.disabled).toBe(true)
+  expect(w.html()).not.toContain('/private/')
+  expect(mocks.jobs).not.toHaveBeenCalled()
+})
+
+it('retains folder numbers across reversed grouping, filtering and row removal', async () => {
+  const items = ['A', 'B'].map((id) => ({ ...raw, id, path: '/hidden/' + id + '/' + raw.display_name }))
+  let key = 0
+  mocks.requestId.mockImplementation(() => 'key-' + ++key)
+  mocks.post.mockImplementation((_url, body) => {
+    const list = body.format !== 'fastq' ? [] : body.search ? items.slice(1) : items
+    return { items: list, total: list.length }
+  })
+  const w = render()
+  await flushPromises()
+  await w.get('#batch-mode').setValue(true)
+  await w.get('[value=single]').setValue(true)
+  const second = () => w.get(pick1 + ' option[value=B]')
+  expect(second().text()).toContain('Folder #2')
+  await w.get('input[type=search]').setValue('B')
+  await w.get('form').trigger('submit')
+  await flushPromises()
+  expect(second().text()).toContain('Folder #2')
+  await w.get(pick1).setValue('B')
+  await w.get('#batch-add').trigger('click')
+  await w.get('input[type=search]').setValue('')
+  await w.get('form').trigger('submit')
+  await flushPromises()
+  expect(second().text()).toContain('In list · Folder #2')
+  await w.get(pick1).setValue('A')
+  await w.get('#batch-add').trigger('click')
+  const entries = () => w.findAll('[data-test=batch-row]')
+  expect(entries()).toHaveLength(2)
+  for (const [i, number] of [2, 1].entries()) {
+    expect(entries()[i].get('.inputs').text()).toContain('Folder #' + number)
+    expect(entries()[i].get('[data-test=batch-target]').text()).toBe('Output folder #' + number)
+  }
+  await w.get('[data-test=batch-remove]').trigger('click')
+  expect(entries()[0].get('.inputs').text()).toContain('Folder #1')
+  expect(second().text()).toContain('Folder #2')
+  expect(w.html()).not.toContain('/hidden')
+})
+
+it('revokes consent on next-group edits without rewriting a queued draft or exposing paths', async () => {
+  const w = render()
+  await flushPromises()
+  await w.get('#batch-mode').setValue(true)
+  await w.get('[value=single]').setValue(true)
+  await w.get(pick1).setValue('f1')
+  await w.get(reference).setValue('r1')
+  await w.get('#pack-dir').setValue('/private/first-target')
+  await w.get('#pack-name').setValue('Review.zip')
+  await w.get('#batch-add').trigger('click')
+  await flushPromises()
+  expect(w.text()).toContain('next group only')
+  const snapshot = () => w.get('[data-test=batch-row]').text()
+  const before = snapshot()
+  expect(before).toContain('Review.zip')
+  expect(before).toContain('Reference · #r1')
+  for (const [field, value] of [
+    ['#pack-dir', '/private/new-target'],
+    ['#pack-name', 'Change.zip'],
+    [reference, ''],
+    ['[value=paired]', true],
+  ] as const) {
+    await w.get('#batch-confirm').setValue(true)
+    expect(w.get<HTMLButtonElement>('#batch-submit').element.disabled).toBe(false)
+    await w.get(field).setValue(value)
+    expect(w.get<HTMLInputElement>('#batch-confirm').element.checked).toBe(false)
+    expect(w.get<HTMLButtonElement>('#batch-submit').element.disabled).toBe(true)
+    expect(snapshot()).toBe(before)
+    expect(snapshot()).not.toContain('/private')
+  }
+  await w.get('#batch-paths').trigger('click')
+  expect(snapshot()).toContain('/private/first-target')
+  expect(snapshot()).not.toContain('/private/new-target')
+  expect(mocks.jobs).not.toHaveBeenCalled()
+})
+
 it('rejects oversized batch payloads without sending registration or reusing a prior selection', async () => {
   const w = render()
   await flushPromises()

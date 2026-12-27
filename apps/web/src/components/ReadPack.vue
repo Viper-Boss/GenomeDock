@@ -29,7 +29,14 @@ import { bytes, num } from '../utils/format'
 import PathPicker from './PathPicker.vue'
 import ReadBatch from './ReadBatch.vue'
 import ReadBatchGuard from './ReadBatchGuard.vue'
-import { MAX_READ_BATCH, type ReadBatchDraft } from './readBatch'
+import {
+  MAX_READ_BATCH,
+  folderNumbers,
+  readFolder as folder,
+  usableBatchInput,
+  validId,
+  type ReadBatchDraft,
+} from './readBatch'
 import ArchiveNameHint from './ArchiveNameHint.vue'
 import ArchiveSpace from './ArchiveSpace.vue'
 import { recordedFastaBytes, type ArchiveSpaceItem } from './archiveSpace'
@@ -91,6 +98,18 @@ const batchHeading = ref<HTMLElement>()
 const batchSending = ref(false)
 const batchPending = ref(false)
 const batchCandidates = ref<FileRecord[]>([])
+const libraryUpdated = ref(false)
+// After a library change only the ordering survives, never old file metadata.
+const candidateOrder = ref<string[]>([])
+const folderNumber = folderNumbers()
+const formRevision = ref(0)
+watch(
+  [layout, referenceId, directory, () => names.value.reads_zip],
+  () => {
+    if (batchMode.value) formRevision.value++
+  },
+  { flush: 'sync' },
+)
 const maxInputs = MAX_READ_BATCH * 2
 const added = ref(false)
 const inList = (file: FileRecord) => !!batchMode.value && !!batch.value?.usedIds.has(file.id)
@@ -99,6 +118,8 @@ function leaveList() {
   batchSending.value = false
   batchPending.value = false
   batchCandidates.value = []
+  libraryUpdated.value = false
+  candidateOrder.value = []
   added.value = false
   names.value.reads_zip = ''
   clearInputs()
@@ -145,13 +166,10 @@ onActivated(() => {
 })
 
 function usable(f: FileRecord) {
-  return f.exists && f.byte_size > 0 && (f.format === 'fastq' || f.format === 'fastq_gz')
+  return validId(f.id) && f.exists && f.byte_size > 0 && (f.format === 'fastq' || f.format === 'fastq_gz')
 }
 function same(a: FileRecord | null, b: FileRecord | null) {
   return !!a && !!b && (a.id === b.id || (!!a.path && a.path === b.path))
-}
-function folder(f: FileRecord) {
-  return f.path?.slice(0, Math.max(f.path.lastIndexOf('/'), f.path.lastIndexOf('\\')) + 1) || ''
 }
 const mixedFolders = computed(
   () =>
@@ -175,27 +193,36 @@ const cramCompatible = (r: ReferenceRecord) =>
 const invalidReference = computed(() => cram.value && !!reference.value && !cramCompatible(reference.value))
 const options = computed(() => {
   const selected = [first.value, second.value].filter((f): f is FileRecord => !!f)
-  const latest = batchMode.value && !term.value.trim() ? batchCandidates.value : []
-  return [...new Map([...latest, ...matches.value, ...selected].map((f) => [f.id, f])).values()]
+  const recent = batchMode.value && !term.value.trim()
+  const latest = recent ? batchCandidates.value : []
+  const all = new Map([...latest, ...matches.value, ...selected].map((f) => [f.id, f]))
+  const preferred: FileRecord[] = []
+  if (recent) {
+    for (const id of candidateOrder.value) {
+      const file = all.get(id)
+      if (file) preferred.push(file)
+      all.delete(id)
+    }
+  }
+  const result = [...preferred, ...all.values()]
+  return batchMode.value ? result.filter(usableBatchInput) : result
 })
 // Distinguish identical file names without exposing paths by default. Include only
 // enough parent directories to disambiguate when explicitly requested.
 const duplicates = computed(() => {
   const groups = new Map<string, FileRecord[]>()
   for (const file of options.value) {
-    const group = groups.get(file.display_name) ?? []
+    const key = file.display_name.normalize('NFKC').toUpperCase()
+    const group = groups.get(key) ?? []
     group.push(file)
-    groups.set(file.display_name, group)
+    groups.set(key, group)
   }
   const result = new Map<string, string>()
-  // A directory marker applies to every read from that folder in this
-  // selection. Independent R1/R2 rankings can suggest incorrect pairings.
-  const dirsInView = [...new Set(options.value.map(folder))].sort()
   for (const group of groups.values()) {
     if (group.length < 2) continue
     const dirs = group.map((file) => file.path?.split(/[\\/]/).filter(Boolean).slice(0, -1) ?? [])
     group.forEach((file, i) => {
-      let label = (en.value ? 'Folder #' : '目录 #') + (dirsInView.indexOf(folder(file)) + 1)
+      let label = folderLabel(file)
       if (reveal.value) {
         const parts = dirs[i]
         let depth = 1
@@ -211,8 +238,11 @@ const duplicates = computed(() => {
   }
   return result
 })
+function folderLabel(file: FileRecord) {
+  return (en.value ? 'Folder #' : '目录 #') + folderNumber(folder(file))
+}
 function fileLabel(f: FileRecord) {
-  const marker = duplicates.value.get(f.id)
+  const marker = duplicates.value.get(f.id) ?? (batchMode.value ? folderLabel(f) : '')
   return [marker, f.display_name, bytes(f.byte_size)].filter(Boolean).join(' · ')
 }
 function choose(e: Event, slot: 'first' | 'second') {
@@ -233,19 +263,28 @@ function clearInputs() {
 }
 async function search() {
   const { list, signal } = beginSearch()
+  const tick = live.filesTick
   loading.value = true
   searchFailed.value = false
   limited.value = false
   matches.value = []
   try {
     const pages = await Promise.all(['fastq', 'fastq_gz'].map((format) => list({ format, page_size: 200 })))
-    if (signal.aborted) return
-    matches.value = pages.flatMap((p) => p.items).filter(usable)
+    if (signal.aborted || tick !== live.filesTick) return
+    const records = pages.flatMap((p) => p.items)
+    if (batchCandidates.value.length) {
+      // A returned record takes precedence even if it is now unusable.
+      const seen = new Map(records.map((file) => [file.id, file]))
+      batchCandidates.value = batchCandidates.value
+        .map((file) => seen.get(file.id) ?? file)
+        .filter(usableBatchInput)
+    }
+    matches.value = records.filter(usable)
     limited.value = pages.some((p) => p.total > p.items.length)
   } catch {
-    if (!signal.aborted) searchFailed.value = true
+    if (!signal.aborted && tick === live.filesTick) searchFailed.value = true
   } finally {
-    if (!signal.aborted) loading.value = false
+    if (!signal.aborted && tick === live.filesTick) loading.value = false
   }
 }
 watch(term, (_, __, cleanup) => {
@@ -262,6 +301,11 @@ function submitSearch() {
   clearTimeout(debounce)
   search()
 }
+function updatedLibraryNote() {
+  return en.value
+    ? 'Library updated. Select files from the refreshed list or search by file name.'
+    : '文件库已更新，请从刷新后的列表中选择，也可以按文件名搜索。'
+}
 async function register(paths: string[]) {
   if (!paths.length || registering.value || !alive) return
   // A non-empty pick replaces the previous inputs, even on a failed or
@@ -272,6 +316,9 @@ async function register(paths: string[]) {
   consent.value = false
   const cleared = en.value ? 'Previous file selection cleared. ' : '已清空原文件选择。'
   const multi = batchMode.value && !cram.value
+  batchCandidates.value = []
+  libraryUpdated.value = false
+  candidateOrder.value = []
   if (
     paths.length > (multi ? maxInputs : 2) ||
     paths.some((path) => !/\.(?:fastq|fq)(?:\.gz)?$/i.test(path))
@@ -291,23 +338,33 @@ async function register(paths: string[]) {
         : '请选择一到两份 FASTQ、FQ 或其 .gz 文件。')
     return
   }
+  checkVersion++
+  checking.value = false
   registering.value = true
+  const tick = live.filesTick
   importNote.value = ''
   try {
     const data = await api.post<{ registered: FileRecord[]; errors: unknown[] }>('/api/v1/files/register', {
       paths,
     })
     if (!alive) return
-    const available = [...new Map(data.registered.filter(usable).map((file) => [file.id, file])).values()]
+    const available = [
+      ...new Map(
+        data.registered.filter(multi ? usableBatchInput : usable).map((file) => [file.id, file]),
+      ).values(),
+    ]
     const count = available.length
     const skipped = paths.length - count
     if (multi) {
       // A selection in batch mode never infers layout, sample, mate or order.
-      batchCandidates.value = available
+      candidateOrder.value = available.map((file) => file.id)
+      if (tick === live.filesTick) batchCandidates.value = available
+      else libraryUpdated.value = true
       added.value = false
-      importNote.value = en.value
-        ? `${count} files available. ${skipped} unavailable or repeated. Assign each group manually.`
-        : `可用 ${count} 份，重复或不可用 ${skipped} 份。请手动选择每组的文件。`
+      const summary = en.value
+        ? `${count} files available at registration. ${skipped} unavailable or repeated.`
+        : `登记时可用 ${count} 份，重复或不可用 ${skipped} 份。`
+      importNote.value = summary + (en.value ? ' Assign each group manually.' : '请手动选择每组的文件。')
     } else if (count === 1 && paths.length === 1 && !data.errors.length) {
       first.value = available[0]
       importNote.value = en.value
@@ -328,6 +385,7 @@ async function register(paths: string[]) {
     if (term.value) term.value = ''
     else submitSearch()
   } catch {
+    if (alive && multi) submitSearch()
     if (alive)
       importNote.value =
         cleared +
@@ -339,7 +397,7 @@ async function register(paths: string[]) {
   }
 }
 async function prefill(id: string) {
-  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
+  if (!validId(id)) {
     stale.value = true
     return
   }
@@ -378,20 +436,40 @@ onMounted(() => {
 })
 watch(
   () => live.filesTick,
-  async () => {
-    if (initialLoading.value && props.initialFile) prefill(props.initialFile)
-    submitSearch()
-    if (!first.value && !second.value) return
+  (_, __, cleanup) => {
     const version = ++checkVersion
-    checking.value = true
-    await Promise.all(
-      [first, second].map(async (slot) => {
-        const picked = slot.value
-        if (!picked) return
+    checking.value = !!(first.value || second.value)
+    if (batchMode.value) {
+      if (initialLoading.value) fileVersion++
+      batchCandidates.value = []
+      reveal.value = false
+      matches.value = []
+      loading.value = true
+      if (candidateOrder.value.length) libraryUpdated.value = true
+      // Registration publishes one files_changed per new file. Refresh both
+      // formats once on completion, and coalesce any trailing notifications.
+      if (registering.value) return
+      const timer = window.setTimeout(() => refreshFiles(version), 150)
+      cleanup(() => clearTimeout(timer))
+      return
+    }
+    refreshFiles(version)
+  },
+)
+async function refreshFiles(version: number) {
+  if (!alive || version !== checkVersion) return
+  if (initialLoading.value && props.initialFile) prefill(props.initialFile)
+  submitSearch()
+  await Promise.all(
+    [first, second].map(async (slot) => {
+      const picked = slot.value
+      if (!picked) return
+      if (validId(picked.id) && (!batchMode.value || usableBatchInput(picked))) {
         try {
           const { file } = await api.get<FileDetail>('/api/v1/files/' + encodeURIComponent(picked.id))
           if (
             usable(file) &&
+            (!batchMode.value || usableBatchInput(file)) &&
             file.id === picked.id &&
             file.format === picked.format &&
             file.byte_size === picked.byte_size &&
@@ -402,15 +480,15 @@ watch(
         } catch {
           /* Missing or revoked files cannot be submitted. */
         }
-        if (alive && version === checkVersion && slot.value === picked) {
-          slot.value = null
-          stale.value = true
-        }
-      }),
-    )
-    if (alive && version === checkVersion) checking.value = false
-  },
-)
+      }
+      if (alive && version === checkVersion && slot.value === picked) {
+        slot.value = null
+        stale.value = true
+      }
+    }),
+  )
+  if (alive && version === checkVersion) checking.value = false
+}
 watch(() => live.refsTick, loadReferences)
 watch(layout, () => {
   second.value = null
@@ -667,6 +745,7 @@ async function start() {
         </div>
         <p v-if="importNote || registering" class="notice small" role="status">
           {{ registering ? (en ? 'Registering files…' : '正在登记文件…') : importNote }}
+          <span v-if="libraryUpdated && candidateOrder.length"> {{ updatedLibraryNote() }}</span>
         </p>
         <fieldset class="layout">
           <legend class="small muted">
@@ -1011,6 +1090,11 @@ async function start() {
             ? 'For a list, an empty folder uses each first input’s folder, even when a global output folder is set.'
             : '多组模式留空时，分别保存到每组首份文件的目录，不使用全局输出目录。'
         }}</small>
+        <small v-if="batchMode && batchPending" class="notice small">{{
+          en
+            ? 'Changes to files, reference or output apply to the next group only. To change an unsent group, remove it and add it again.'
+            : '文件、参考和输出设置的修改只对下一组生效。要修改尚未提交的组，请先移除再重新添加。'
+        }}</small>
         <label class="field"
           >{{ t('convert.outName') }}
           <input
@@ -1162,6 +1246,8 @@ async function start() {
       <ReadBatch
         ref="batch"
         :draft="rowDraft"
+        :folder-number="folderNumber"
+        :form-revision="formRevision"
         :disabled="
           busy ||
           importing ||

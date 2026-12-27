@@ -9,8 +9,10 @@ import { useLive, latestJob } from '../stores/live'
 import { bytes } from '../utils/format'
 import {
   MAX_READ_BATCH,
+  folderNumbers,
   matchesReadJob,
   prepareReadPlan,
+  readFolder,
   readRequest,
   sameInput,
   sameReference,
@@ -21,7 +23,14 @@ import {
 import ArchiveSpace from './ArchiveSpace.vue'
 import type { ArchiveSpaceItem } from './archiveSpace'
 
-const props = defineProps<{ draft: ReadBatchDraft | null; disabled: boolean; editing?: boolean }>()
+const props = defineProps<{
+  draft: ReadBatchDraft | null
+  disabled: boolean
+  editing?: boolean
+  formRevision?: number
+  folderNumber?: (directory: string) => number
+}>()
+const folderNumber = props.folderNumber ?? folderNumbers()
 const emit = defineEmits<{ added: []; submitting: [boolean]; pending: [boolean] }>()
 const { locale, t } = useI18n()
 const tr = (zh: string, en: string) => (locale.value === 'en' ? en : zh)
@@ -94,10 +103,12 @@ const canSubmit = computed(
     drafts.value.length > 0 &&
     confirmed.value,
 )
+// A row is a snapshot. Recheck consent if the user changes the form above,
+// including changes made without selecting the next input.
 watch(
-  () => props.editing,
-  (editing) => {
-    if (editing) confirmed.value = false
+  [() => props.editing, () => props.formRevision],
+  () => {
+    confirmed.value = false
   },
   { flush: 'sync' },
 )
@@ -444,44 +455,6 @@ async function run(lookup?: Row) {
   }
 }
 const brief = (name: string) => name.split(/[\\/]/).pop()
-const folderLabels = computed(() => {
-  const labels = new Map<string, number>()
-  const directories = new Map<string, number>()
-  const seen = new Map<string, string>()
-  for (const { plan } of rows.value) {
-    for (const f of [plan.first, plan.second]) {
-      if (!f) continue
-      const name = brief(f.display_name)?.normalize('NFKC').toUpperCase()
-      if (!name) continue
-      const dir = f.path.slice(0, Math.max(f.path.lastIndexOf('/'), f.path.lastIndexOf('\\')) + 1)
-      if (!directories.has(dir)) directories.set(dir, directories.size + 1)
-      const prior = seen.get(name)
-      if (prior) {
-        labels.set(prior, directories.get(prior)!)
-        labels.set(dir, directories.get(dir)!)
-      } else seen.set(name, dir)
-    }
-  }
-  return labels
-})
-// Disambiguate repeated output names without rendering their folder paths.
-const outputFolders = computed(() => {
-  const names = new Map<string, number>()
-  const dirs = new Map<string, number>()
-  for (const { plan } of rows.value) {
-    const name = plan.outputName.normalize('NFKC').toUpperCase()
-    names.set(name, (names.get(name) ?? 0) + 1)
-    if (!dirs.has(plan.directory)) dirs.set(plan.directory, dirs.size + 1)
-  }
-  return rows.value.map(({ plan }) =>
-    (names.get(plan.outputName.normalize('NFKC').toUpperCase()) ?? 0) > 1 ? dirs.get(plan.directory) : null,
-  )
-})
-function marker(path: string) {
-  const dir = path.slice(0, Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1)
-  const number = folderLabels.value.get(dir)
-  return number ? tr('目录 ' + number, 'Folder ' + number) + ' · ' : ''
-}
 </script>
 
 <template>
@@ -536,7 +509,9 @@ function marker(path: string) {
               v-for="(f, k) in row.plan.second ? [row.plan.first, row.plan.second] : [row.plan.first]"
               :key="f.id"
             >
-              <b>R{{ k + 1 }}</b> <bdi>{{ reveal ? f.path : marker(f.path) + brief(f.display_name) }}</bdi> ·
+              <b>R{{ k + 1 }}</b>
+              {{ tr('目录', 'Folder') }} #{{ folderNumber(readFolder(f)) }} ·
+              <bdi>{{ reveal ? f.path : brief(f.display_name) }}</bdi> ·
               {{ bytes(f.byte_size) }}
             </span>
           </div>
@@ -544,16 +519,17 @@ function marker(path: string) {
             <strong
               ><FileArchive :size="15" aria-hidden="true" /> <bdi>{{ row.plan.outputName }}</bdi></strong
             >
-            <span v-if="reveal"
-              ><bdi>{{ row.plan.directory }}</bdi></span
-            >
-            <span v-else-if="outputFolders[i]" data-test="batch-target">
-              {{ tr('输出目录', 'Output folder') }} {{ outputFolders[i] }}
+            <span data-test="batch-target">
+              {{ tr('输出目录', 'Output folder') }} #{{ folderNumber(row.plan.directory) }}
+              <bdi v-if="reveal">· {{ row.plan.directory }}</bdi>
             </span>
-            <span
-              >{{ tr('预计', 'Est.') }} {{ bytes(row.plan.estimate) }} · {{ tr('参考', 'Reference') }}
-              {{ row.plan.reference ? brief(row.plan.reference.name) : tr('无', 'None') }}</span
-            >
+            <span>
+              {{ tr('预计', 'Est.') }} {{ bytes(row.plan.estimate) }} · {{ tr('参考', 'Reference') }}
+              <template v-if="row.plan.reference">
+                <bdi>{{ brief(row.plan.reference.name) }}</bdi> · #{{ row.plan.reference.id.slice(-8) }}
+              </template>
+              <template v-else>{{ tr('无', 'None') }}</template>
+            </span>
             <span v-if="reveal && row.plan.reference"
               ><bdi>{{ row.plan.reference.fasta_path }}</bdi></span
             >
@@ -676,8 +652,8 @@ function marker(path: string) {
           />
           {{
             tr(
-              '我已逐组核对输入、配对和输出。ZIP 未加密，参考仅记录摘要，不验证匹配。',
-              'I reviewed each input, pairing and output. ZIPs are not encrypted. Only a reference digest is kept. Compatibility is not verified.',
+              '我已逐组核对输入、配对、参考和输出。ZIP 未加密，参考仅记录摘要，不验证匹配。',
+              'I reviewed each input, pairing, reference and output. ZIPs are not encrypted. Only a reference digest is kept. Compatibility is not verified.',
             )
           }}
         </label>
