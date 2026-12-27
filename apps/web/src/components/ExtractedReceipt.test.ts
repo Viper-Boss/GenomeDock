@@ -59,7 +59,30 @@ it('accepts canonical records including empty instrument files and all supported
   ])
     expect(parseExtractedReceipt(encode(record))).toStrictEqual(record)
 })
-it('rejects noncanonical encoding, duplicates, rounded numbers, extra fields and unsafe entries', () => {
+it('rejects duplicate fields even when JSON.parse returns the expected values', () => {
+  const first = JSON.stringify(r1)
+  const second = JSON.stringify(r2)
+  const pair = JSON.stringify([r1, r2])
+  const text = encode(reads)
+  // Deliberately form one duplicate at each depth. A normal JSON parser
+  // silently keeps the last value, but the exported format is canonical.
+  const duplicateKind = '{"kind":"instrument_zip",' + text.slice(1)
+  const duplicateFirst = '{"entry":"private",' + first.slice(1)
+  const duplicateSecond = '{"entry":"private",' + second.slice(1)
+  for (const candidate of [
+    duplicateKind,
+    text.replace(pair, '[' + duplicateFirst + ',' + second + ']'),
+    text.replace(pair, '[' + first + ',' + duplicateSecond + ']'),
+  ]) {
+    expect(JSON.parse(candidate)).toStrictEqual(reads)
+    expect(parseExtractedReceipt(candidate)).toBeNull()
+  }
+  const duplicateFormat = encode(instrument).replace('"pod5":', '"pod5":2,"pod5":')
+  expect(JSON.parse(duplicateFormat)).toStrictEqual(instrument)
+  expect(parseExtractedReceipt(duplicateFormat)).toBeNull()
+})
+
+it('rejects noncanonical encoding, rounded numbers, extra fields and unsafe entries', () => {
   const text = encode(reads)
   for (const bad of [
     '',
@@ -70,11 +93,8 @@ it('rejects noncanonical encoding, duplicates, rounded numbers, extra fields and
     text.trim() + '\r\n',
     text.padEnd(4097),
     '\uFEFF' + text,
-    text.replace('{', '{"kind":"instrument_zip",'),
-    text.replace('"entry":', '"entry":"private","entry":'),
     text.replace('128', '128.00000000000000001'),
     text.replace('128', '1.28e2'),
-    encode(instrument).replace('"pod5":', '"pod5":2,"pod5":'),
   ])
     expect(parseExtractedReceipt(bad)).toBeNull()
   for (const change of [
