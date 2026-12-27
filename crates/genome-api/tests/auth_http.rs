@@ -17,6 +17,10 @@ use std::time::Duration;
 use tower::ServiceExt;
 
 async fn app() -> (axum::Router, tempfile::TempDir, Arc<App>) {
+    test_app(false).await
+}
+
+async fn test_app(offline: bool) -> (axum::Router, tempfile::TempDir, Arc<App>) {
     let tmp = tempfile::tempdir().unwrap();
     let cfg = AppConfig {
         mode: Mode::Server,
@@ -28,6 +32,13 @@ async fn app() -> (axum::Router, tempfile::TempDir, Arc<App>) {
         platform_label: "test".into(),
         usage_optout_markers: vec![],
     };
+    if offline {
+        cfg.ensure_dirs().unwrap();
+        genome_storage::Db::open(&cfg.db_path())
+            .unwrap()
+            .with(|db| genome_storage::settings::set(db, "offline", &true))
+            .unwrap();
+    }
     let a = App::start(cfg).await.unwrap();
     let r = router(ApiState {
         app: a.clone(),
@@ -330,6 +341,62 @@ async fn reference_import_snapshots_and_events_are_private_but_retry_still_works
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn manual_reprobe_conflicts_and_cancelled_request_leaves_no_partial_cache() {
+    let (r, _tmp, app) = test_app(true).await;
+    let setup = post("/api/v1/auth/setup")
+        .header("x-genomedock", "1")
+        .body(Body::from(r#"{"username":"admin","password":"correct-horse"}"#))
+        .unwrap();
+    let cookie = send(&r, setup).await.2.unwrap();
+    let request = || {
+        post("/api/v1/engines/reprobe")
+            .header("x-genomedock", "1")
+            .header(header::COOKIE, cookie.split(';').next().unwrap())
+            .body(Body::empty())
+            .unwrap()
+    };
+    let mut events = app.subscribe();
+    app.engines.write().await.samtools.name = "unchanged".into();
+    app.backends.write().await.native = false;
+    // Hold the last cache open to deterministically cancel the first request
+    // during publication, independent of installed executables and probe time.
+    let last = app.dynamic_engines.read().await;
+    {
+        let mut first = Box::pin(send(&r, request()));
+        tokio::select! {
+            _ = &mut first => panic!("probe finished with a cache locked"),
+            _ = tokio::time::sleep(Duration::from_secs(60)) => panic!("probe did not reach publication"),
+            _ = async {
+                while app.engines.try_read().is_ok() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            } => {}
+        }
+        let (status, response, _) = tokio::time::timeout(Duration::from_secs(2), send(&r, request()))
+            .await
+            .expect("a concurrent manual probe must not queue");
+        assert_eq!(status, StatusCode::CONFLICT);
+        let error: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(error["code"], "IN_USE");
+        assert!(error["message_zh"].as_str().unwrap().contains("稍后"));
+        assert!(error["message_en"].as_str().unwrap().contains("Try again"));
+        assert!(error.get("detail").is_none());
+    }
+    drop(last);
+    assert_eq!(app.engines.try_read().unwrap().samtools.name, "unchanged");
+    assert!(!app.backends.try_read().unwrap().native);
+    assert!(!std::iter::from_fn(|| events.try_recv().ok())
+        .any(|e| matches!(e, genome_service::events::Event::EnginesChanged)));
+    let (status, response, _) = send(&r, request()).await;
+    assert_eq!(status, StatusCode::OK);
+    let result: Value = serde_json::from_str(&response).unwrap();
+    assert_eq!(result["samtools"]["name"], "samtools");
+    assert!(app.backends.read().await.native);
+    assert!(app.offline());
+    app.stop().await;
 }
 
 #[tokio::test]

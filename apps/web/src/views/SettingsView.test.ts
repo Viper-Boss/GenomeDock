@@ -95,6 +95,26 @@ it('keeps keyboard focus on the recheck control while blocking duplicate probes'
   expect(document.activeElement).toBe(check.element)
 })
 
+it('explains contention while a job is using the engines and allows a later retry', async () => {
+  const w = render(ready)
+  await flushPromises()
+  const check = w.get('[data-test=settings-reprobe]')
+  mocks.post.mockRejectedValueOnce({ body: { code: 'IN_USE', detail: '/private/engine' } })
+  await check.trigger('click')
+  await flushPromises()
+  expect(w.get('[role=alert]').text()).toContain('Tools are in use')
+  expect(w.text()).not.toContain('/private')
+  expect(w.findAll('tbody tr')).toHaveLength(0)
+  i18n.global.locale.value = 'zh-CN'
+  await flushPromises()
+  expect(w.get('[role=alert]').text()).toContain('任务结束')
+  mocks.post.mockResolvedValueOnce(ready)
+  await check.trigger('click')
+  await flushPromises()
+  expect(w.get('[role=status]').text()).toContain('已就绪')
+  expect(w.findAll('tbody tr')).toHaveLength(6)
+})
+
 it('displays a missing Minimap2 separately from a failed request', async () => {
   i18n.global.locale.value = 'zh-CN'
   const w = render({ ...ready, minimap2: undefined })

@@ -927,7 +927,7 @@ pub async fn engines(State(s): State<ApiState>) -> ApiResult<genome_service::Eng
 }
 
 pub async fn reprobe(State(s): State<ApiState>) -> ApiResult<genome_service::EngineSet> {
-    Ok(Json(s.app.reprobe_engines().await))
+    Ok(Json(s.app.reprobe_engines().await?))
 }
 
 pub async fn monitor(State(s): State<ApiState>) -> ApiResult<Value> {

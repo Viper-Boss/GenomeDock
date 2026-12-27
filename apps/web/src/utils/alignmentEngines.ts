@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { api } from '../api/client'
+import { api, type ApiError } from '../api/client'
 import type { EngineSet } from '../api/types'
 import { useApp } from '../stores/app'
 import { useLive } from '../stores/live'
@@ -15,6 +15,7 @@ export function useAlignmentEngines(enabled: () => boolean = () => true) {
   const engines = shallowRef<EngineSet | null>(null)
   const loading = ref(false)
   const failed = ref(false)
+  const inUse = ref(false)
   const mismatch = computed(
     () => engines.value?.minimap2?.ok === true && engines.value.minimap2.version !== minimapVersion,
   )
@@ -23,6 +24,11 @@ export function useAlignmentEngines(enabled: () => boolean = () => true) {
   )
   const status = computed(() => {
     if (loading.value) return l('正在检测工具…', 'Checking engines…')
+    if (inUse.value)
+      return l(
+        '正在使用或更新工具，请等任务结束后重新检测。',
+        'Tools are in use or updating. Recheck after the job finishes.',
+      )
     if (failed.value || !engines.value)
       return l('未能确认工具状态，请重试。', 'Engine status unavailable. Retry the check.')
     if (engines.value.minimap2?.ok !== true) return l('Minimap2 不可用', 'Minimap2 unavailable')
@@ -59,6 +65,7 @@ export function useAlignmentEngines(enabled: () => boolean = () => true) {
     probing = manual
     loading.value = true
     failed.value = false
+    inUse.value = false
     engines.value = null
     try {
       const data = manual
@@ -68,8 +75,11 @@ export function useAlignmentEngines(enabled: () => boolean = () => true) {
       if (typeof data?.samtools?.ok !== 'boolean') throw Error('Invalid engine status')
       engines.value = data
       if (app.about && data.bcftools && data.bgzip && data.tabix && data.aria2c) app.about.engines = data
-    } catch {
-      if (!request.signal.aborted) failed.value = true
+    } catch (e) {
+      if (!request.signal.aborted) {
+        failed.value = true
+        inUse.value = manual && (e as ApiError | undefined)?.body?.code === 'IN_USE'
+      }
     } finally {
       if (pending === request) {
         pending = undefined
