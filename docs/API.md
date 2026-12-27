@@ -1,13 +1,63 @@
 # API（v1）
 
-基础路径 `/api/v1`。所有响应为 JSON。错误格式：
+基础路径 `/api/v1`。除 SSE 等特殊响应外，默认使用 JSON。业务错误示例
 
 ```json
 { "code": "REFERENCE_MISMATCH", "message_zh": "…", "message_en": "…", "retryable": false, "job_id": null, "detail": "…" }
 ```
 
-认证：桌面版 `Authorization: Bearer <token>`；NAS 版 Cookie `gd_session`。所有非 GET 请求必须带
-`X-GenomeDock: 1`。创建型请求支持 `client_request_id` 防重复提交。
+桌面版用 `Authorization: Bearer <token>`，NAS 版用 Cookie `gd_session`。POST、PUT、PATCH、DELETE 均带 `X-GenomeDock: 1`，包括只读 POST。NAS 浏览器请求的 Origin 主机和端口须与 Host 一致。除根路径 `/health` 和 `/api/v1/auth/` 下的接口外，业务接口均需认证。遵守 `Cache-Control: private, no-store`，不要记录含文件名、路径、位点或档案信息的请求和响应。
+
+## 文件检索和登记
+
+- `POST /files/search` 与 `GET /files` 共用筛选条件。请求体可为 `{}`，或传 `{"search":"run_1","format":"bam","reference":"matched","sort":"name","page":1,"page_size":50}`。按显示名作字面子串匹配，搜索词最多 4096 字节。`reference` 可选 `matched` 或 `unmatched`，`sort` 可选 `name` 升序或 `size` 降序，默认按登记时间倒序。返回 `{items,total,page,page_size}`，每页最多 200 项。
+- `POST /fs/browse` 传 `{}` 列出授权根目录，或传 `{"path":"/data/run"}`。返回 `{path,parent,entries,truncated}`，`entries` 每项含 `{name,path,is_dir,size,format_hint}`。`truncated=true` 表示清单不完整。优先使用这两个 POST，避免把名称和路径写入 URL。
+- `DELETE /files/{id}/registration` 和 `DELETE /references/{id}` 仅移除登记。有依赖时返回 HTTP 409 `IN_USE`，`detail` 只有计数，如 `profiles=1;files=0;jobs=0;workflows=0`。检查档案（含已撤销授权的档案）、关联文件、活动任务和工作流。
+
+## 我的基因组
+
+### 局部覆盖
+
+1. `GET /genome/coverage-options` 返回 `{files:[{id,display_name,byte_size,created_at,reference_id}],references:[{id,name,created_at}]}`。仅列授权范围内已登记的 BAM/CRAM 和已验证参考。`reference_id` 可为 null。列表不逐项检查磁盘可用性。
+2. `GET /files/{id}/coverage-contigs` 返回 `{sample_scope,sequences:[{name,length}]}`。按文件头的 `@RG SM` 标签区分 `single`、`unknown`（未标注或标注不全）和 `multiple`。多样本返回空序列列表，区间请求拒绝并报 `FORMAT_UNSUPPORTED`。其余均按整个文件统计，不验证个人身份。
+3. `POST /files/{id}/coverage-gaps` 传 `{"reference_id":"ref-id","chrom":"chr1","start":441,"end":640,"threshold":10}`。要求本地索引可用、参考逐序列 M5 和长度匹配。坐标从 1 开始且包含首尾，最长 20,000 bp，阈值为 1–1,000 的整数。
+
+返回 `{chrom,start,end,threshold,length,min_depth,max_depth,mean_depth,zero_bases,low_bases,longest_gap,gap_count,depths,gaps}`。`depths[0]` 对应 `start`，包括零深度位置。`gaps` 每项为 `{start,end,length,min_depth,mean_depth,zero_bases}`，只合并连续且严格低于阈值的位置。
+
+### 收藏复查与年度回顾
+
+`POST /profiles` 要求有效授权、单样本 BGZF VCF、索引和已验证参考。以下操作均传 `id` 指定档案。
+
+- `{"action":"locus_info","id":"profile-id"}` 返回 `{sequences:[{chr,length,clinical}],assembly,saved:[{chr,pos}]}`。`{"action":"review_info","id":"profile-id"}` 返回 `{favorite_count,assembly}`。无法确定版本时 `assembly` 为 null。
+- `{"action":"review_favorites","id":"profile-id","from":"<sha256-A>","to":"<sha256-B>"}` 复查 1–500 个变异收藏。用两份不同本地 ClinVar 快照的 64 位小写十六进制 SHA-256，均须匹配档案的 GRCh37 或 GRCh38。返回 `{assembly,from,to,rows:[{chr,pos,reference,alt,status,before,after}]}`。
+- 仅 `status=ok` 的条目会比较证据，要求参考吻合、当前 GT 含精确 ALT 且 FILTER 为 PASS。`before`、`after` 每项含 `{variation_id,classification,review,conflicts,conflict,condition}`，空数组表示没有可展示的证据。其余状态为 `unverified`、`not_called`、`filtered`、`unsupported`、`too_many`。任一侧超过 50 条或 2 MiB 时两侧均留空，批量结果超出 6 MiB 限制会整体失败。
+
+`POST /genome/year-review` 传 `{}` 默认当前 UTC 年，或从响应的 `years` 中选年传 `{"year":2026}`。返回 `{year,current_year,years,generated_at,months,formats,tasks,verification,excluded_files,excluded_jobs}`。按工作区汇总，`months` 12 行各含 `{month,files,bytes,completed,failed,cancelled,interrupted}`。按登记时间统计仍在库的文件，按结束时间统计任务。`formats` 每项为 `{format,count,bytes}`，`tasks` 每项为 `{kind,count}`，仅计已完成任务。`verification` 含 `{hashed,alignments,passed,failed}`，反映当前哈希和快速检查记录。两项排除计数覆盖整个工作区。
+
+## 归档和备份核验
+
+用 `POST /jobs` 创建异步任务，可传 `client_request_id` 防重复提交。返回任务对象，按 `id` 查询最终状态及 `result`。三种归档都不覆盖已有文件，不支持 `resumable:true`。输出未加密，保留原件及所需参考。以下示例中的 ID 和路径须替换为本机登记值或服务端授权路径。
+
+| kind | 请求体示例 | 输出 |
+|---|---|---|
+| `reads_zip` | `{"kind":"reads_zip","file_id":"R1","second_file_id":"R2","output_dir":"/backup"}` | 默认 `<stem>.reads.zip`，逐字节保留 FASTQ |
+| `reads_cram` | `{"kind":"reads_cram","file_id":"R1","reference_id":"ref-id","threads":4,"output_dir":"/backup"}` | 默认 `<stem>.reads.cram` 和相邻 `.cram.crai`，用 minimap2 和 samtools 新建比对，无法还原原始 FASTQ 字节 |
+| `instrument_zip` | `{"kind":"instrument_zip","instrument":{"directory":"/data/run","fingerprint":"<预览值>","confirmed":true},"output_dir":"/backup"}` | 默认 `instrument.zip`，在 `data/` 下保留入选文件的相对路径 |
+
+三种任务均可传 `output_name` 指定带小写 `.zip` 或 `.cram` 后缀的文件名。CRAM 必须传已验证的 `reference_id`，两种 ZIP 可选。`reference` 结果为 null 或 `{sha256,sequence_count,bases,assembly}`，归档不附带参考原件。
+
+- **读段**。`file_id` 指定 FASTQ，可为 gzip。单端省略 `second_file_id`，双端按 R1、R2 提交并核对读段配对。ZIP 内为 `R1.fastq` 和可选 `R2.fastq`（压缩输入另加 `.gz`）及 `manifest.json`，清单含 `{schema:1,layout,files,reference}`。`layout` 为 `single` 或 `paired`，`files` 每项含 `{entry,sha256,reads,bases,bytes}`。两种读段任务都返回 `{reads,bases,paired,reference,files,input_bytes,sha256,bytes}`，双端一对计两条。CRAM 另含 `mapped_reads,resources,minimap2,samtools,index_bytes,index_sha256`。另查 `output_file_id` 和 `reference_bound` 判断登记、关联是否成功。
+- **仪器目录**。先向 `POST /instrument/preview` 传 `{"directory":"/data/run"}`，返回 `{files,bytes,skipped,formats,fingerprint,estimated_output_bytes}`。`fingerprint` 用于核对目录元数据，不校验文件内容。确认非空清单后提交同目录和指纹，`output_dir` 必须在输入目录树外。只收录 BCL、BCL.GZ、CBCL、FAST5、POD5、BLOW5、SLOW5，不能代替整目录备份。包内 `manifest.json` 的 `layout` 为 `instrument`，`files` 每项含 `{index,bytes,sha256}`，按 ZIP 条目从 0 编号。任务返回 `{file_count,formats,skipped,input_bytes,bytes,sha256,reference}`。
+- **查看路径**。归档和核验任务的常规响应隐藏输入、输出路径、命令及敏感参数。仅对已完成的三种归档任务按需调用 `POST /jobs/{id}/archive-path`，返回 `{path}`。此操作复查目录权限，不保证产物还在或内容完整。
+- **核验**。向 `POST /jobs` 传 `{"kind":"pack_verify","verification":{"source_job_id":"archive-job-id","copy_path":"/backup/copy.zip"}}`。省略 `copy_path` 核验原产物。副本可独立核验，需授权范围内相同扩展名的绝对文件路径，拒绝符号链接。CRAM 须附同名 `.cram.crai`。依照已完成归档任务记录比对字节数和 SHA-256，不解包、不登记。大小不符报 `CONFLICT`，摘要不符报 `CHECKSUM_FAILED`。成功结果含 `{verified:true,source_job_id,source_kind,bytes,index_bytes,copy}`，ZIP 的 `index_bytes` 为 0。
+
+## 任务列表和会话
+
+- `GET /jobs?group=archive&page=1&page_size=50` 返回 `{items,total}`。默认组 `all`，默认第一页、每页 50 项，最多 200 项。按创建时间倒序，同时间按写入顺序倒序。`archive` 包含三类归档及核验的所有状态，`failed` 包含失败、中断、取消。
+- 发布产物阶段禁止取消。仅失败、取消或中断的任务可重试。`DELETE /jobs/{id}/checkpoint` 成功返回 `{"ok":true}`。若仍有活动任务或工作流使用断点则拒绝清理。清理中断且 `params.discard_pending` 为真时可重试。
+- `GET /events` 是 SSE，NAS 会话在连接期间持续复核。断线重连后应重新拉取列表和详情。收到 HTTP 401 时清空本次会话中的敏感视图并重新登录。
+
+## 接口速查
 
 | Method | Path | 说明 |
 |---|---|---|
@@ -27,8 +77,8 @@
 | GET | `/references` · `/references/catalog?live=true` · `/references/{id}/contigs` | 参考库 / 官方资源 / 序列 MD5 |
 | POST | `/references/import` `{path,name}` · `/references/download` `{resource_id}` · `/references/match` | 导入 / 下载 / 匹配 |
 | DELETE | `/references/{id}` | 删除登记（被引用时 409 IN_USE） |
-| POST | `/jobs` | 创建任务：`{kind, file_id, reference_id?, output_dir?, output_name?, threads?, create_index?, quickcheck_after?, csi?, client_request_id?}` |
-| GET | `/jobs?group=all\|running\|waiting\|completed\|failed` · `/jobs/{id}` · `/jobs/{id}/events` | 任务 |
+| POST | `/jobs` | 创建任务，按 `kind` 提交输入和输出参数 |
+| GET | `/jobs?group=all\|running\|waiting\|completed\|failed\|archive&page=1&page_size=50` · `/jobs/{id}` · `/jobs/{id}/events` | 任务分页、详情和事件记录 |
 | POST | `/jobs/{id}/cancel` · `/jobs/{id}/retry` | 取消 / 重试 |
 | GET/POST | `/downloads` `{uri \| torrent_base64 \| resource_id}` | 下载列表 / 新建 |
 | POST | `/downloads/{id}/pause` · `/resume` · DELETE `/downloads/{id}?delete_files=` | 控制 |
@@ -41,7 +91,7 @@
 | GET/POST | `/onboarding` | 首次启动向导 |
 | GET | `/events` | SSE：`job_updated`、`files_changed`、`references_changed`、`downloads_updated`、`monitor`、`monitor_idle`、`usage_stats` |
 
-任务 `kind`：`quickcheck, index, faidx, cram_to_bam, bam_to_cram, to_fastq, bam_to_sam, sam_to_bam, vcf_bgzip, flagstat, stats, coverage, sha256`（`reference_import` 由参考导入/下载自动创建）。
+常用任务 `kind` 包括 `quickcheck, index, faidx, cram_to_bam, bam_to_cram, to_fastq, bam_to_sam, sam_to_bam, vcf_bgzip, flagstat, stats, coverage, sha256, reads_zip, reads_cram, instrument_zip, pack_verify`（`reference_import` 由参考导入/下载自动创建）。
 
 错误码：`REFERENCE_MISMATCH, REFERENCE_MISSING, DISK_SPACE_LOW, PATH_FORBIDDEN, FORMAT_UNSUPPORTED, INDEX_REQUIRED, ENGINE_NOT_FOUND, ENGINE_FAILED, DOWNLOAD_QUOTA_REACHED, CHECKSUM_FAILED, JOB_INTERRUPTED, OUTPUT_EXISTS, SAME_FILE, NOT_FOUND, INVALID_INPUT, CONFLICT, IN_USE, UNAUTHORIZED, FORBIDDEN, RATE_LIMITED, INTERNAL`。
 

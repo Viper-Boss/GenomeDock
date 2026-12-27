@@ -1,9 +1,19 @@
 # 隐私政策 / Privacy policy
 
-适用于 GenomeDock（Windows 桌面版、飞牛 fnOS 版、Docker 版）。最后更新：2026-12-26。
+适用于 GenomeDock（Windows 桌面版、飞牛 fnOS 版、Docker 版）。最后更新：2026-12-27。
 
 GenomeDock 是在**你自己的电脑或 NAS 上**运行的开源软件，NAS 登录账号保存在本地，项目方不运营基因数据服务器。
 项目维护者收不到、也存不下你的任何数据。本页列出软件会进行的**全部**联网行为。
+
+## 测序归档与副本复查 · 开发预览
+
+这些操作由当前电脑或自管 NAS 执行，不向项目方或第三方交付样本。请先检查所选路径指向的实际设备，映射盘、挂载盘、同步目录和操作系统备份可能通过网络复制文件。完全离线模式无法控制这些系统服务。
+
+- 仪器目录预览读取名称与元数据，返回格式计数、总量、跳过数和目录指纹。确认后生成的 ZIP 保留入选内容及相对路径，名称、读名和内容可能识别个人。FASTQ ZIP 使用固定条目名，仍完整保留原始字节。两个 ZIP 的清单包含逐项摘要和可选参考指纹。
+- 参考压缩会在输出目录的 `.reads-part-` 临时目录处理读段、参考和比对结果。保存的 CRAM 包含读名首字段、序列与质量，CRAI 记录索引信息。ZIP、CRAM、索引和临时目录均未额外加密，异常中断后可能有残留。请使用访问受限、无自动同步的目录。
+- 任务数据库保存路径、输入和参考标识、大小、校验值及运行状态。归档和复查任务的列表、详情及推送隐藏输出路径和原始请求。选中已完成的归档任务后可主动查看输出位置。复查副本只读所选文件及配套索引，与原任务记录核对，不解压、不登记副本。移除文件登记不会擦除任务历史或导出物。
+
+Packing and verification use the current machine or your NAS. ZIP entries, read names, CRAM, temporary data and local job records may identify you. They are not additionally encrypted. Keep them on trusted, private storage. Mapped drives, backups and sync clients operate independently of the app.
 
 ## 我的基因组 · 开发预览
 
@@ -11,7 +21,11 @@ GenomeDock 是在**你自己的电脑或 NAS 上**运行的开源软件，NAS �
 
 对比只查询本地 ClinVar 库。明确确认导出后，浏览器生成明文 JSON，包含位点、证据、快照日期和校验值，不附加个人档案代号、源文件名或本地路径。位点仍可能敏感。下载目录、浏览器历史及同步备份由你管理。此次功能未增加外部请求。
 
-My genome uses the local service and local ClinVar snapshots. Supplier checksums stay in the panel. Jobs can continue after navigation. Explicit JSON exports include sensitive locus information in plain text. Protect the download and any synchronized copies.
+覆盖盲区检查按选定文件和区间执行，本地系统的进程查看工具可能显示文件路径和查询区间。导出的 BED 记录序列和区间。选择档案时即会核对授权及本地 VCF 状态，复查时临时保存目标区间，生成的打印摘要含变异位置、等位序列和证据。年度回顾按工作区汇总不同样本的文件和任务，不输出个人名称和路径。明文 HTML 可以离线打印，浏览器、打印机、PDF 和打印队列中的副本都需要妥善保管。
+
+文件检索和目录浏览在新界面中使用请求体传参。API 响应禁止缓存。NAS 注销或撤权后，事件流在推送前及空闲检查时复核会话并关闭失效连接。已下载的文件、其他应用的缓存和已经显示在别处的截图无法远程撤回。
+
+My genome uses the local service and local ClinVar snapshots. Supplier checksums stay in the panel. Jobs can continue after navigation. Explicit JSON exports include sensitive locus information in plain text. Protect the download and any synchronized copies. BED exports and printable HTML may include sensitive coordinates, alleles and annotations. Local process lists may show paths and intervals.
 
 ## 1. 你的基因数据
 

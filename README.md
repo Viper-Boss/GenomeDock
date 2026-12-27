@@ -196,11 +196,17 @@ pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build  # 桌面安装
 
 架构与决策见 [docs/ADR-001.md](docs/ADR-001.md)，接口见 [docs/API.md](docs/API.md)。
 
+## 测序归档 / Sequencing archives · 开发预览
+
+在「格式转换」中[选择归档方式](docs/USER_GUIDE.md#测序归档与参考压缩)。可将[仪器目录](docs/media/incremental/instrument-pack.png)中支持的七类文件或[单双端 FASTQ](docs/media/incremental/fastq-zip.png)原样打包为 ZIP。可选参考只记录指纹。需要比对文件时，选择已验证的 FASTA，把符合条件的短读段[压缩为 CRAM 并建索引](docs/media/incremental/fastq-cram.png)。从任务中心[复查副本](docs/media/incremental/archive-verify.png)，同时核对 CRAM 与 CRAI。
+
+Keep your originals. The unencrypted ZIP preserves the selected files, not a complete instrument run. Reference-based CRAM stores a new alignment, changes record order and drops FASTQ header comments. Keep the exact FASTA. Local verification checks a saved archive or copy against the completed job’s SHA-256 values.
+
 ## 我的基因组 / My genome · 开发预览
 
-在[个人工作台](docs/USER_GUIDE.md#我的基因组)核对测序交付清单、查看授权档案的位点证据，并对比两份本地 ClinVar 快照。缺失与未匹配单独显示。示例均使用合成数据。
+在[个人工作台](docs/USER_GUIDE.md#我的基因组)核对测序交付清单、查看授权档案的位点证据，并对比两份本地 ClinVar 快照。缺失与未匹配单独显示。还可检查局部低覆盖区间、批量复查收藏的变异和查看工作区年度回顾。个人数据示例均为合成。
 
-[Check deliveries](docs/media/incremental/personal-delivery.png), [review a locus](docs/media/incremental/personal-locus.png) and [compare local ClinVar snapshots](docs/media/incremental/personal-changes.png). Research preview only.
+[Check deliveries](docs/media/incremental/personal-delivery.png), [review a locus](docs/media/incremental/personal-locus.png) [compare local ClinVar snapshots](docs/media/incremental/personal-changes.png), inspect coverage gaps, recheck favorites and [review workspace activity](docs/media/incremental/personal-year.png). Research preview only.
 
 ## 全基因组质控与浏览 / Genome workspace
 

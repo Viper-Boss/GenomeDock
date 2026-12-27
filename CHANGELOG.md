@@ -1,5 +1,11 @@
 # Changelog
 
+## 未发布 · 个人工作台与测序归档
+
+- Add byte-preserving ZIP archives for FASTQ and selected instrument files, optional reference fingerprints, and short-read CRAM with a required verified FASTA and CRAI index. Check original outputs or moved copies against saved SHA-256 values.
+- Check delivery inventories, inspect local coverage gaps, review individual calls and favorite variants across local ClinVar snapshots, and export an annual workspace summary.
+- Page through task history, protect in-use files and references, recover queued work on restart, and stop live updates after session revocation.
+
 ## 0.1.4 — 2026-12-27
 
 - Backport the upstream GLib string iterator fix (RUSTSEC-2024-0429) for Linux desktop builds. Add an optimized regression test.

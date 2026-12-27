@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Shared assertions for the two synthetic archive suites. Never log paths or API payloads.
+import assert from 'node:assert/strict'
+import { copyFileSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { basename, join, resolve } from 'node:path'
+import { digest } from './local-session.mjs'
+
+function assertHidden(value, names) {
+  const text = JSON.stringify(value).toLowerCase()
+  for (const name of names) assert(!text.includes(name.toLowerCase()))
+}
+
+// The global monitor stays open for four seconds after a job. Avoid capturing
+// an overlay (including machine details) instead of the requested panel.
+export async function capture(locator, options = {}) {
+  await locator.page().locator('aside.monitor').waitFor({ state: 'hidden' })
+  return locator.screenshot({ animations: 'disabled', ...options })
+}
+
+export function archiveChecks({ page, base, api, pub, root, step }) {
+  const get = (s) => page.locator(s)
+  const card = get('#read-pack-result')
+  const post = (path) =>
+    page.waitForResponse((r) => r.request().method() === 'POST' && r.url() === base + '/api/v1' + path)
+  let pathRequests = 0
+  let approved = 0
+  let leaked = false
+  const privateNames = [basename(root)]
+  const shots = process.env.GD_QA_SHOTS ? resolve(process.env.GD_QA_SHOTS) : null
+  async function inspect(node, label) {
+    for (const width of [390, 1380]) {
+      await page.setViewportSize({ width, height: 960 })
+      await node.evaluate(
+        () => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => ok()))),
+      )
+      assert(
+        await node.evaluate(
+          (el) =>
+            el.scrollWidth <= el.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1,
+        ),
+      )
+    }
+    const text = await node.innerText()
+    assertHidden(text, privateNames)
+    assert(!/[a-f0-9]{64}/i.test(text))
+    if (shots)
+      writeFileSync(join(shots, label + '.png'), await capture(node), {
+        flag: 'wx',
+      })
+  }
+  page.on('request', (req) => {
+    if (req.url().endsWith('/archive-path')) pathRequests++
+    const url = decodeURI(req.url()).toLowerCase()
+    if (privateNames.some((name) => url.includes(name.toLowerCase()))) leaked = true
+  })
+  async function protectedJob(created, job) {
+    const { items } = await api('/jobs?group=all&page_size=100')
+    const listing = items.find((entry) => entry.id === job.id)
+    assert(listing)
+    for (const item of [created, job, listing]) {
+      assert.equal(item.output_path, null)
+      assertHidden(item, privateNames)
+      const request = item.params?.request
+      if (request) {
+        assert(!request.output_dir && !request.output_name && !request.instrument?.directory)
+        assert(!request.verification?.copy_path)
+      }
+    }
+    assertHidden(await api('/jobs/' + job.id + '/events'), privateNames)
+    assert(!leaked)
+    assert.equal(pathRequests, approved)
+  }
+  async function pathCheck(response, job, output, inputs = []) {
+    step(job.kind + ' protected list and job responses')
+    privateNames.push(basename(output), ...inputs.map((file) => basename(file)))
+    await protectedJob(await response.json(), job)
+    step(job.kind + ' output path on explicit request only')
+    await card.waitFor()
+    const toggle = get('#pack-show-path')
+    const path = '/jobs/' + job.id + '/archive-path'
+    assertHidden(await card.innerHTML(), privateNames)
+    approved++
+    const [reply] = await Promise.all([post(path), toggle.click()])
+    assert.equal(reply.status(), 200)
+    assert.deepEqual(reply.request().postDataJSON(), {})
+    const value = await reply.json()
+    const a = statSync(value.path, { bigint: true }),
+      b = statSync(output, { bigint: true })
+    assert.equal(a.dev, b.dev)
+    assert.equal(a.ino, b.ino)
+    await card.getByText(value.path, { exact: true }).waitFor()
+    await toggle.click()
+    assertHidden(await card.innerHTML(), privateNames)
+    assert.equal(pathRequests, approved)
+  }
+  async function verify(job, output, withCopy = false) {
+    const cram = job.kind === 'reads_cram'
+    const originals = cram ? [output, output + '.crai'] : [output]
+    const before = originals.map(digest)
+    const start = get('#verify-pack-start')
+    const toggle = get('#verify-pack-toggle')
+    const alert = get('.verify [role=alert]')
+    const returnToJob = async () => {
+      await get('#pack-verified button').click()
+      await page.waitForURL(base + '/jobs?id=' + job.id)
+      await toggle.waitFor()
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+    }
+    const submit = async (copy = null, expected = 200, mismatch = false) => {
+      if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click()
+      if (copy) {
+        await get('#verify-pack-copy').check()
+        assert(await start.isDisabled())
+        await get('#verify-pack-pick').click()
+        await get('#picker-path').fill(copy)
+        await get('.modal .mf .primary').click()
+        assertHidden(await card.innerHTML(), privateNames)
+        if (expected === 200 && !mismatch) await inspect(get('.verify'), 'check-' + job.kind + '-copy')
+      } else assert(await get('#verify-pack-original').isChecked())
+      const [reply] = await Promise.all([post('/jobs'), start.click()])
+      assert.equal(reply.status(), expected)
+      const req = reply.request().postDataJSON()
+      assert.equal(req.kind, 'pack_verify')
+      assert.deepEqual(req.verification, { source_job_id: job.id, copy_path: copy })
+      assert(req.client_request_id)
+      const data = await reply.json()
+      if (expected !== 200) {
+        assert.equal(data.code, { 403: 'PATH_FORBIDDEN', 404: 'NOT_FOUND', 409: 'CONFLICT' }[expected])
+        await alert.waitFor()
+        assertHidden(await alert.innerText(), privateNames)
+        assertHidden(data, privateNames)
+        await toggle.click()
+        return
+      }
+      await page.waitForURL(base + '/jobs?id=' + data.id)
+      const result = get('#pack-verified')
+      await result.waitFor()
+      assert.equal(await result.getAttribute('data-code'), mismatch ? 'mismatch' : 'match')
+      const current = await api('/jobs/' + data.id)
+      assert.equal(current.kind, 'pack_verify')
+      assert.equal(current.state, mismatch ? 'failed' : 'completed')
+      if (mismatch) assert.equal(current.error_code, 'CHECKSUM_FAILED')
+      else
+        assert.deepEqual(current.result, {
+          verified: true,
+          source_job_id: job.id,
+          source_kind: job.kind,
+          bytes: job.result.bytes,
+          index_bytes: job.result.index_bytes ?? 0,
+          copy: !!copy,
+        })
+      await protectedJob(data, current)
+      assertHidden(await result.innerText(), privateNames)
+      if (copy) await inspect(result, 'check-' + job.kind + (mismatch ? '-mismatch' : '-match'))
+      assert.deepEqual(originals.map(digest), before)
+      assert.equal(await card.count(), 0)
+    }
+    step(job.kind + ' check original')
+    await submit()
+    if (!withCopy) return
+    const dir = join(pub, 'Backup-' + job.kind)
+    mkdirSync(dir)
+    const file = join(dir, cram ? 'Backup.CRAM' : 'Backup.ZIP')
+    privateNames.push(basename(dir), basename(file))
+    copyFileSync(output, file)
+    await returnToJob()
+    if (!cram) {
+      step('file outside authorized folders')
+      const outside = join(root, 'OffLimits-' + job.kind + '.zip')
+      copyFileSync(output, outside)
+      privateNames.push(basename(outside))
+      await submit(outside, 403)
+      assert.equal(digest(outside), before[0])
+    }
+    if (cram) {
+      step('missing CRAI')
+      await submit(file, 404)
+      copyFileSync(output + '.crai', file + '.crai')
+    }
+    const copies = cram ? [file, file + '.crai'] : [file]
+    step(job.kind + ' check copy')
+    await submit(file)
+    assert.deepEqual(copies.map(digest), before)
+    // Mutate only this test's disposable backup, never the packed output.
+    const changed = cram ? file + '.crai' : file
+    const bytes = readFileSync(changed)
+    bytes[0] ^= 1
+    writeFileSync(changed, bytes)
+    const after = copies.map(digest)
+    assert.notDeepEqual(after, before)
+    await returnToJob()
+    step(job.kind + ' same-size mutation')
+    await submit(file, 200, true)
+    assert.deepEqual(copies.map(digest), after)
+    await returnToJob()
+    step(job.kind + ' shorter backup rejected')
+    writeFileSync(changed, bytes.subarray(1))
+    const truncated = copies.map(digest)
+    await submit(file, 409)
+    assert.deepEqual(copies.map(digest), truncated)
+    assert.deepEqual(originals.map(digest), before)
+    assert.deepEqual(readdirSync(dir).sort(), copies.map((path) => basename(path)).sort())
+    assert(!leaked)
+    assert.equal(pathRequests, approved)
+    console.log(
+      'PASS ' + job.kind + ' explicit checks, same-length corruption and size guard without file writes',
+    )
+  }
+  return { pathCheck, verify }
+}
