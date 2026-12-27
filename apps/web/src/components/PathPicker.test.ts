@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { i18n } from '../i18n'
 import PathPicker from './PathPicker.vue'
 
@@ -149,6 +149,150 @@ const bad = [entry('other.bam.gz'), entry('hidden.vcf.gz'), entry('fastq.gz.txt'
 const clear = '[data-picker-clear]'
 const retry = '[data-picker-retry]'
 const warning = '[data-picker-limit]'
+
+describe('opt-in desktop paths', () => {
+  const open = '[data-test="local-path-open"]'
+  const input = '[data-test="local-path-input"]'
+  const error = '[data-test="local-path-error"]'
+  const use = '[data-test="local-path-confirm"]'
+  const cancel = '[data-test="local-path-cancel"]'
+  const options = { ...reads, allowLocalPaths: true }
+  const one = 'C:\\本地 #1\\READ B.fastq.GZ'
+  const two = 'd:/本地 %2/READ A.FQ'
+
+  beforeEach(() => {
+    mocks.isTauri.mockReturnValue(true)
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32')
+  })
+  afterEach(() => vi.restoreAllMocks())
+
+  it('waits for confirmation, preserves spelling and order, and supports quoted paths and CRLF', async () => {
+    const w = mount(PathPicker, { props: options, attachTo: document.body, global: { plugins: [i18n] } })
+    await flushPromises()
+    expect(document.activeElement).toBe(w.get(open).element)
+    expect(w.get(use).attributes('disabled')).toBeDefined()
+    const text = w.get(input)
+    await text.setValue('"' + one + '"\r\n' + two + '\r\n')
+    await text.trigger('keydown.enter')
+    expect(w.emitted('pick')).toBeUndefined()
+    expect(w.get(use).attributes('disabled')).toBeUndefined()
+    await w.get(use).trigger('click')
+    expect(w.emitted('pick')).toEqual([[[one, two]]])
+    expect(w.emitted('close')).toHaveLength(1)
+    expect(w.find(input).exists()).toBe(false)
+    expect(mocks.pickFiles).not.toHaveBeenCalled()
+    expect(mocks.post).not.toHaveBeenCalled()
+  })
+
+  it('rejects every invalid list without exposing paths in messages or picking a subset', async () => {
+    const w = mountPicker(options)
+    for (const badPath of [
+      ' ', '""', 'a.fq', 'C:read.fq', '/tmp/read.fq', 'https://sample/read.fq', 'file:///C:/read.fq',
+      '\\\\server\\samples\\read.fq', '//server/sample/read.fq', '\\\\?\\C:\\read.fq', '\\\\.\\C:\\read.fq',
+      'C:/NUL.fq', 'C:/con/READ.fq', 'C:/Lpt1.txt/READ.fq', 'C:/..\\read.fq', 'C:/read:extra.fq',
+      'C:/test.\u0001/READ.fq', 'C:/a\tb.fq', 'C:/a\u202Eb.fq', 'C:/wrong.gz', 'C:/read.txt',
+      '"' + two, two + '"', '"' + two + '" "' + one + '"', one.toLowerCase().replaceAll('\\', '/'),
+      '\n' + two, 'C:/another.fq\n' + two,
+    ]) {
+      await w.get(input).setValue(one + '\n' + badPath)
+      expect(w.get(use).attributes('disabled')).toBeDefined()
+      expect(w.get(error).text()).not.toContain('本地 #1')
+      await w.get(use).trigger('click')
+    }
+    expect(w.get(warning).text()).toContain('最多选择 2')
+    expect(w.emitted('pick')).toBeUndefined()
+    expect(mocks.post).not.toHaveBeenCalled()
+    await w.get(input).setValue(two)
+    expect(w.find(error).exists()).toBe(false)
+    await w.get(cancel).trigger('click')
+    expect(w.emitted('close')).toHaveLength(1)
+  })
+
+  it('clears pasted text on native cancel and accepts only a valid new selection', async () => {
+    i18n.global.locale.value = 'en'
+    mocks.pickFiles.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error(one))
+      .mockResolvedValueOnce(['C:/wrong.gz']).mockResolvedValueOnce([two, one])
+    const w = mountPicker(options)
+    await w.get(input).setValue(one)
+    await w.get(open).trigger('click')
+    await flushPromises()
+    expect(w.get<HTMLTextAreaElement>(input).element.value).toBe('')
+    expect(w.get(use).attributes('disabled')).toBeDefined()
+    expect(w.emitted('close')).toBeUndefined()
+    expect(w.emitted('pick')).toBeUndefined()
+    await w.get(open).trigger('click')
+    await flushPromises()
+    expect(w.get(error).text()).toContain('Try again')
+    expect(w.text()).not.toContain(one)
+    await w.get(open).trigger('click')
+    await flushPromises()
+    expect(w.get(error).text()).toContain('.fastq.gz')
+    expect(w.emitted('pick')).toBeUndefined()
+    await w.get(open).trigger('click')
+    await flushPromises()
+    expect(w.emitted('pick')).toEqual([[[two, one]]])
+    expect(w.emitted('close')).toHaveLength(1)
+    expect(mocks.post).not.toHaveBeenCalled()
+  })
+
+  it('rejects excess single file paths, keeps long Unix paths and treats names as case-sensitive', async () => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64')
+    const file = '/demo/' + 'folder/'.repeat(55) + 'sample.FA'
+    const w = mountPicker({ allowLocalPaths: true, multiple: false, filterExt: ['fa'] })
+    await w.get(input).setValue(file + '\n' + file.toLowerCase())
+    expect(w.get(warning).text()).toContain('最多选择 1')
+    await w.get(input).setValue('/demo/ref.vcf')
+    expect(w.get(error).text()).toContain('.fa')
+    await w.get(input).setValue(file)
+    await w.get(use).trigger('click')
+    expect(w.emitted('pick')).toEqual([[[file]]])
+    const pair = mountPicker({ allowLocalPaths: true, filterExt: ['fa'] })
+    await pair.get(input).setValue(file + '\n' + file.toLowerCase())
+    await pair.get(use).trigger('click')
+    expect(pair.emitted('pick')).toEqual([[[file, file.toLowerCase()]]])
+    expect(mocks.post).not.toHaveBeenCalled()
+  })
+
+  it('ignores a late response after Escape and blocks overlapping native dialogs', async () => {
+    let resolve!: (paths: string[]) => void
+    mocks.pickFiles.mockReturnValueOnce(new Promise((done) => (resolve = done)))
+    const w = mountPicker(options)
+    await w.get(open).trigger('click')
+    await w.get(open).trigger('click')
+    expect(mocks.pickFiles).toHaveBeenCalledTimes(1)
+    await w.get('dialog').trigger('keydown', { key: 'Escape' })
+    resolve([one])
+    await flushPromises()
+    expect(w.emitted('pick')).toBeUndefined()
+    expect(w.emitted('close')).toHaveLength(1)
+    expect(w.find(input).exists()).toBe(false)
+    expect(mocks.post).not.toHaveBeenCalled()
+  })
+
+  it('discards the draft when desktop paste is revoked and never switches to the NAS picker', async () => {
+    const w = mountPicker(options)
+    await w.get(input).setValue(one)
+    await w.setProps({ allowLocalPaths: false })
+    expect(w.find(input).exists()).toBe(false)
+    expect(w.emitted('close')).toHaveLength(1)
+    await w.setProps({ allowLocalPaths: true })
+    expect(w.find(input).exists()).toBe(false)
+    expect(w.emitted('pick')).toBeUndefined()
+    expect(mocks.pickFiles).not.toHaveBeenCalled()
+    expect(mocks.post).not.toHaveBeenCalled()
+  })
+
+  it('does not enable local paste on a NAS even when the prop is supplied', async () => {
+    mocks.isTauri.mockReturnValue(false)
+    mocks.post.mockResolvedValueOnce(listing)
+    const w = mountPicker(options)
+    await flushPromises()
+    expect(w.find(input).exists()).toBe(false)
+    expect(w.find(manual).exists()).toBe(true)
+    expect(mocks.post).toHaveBeenCalledTimes(1)
+    expect(mocks.pickFiles).not.toHaveBeenCalled()
+  })
+})
 
 it('never silently picks a partial discovery, and allows choosing a subset after a clear', async () => {
   const entries = [...good, ...bad]

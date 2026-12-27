@@ -73,6 +73,10 @@ async function pick(w: VueWrapper, paths: string[] = [file]) {
   await w.get(browse).trigger('click')
   const picker = w.getComponent(PathPicker)
   expect(picker.props('multiple')).toBe(false)
+  expect(picker.props('allowLocalPaths')).toBe(true)
+  expect(picker.props('allowedSuffixes')).toEqual(
+    expect.arrayContaining(['fa', 'fna', 'fasta', 'fa.gz', 'fna.gz', 'fasta.gz', 'fa.bgz', 'fna.bgz', 'fasta.bgz']),
+  )
   expect(picker.props('filterExt')).toEqual(expect.arrayContaining(['fa', 'fasta', 'fna', 'gz', 'bgz']))
   picker.vm.$emit('pick', paths)
   picker.vm.$emit('close')

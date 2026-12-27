@@ -367,6 +367,8 @@ onBeforeUnmount(() => {
     </section>
     <PathPicker
       v-if="picking"
+      allow-local-paths
+      :allowed-suffixes="['fa', 'fna', 'fasta', 'fa.gz', 'fna.gz', 'fasta.gz', 'fa.bgz', 'fna.bgz', 'fasta.bgz']"
       :multiple="false"
       :title="l('选择本地参考 FASTA', 'Choose local reference FASTA')"
       :filter-ext="['fa', 'fasta', 'fna', 'gz', 'bgz']"

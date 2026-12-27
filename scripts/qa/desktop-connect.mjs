@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Frontend simulation only. Requires apps/web/dist, GD_QA_PLAYWRIGHT and
-// GD_QA_CHROMIUM. No server, account, native shell or real credentials.
+// GD_QA_CHROMIUM. GD_QA_DIST may point to an isolated local build instead.
+// No server, account, native shell, system clipboard or real credentials.
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { required } from './local-session.mjs'
 
 const origin = 'http://tauri.localhost'
-const dist = new URL('../../apps/web/dist/', import.meta.url)
+const dist = process.env.GD_QA_DIST
+  ? pathToFileURL(required('DIST') + '/')
+  : new URL('../../apps/web/dist/', import.meta.url)
 const marker = 'synthetic-private-diagnostic'
+const reads = ['R1.fastq.gz', 'R2.fq.gz'].map((file) => 'D:\\' + marker + '\\双端 文件\\' + file)
+const fasta = 'E:\\' + marker + '\\参考\\local reference.fasta.gz'
 const leaked = (text) => [marker, 'a'.repeat(64), 'b'.repeat(64)].some((s) => text.includes(s))
 let stage = 'open isolated browser'
 let browser
@@ -18,12 +23,15 @@ let browser
 // Runs inside the page before the real production bundle. Every fetch ends
 // here, even a malformed request. Playwright independently blocks all network
 // requests except the static shell files fulfilled from the local build.
-function install({ scenario, marker, language }) {
+function install({ scenario, marker, language, reads }) {
   const qa = (window.desktopQA = {
     ipc: 0,
     auth: 0,
     onboarding: 0,
     submissions: 0,
+    registrations: 0,
+    confirmReads: false,
+    dialogs: 0,
     bad: false,
     retry: false,
   })
@@ -33,8 +41,21 @@ function install({ scenario, marker, language }) {
   }
   const base = () => 'http://127.0.0.1:' + (qa.retry ? '42319' : '41751')
   const token = () => (qa.retry ? 'b' : 'a').repeat(64)
+  const paths = scenario === 'local-paths'
+  if (paths) {
+    Object.defineProperty(navigator, 'platform', { value: 'Win32' })
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { read: bad, readText: bad, write: bad, writeText: bad },
+    })
+    const exec = document.execCommand.bind(document)
+    document.execCommand = (cmd, ...args) => /^(paste|copy|cut)$/i.test(cmd) ? bad() : exec(cmd, ...args)
+  }
   window.__TAURI_INTERNALS__ = {
-    async invoke(cmd) {
+    async invoke(cmd, args) {
+      if (paths && cmd === 'plugin:dialog|open') {
+        if (++qa.dialogs !== 1 || !args?.options?.multiple || args.options.directory) bad()
+        return null // Simulate cancelling the native dialog.
+      }
       if (cmd !== 'backend_info') bad()
       qa.ipc++
       if (!qa.retry && (scenario === 'offline' || (scenario === 'slow-start' && qa.ipc === 1))) {
@@ -46,6 +67,14 @@ function install({ scenario, marker, language }) {
   const failure = (status) =>
     Response.json({ code: 'QA', message_zh: marker, message_en: marker, detail: marker }, { status })
   const engines = { samtools: { ok: true, version: '1.21' } }
+  const files = reads.map((path, i) => ({
+    id: 'mate-' + (i + 1),
+    display_name: path.split('\\').pop(),
+    format: 'fastq_gz',
+    byte_size: 123,
+    exists: true,
+    path,
+  }))
   window.fetch = async (url, options) => {
     const target = new URL(url, location.href)
     const headers = new Headers(options?.headers)
@@ -59,6 +88,30 @@ function install({ scenario, marker, language }) {
     )
       bad()
     const name = target.pathname.slice('/api/v1/'.length)
+    if (paths && options?.method === 'POST') {
+      // A job or reference submission is a failure, even with an empty body.
+      if (name !== 'files/search' && name !== 'files/register') bad()
+      let body
+      try {
+        body = JSON.parse(options.body)
+      } catch {
+        bad()
+      }
+      if (name === 'files/search') {
+        if (
+          !['fastq', 'fastq_gz'].includes(body?.format) ||
+          body.page_size !== 200 ||
+          Object.keys(body).length !== 2
+        )
+          bad()
+        const items = qa.registrations ? files.filter((f) => f.format === body.format) : []
+        return Response.json({ items, total: items.length })
+      }
+      if (!qa.confirmReads || qa.registrations || JSON.stringify(body) !== JSON.stringify({ paths: reads }))
+        bad()
+      qa.registrations++
+      return Response.json({ registered: files, errors: [] })
+    }
     if (options?.method === 'POST' && name === 'onboarding') {
       qa.submissions++
       if (
@@ -80,7 +133,7 @@ function install({ scenario, marker, language }) {
         qa.onboarding++
         if (scenario === 'onboarding' && !qa.retry) return failure(503)
         return Response.json({
-          completed: scenario === 'onboarding',
+          completed: scenario === 'onboarding' || paths,
           mode: 'desktop',
           engines,
           data_dir: 'D:\\Synthetic',
@@ -99,6 +152,12 @@ function install({ scenario, marker, language }) {
         })
       case 'settings/general':
         return Response.json({ language, theme: 'system' })
+      case 'settings/storage':
+        if (!paths) bad()
+        return Response.json({ output_dir: '' })
+      case 'references':
+        if (!paths) bad()
+        return Response.json([])
       case 'usage-stats':
         return Response.json({
           offline: true,
@@ -148,9 +207,128 @@ function install({ scenario, marker, language }) {
   }).observe(document, { subtree: true, childList: true })
 }
 
+// The textarea receives synthetic pasted text, never the machine clipboard.
+async function archivePaths(page, state, verify) {
+  const get = (name) => page.locator('[data-test="' + name + '"]')
+  const panel = get('local-path-picker')
+  const input = get('local-path-input')
+  const confirm = get('local-path-confirm')
+  const open = get('local-path-open')
+  const unc = '\\\\nas.invalid\\share\\'
+  const pair = reads.map((path) => '"' + path + '"').join('\r\n') + '\r\n'
+  async function fits() {
+    assert(
+      await page.evaluate(() => {
+        const modal = document.querySelector('dialog[open]')
+        if (document.documentElement.scrollWidth > innerWidth + 1) return false
+        if (!modal) return true
+        return (
+          modal.scrollWidth <= modal.clientWidth + 1 &&
+          [...modal.querySelectorAll('[data-test]')].every((e) => {
+            const box = e.getBoundingClientRect()
+            return box.left >= -1 && box.right <= innerWidth + 1
+          })
+        )
+      }),
+    )
+  }
+  async function begin(trigger) {
+    await get(trigger).click()
+    await panel.waitFor()
+    assert.equal(await input.inputValue(), '')
+    assert(await confirm.isDisabled())
+    assert(await open.evaluate((el) => document.activeElement === el))
+    await fits()
+  }
+  async function reject(value) {
+    await input.fill(value)
+    const error = get('local-path-error')
+    await error.waitFor()
+    assert((await error.innerText()).trim())
+    assert(await confirm.isDisabled())
+    assert.equal(await input.getAttribute('aria-invalid'), 'true')
+    await fits()
+    await verify()
+  }
+  stage = 'reads: reject network and mixed lists'
+  await begin('import-reads')
+  assert.equal((await state()).dialogs, 0)
+  await reject(reads[0] + '\n' + unc + 'R2.fq.gz')
+  await reject('https://example.invalid/R1.fastq.gz')
+  await reject('/tmp/R1.fastq')
+  await reject(pair + fasta)
+  stage = 'reads: cancel mocked system dialog and typed selection'
+  await input.fill(pair)
+  assert(await confirm.isEnabled())
+  await open.click()
+  await page.waitForFunction(() => window.desktopQA.dialogs === 1)
+  await page.locator('[data-test=local-path-open]:enabled').waitFor()
+  assert.equal(await input.inputValue(), '')
+  assert(await confirm.isDisabled())
+  await input.fill(pair)
+  await get('local-path-cancel').click()
+  await panel.waitFor({ state: 'detached' })
+  assert.equal((await state()).registrations, 0)
+  await verify()
+  stage = 'reads: register explicitly, then assign mates'
+  await begin('import-reads')
+  await input.fill(pair)
+  await confirm.focus()
+  await verify()
+  await page.evaluate(() => {
+    window.desktopQA.confirmReads = true
+  })
+  await page.keyboard.press('Enter')
+  await panel.waitFor({ state: 'detached' })
+  assert.equal((await state()).registrations, 1)
+  await page.locator('input[name=read-layout][value=paired]').check()
+  const first = get('read-first')
+  const second = get('read-second')
+  assert.equal(await first.inputValue(), '')
+  assert.equal(await second.inputValue(), '')
+  await first.selectOption('mate-1')
+  await second.selectOption('mate-2')
+  assert.equal(await first.inputValue(), 'mate-1')
+  assert.equal(await second.inputValue(), 'mate-2')
+  await verify()
+  stage = 'reference: require a single local FASTA and allow cancellation'
+  await get('fasta-import').click()
+  await begin('fasta-pick')
+  await reject(unc + 'ref.fa')
+  await reject(reads[0])
+  await reject(fasta + '\nE:\\another.fa')
+  await input.fill(fasta)
+  assert(await confirm.isEnabled())
+  await page.keyboard.press('Escape')
+  await panel.waitFor({ state: 'detached' })
+  assert.equal(await get('fasta-submit').count(), 0)
+  stage = 'reference: select only, never submit or clear the mates'
+  await begin('fasta-pick')
+  await input.fill('"' + fasta + '"')
+  await confirm.click()
+  await panel.waitFor({ state: 'detached' })
+  await get('fasta-submit').waitFor()
+  assert(await get('fasta-submit').isEnabled())
+  assert.equal(await page.locator('.fasta-inline bdi').innerText(), 'local reference.fasta.gz')
+  await fits()
+  await verify()
+  await get('fasta-close').click()
+  assert.equal(await get('fasta-submit').count(), 0)
+  assert.equal(await first.inputValue(), 'mate-1')
+  assert.equal(await second.inputValue(), 'mate-2')
+  assert.equal((await state()).registrations, 1)
+  assert.equal((await state()).dialogs, 1)
+  await verify()
+}
+
 async function check(scenario, width, language) {
   stage = scenario + ' setup'
+  const paths = scenario === 'local-paths'
+  const entry = paths ? '/convert?kind=reads_pack' : '/'
   const ctx = await browser.newContext({
+    userAgent: paths
+      ? 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/133.0.0.0 Safari/537.36'
+      : undefined,
     viewport: { width, height: 800 },
     locale: language,
     colorScheme: width < 400 ? 'dark' : 'light',
@@ -163,8 +341,14 @@ async function check(scenario, width, language) {
     await ctx.route('**/*', async (route) => {
       const req = route.request()
       const url = new URL(req.url())
-      if (url.origin === origin && req.method() === 'GET' && !url.search && !req.headers().authorization) {
-        const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1)
+      const shell = url.href === origin + entry
+      if (
+        url.origin === origin &&
+        req.method() === 'GET' &&
+        (shell || !url.search) &&
+        !req.headers().authorization
+      ) {
+        const file = shell ? 'index.html' : url.pathname.slice(1)
         if (
           file === 'index.html' ||
           file === 'favicon.svg' ||
@@ -181,7 +365,7 @@ async function check(scenario, width, language) {
       problem = true
       return route.abort()
     })
-    await ctx.addInitScript(install, { scenario, marker, language })
+    await ctx.addInitScript(install, { scenario, marker, language, reads })
     const page = await ctx.newPage()
     page.setDefaultTimeout(10000)
     page.on('console', (msg) => {
@@ -191,11 +375,11 @@ async function check(scenario, width, language) {
       problem = true
     })
     page.on('framenavigated', (frame) => {
-      if (
-        frame === page.mainFrame() &&
-        (!['/', '/welcome', '/local-service'].includes(new URL(frame.url()).pathname) || leaked(frame.url()))
-      )
-        problem = true
+      if (frame !== page.mainFrame()) return
+      const allowed = paths
+        ? frame.url() === origin + entry
+        : ['/', '/welcome', '/local-service'].includes(new URL(frame.url()).pathname)
+      if (!allowed || leaked(frame.url())) problem = true
     })
     const state = () => page.evaluate(() => window.desktopQA)
     async function verify() {
@@ -212,7 +396,12 @@ async function check(scenario, width, language) {
       await page.locator('.actions .primary:enabled').waitFor()
     }
     stage = scenario + ' startup'
-    await page.goto(origin + '/')
+    await page.goto(origin + entry)
+    if (paths) {
+      await archivePaths(page, state, verify)
+      console.log('PASS desktop simulation ' + scenario + ' ' + width + 'px')
+      return
+    }
     if (scenario === 'expired') {
       stage = 'expired: submit once'
       await welcome()
@@ -304,6 +493,8 @@ try {
   await check('status', 390, 'en')
   await check('onboarding', 1280, 'zh-CN')
   await check('expired', 960, 'en')
+  await check('local-paths', 1280, 'zh-CN')
+  await check('local-paths', 320, 'en')
 } catch (error) {
   // Never print exceptions, intercepted payloads, console text or URLs.
   console.error('FAIL desktop simulation: ' + stage + (error?.name === 'TimeoutError' ? ' (timeout)' : ''))

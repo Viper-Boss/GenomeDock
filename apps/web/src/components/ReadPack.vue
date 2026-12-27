@@ -1366,6 +1366,7 @@ async function start() {
     </div>
     <PathPicker
       v-if="importing"
+      allow-local-paths
       mode="files"
       :multiple="true"
       :max-files="batchMode ? maxInputs : 2"

@@ -677,6 +677,7 @@ it('keeps a replacement import under a per-mode file limit and never guesses pai
   const open = async () => {
     await w.get('[data-test=import-reads]').trigger('click')
     const picker = w.getComponent(PathPicker)
+    expect(picker.props('allowLocalPaths')).toBe(true)
     expect(picker.props('allowedSuffixes')).toEqual(['.fq', '.fastq', '.fq.gz', '.fastq.gz'])
     return picker
   }
