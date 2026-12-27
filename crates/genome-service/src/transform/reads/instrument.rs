@@ -2,8 +2,11 @@
 //! Opaque instrument files. Only names and filesystem metadata are examined
 //! during preview. No signal decoding or conversion. The ZIP contains the
 //! original bytes and relative names, so it must be treated as private.
+mod recovered;
 mod walk;
 mod zip_io;
+pub(super) use recovered::verify_recovered;
+pub(super) use walk::open_fixed;
 #[cfg(unix)]
 pub(super) use walk::pin_directory;
 
@@ -111,7 +114,7 @@ pub(super) fn write_archive(
     reference: &Value,
     meter: &Meter,
     low_water_bytes: u64,
-) -> AppResult<Preview> {
+) -> AppResult<(Preview, String)> {
     let cancel = &meter.cancel;
     check(cancel)?;
     let canonical = checked_root(policy, root)?;
@@ -132,8 +135,8 @@ pub(super) fn write_archive(
     if current.items.is_empty() {
         return Err(invalid());
     }
-    zip_io::store(policy, root, dest, &current, reference, meter, low_water_bytes)?;
-    Ok(current.summary)
+    let digest = zip_io::store(policy, root, dest, &current, reference, meter, low_water_bytes)?;
+    Ok((current.summary, digest))
 }
 
 #[cfg(test)]

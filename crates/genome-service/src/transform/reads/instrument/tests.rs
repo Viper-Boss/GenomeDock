@@ -29,7 +29,7 @@ impl Fixture {
     }
     fn archive(&self, prev: &Preview) -> AppResult<Preview> {
         let meter = Meter::default();
-        let saved = write_archive(
+        let (saved, _) = write_archive(
             &self.policy,
             &self.root,
             &self.dest,
@@ -41,6 +41,161 @@ impl Fixture {
         assert_eq!(meter.counts(), (prev.bytes, prev.bytes));
         Ok(saved)
     }
+    fn receipt(&self) -> Value {
+        let (plan, sha) = write_archive(
+            &self.policy,
+            &self.root,
+            &self.dest,
+            &self.preview().fingerprint,
+            &Value::Null,
+            &Meter::default(),
+            0,
+        )
+        .unwrap();
+        json!({
+            "file_count":plan.files, "input_bytes":plan.bytes, "formats":plan.formats,
+            "inventory_sha256":sha, "skipped":plan.skipped,
+        })
+    }
+}
+
+#[test]
+fn extracted_read_handles_are_limited_to_regular_fixed_entries() {
+    let f = Fixture::new();
+    for name in ["R1.fastq", "R2.fastq.gz"] {
+        fs::write(f.root.join(name), b"test").unwrap();
+        let mut bytes = Vec::new();
+        open_fixed(&f.root, name).unwrap().read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"test");
+    }
+    fs::create_dir(f.root.join("R1.fastq.gz")).unwrap();
+    for name in [
+        "r1.fastq",
+        "R1.fastq.gz",
+        "other.fastq",
+        "nested/R1.fastq",
+        "../R1.fastq",
+    ] {
+        assert_eq!(open_fixed(&f.root, name).unwrap_err().code, ErrorCode::PathForbidden);
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("R1.fastq", f.root.join("R2.fastq")).unwrap();
+        assert!(open_fixed(&f.root, "R2.fastq").is_err());
+    }
+}
+
+#[test]
+fn recovery_v1_hash_is_portable_and_does_not_change_the_manifest() {
+    let f = Fixture::new();
+    let seed = |root: &Path| {
+        fs::create_dir_all(root.join("甲")).unwrap();
+        fs::create_dir_all(root.join("a")).unwrap();
+        fs::write(root.join("甲/试样.pod5"), b"abcd").unwrap();
+        fs::write(root.join("a/data.bcl"), []).unwrap();
+        fs::write(root.join("a.bcl"), b"x").unwrap();
+    };
+    seed(&f.root);
+    let expected = f.receipt();
+    // Independent Python hashlib vector. The walker visits a/ before a.bcl,
+    // but the canonical UTF-8 sort must place a.bcl before a/data.bcl.
+    assert_eq!(
+        expected["inventory_sha256"],
+        "29c19e06c3be228e1b4842a70150dd4b4971aadadfd76d142b216b0525564078"
+    );
+    let mut archive = ZipArchive::new(File::open(&f.dest).unwrap()).unwrap();
+    assert_eq!(archive.len(), 4);
+    let manifest: Value = serde_json::from_reader(archive.by_name("manifest.json").unwrap()).unwrap();
+    assert_eq!(manifest.as_object().unwrap().len(), 4);
+    assert!(manifest.get("inventory_sha256").is_none());
+    assert!(!manifest
+        .to_string()
+        .contains(expected["inventory_sha256"].as_str().unwrap()));
+    let restored = f.root.parent().unwrap().join("different root");
+    seed(&restored);
+    fs::create_dir(restored.join(".hidden")).unwrap();
+    fs::write(restored.join(".hidden/skipped.fast5"), b"x").unwrap();
+    fs::write(restored.join("notes.txt"), b"ignored").unwrap();
+    let meter = Meter::default();
+    let result = verify_recovered(&f.policy, &restored, &expected, &meter).unwrap();
+    assert_eq!(result, json!({"files":3,"bytes":5,"skipped":2}));
+    assert_eq!(meter.counts(), (5, 0));
+    assert_eq!(fs::read(restored.join("甲/试样.pod5")).unwrap(), b"abcd");
+    assert_eq!(fs::read(restored.join("notes.txt")).unwrap(), b"ignored");
+}
+
+#[test]
+fn restored_bytes_and_names_both_matter_and_preflight_avoids_unneeded_reads() {
+    let f = Fixture::new();
+    let restored = f.root.parent().unwrap().join("data");
+    for root in [&f.root, &restored] {
+        for (part, data) in [("one", "abc"), ("two", "def")] {
+            fs::create_dir_all(root.join(part)).unwrap();
+            fs::write(root.join(part).join("same.bcl"), data).unwrap();
+        }
+    }
+    let expected = f.receipt();
+    let verify = |meter: &Meter| verify_recovered(&f.policy, &restored, &expected, meter);
+    assert_eq!(verify(&Meter::default()).unwrap()["files"], 2);
+    let first = restored.join("one/same.bcl");
+    let second = restored.join("two/same.bcl");
+    let check_failure = |read| {
+        let meter = Meter::default();
+        let e = verify(&meter).unwrap_err();
+        assert_eq!(e.code, ErrorCode::ChecksumFailed);
+        assert!(e.detail.is_none());
+        assert_eq!(meter.counts(), (read, 0));
+    };
+    fs::write(&first, b"abd").unwrap();
+    check_failure(6); // one changed byte, identical length and names
+    fs::write(&first, b"def").unwrap();
+    fs::write(&second, b"abc").unwrap();
+    check_failure(6); // identical basenames and byte totals; swapped contents
+    fs::write(&first, b"abc").unwrap();
+    fs::write(&second, b"def").unwrap();
+    let other = restored.join("one/renamed.bcl");
+    fs::rename(&first, &other).unwrap();
+    check_failure(6);
+    fs::rename(&other, restored.join("one/other.pod5")).unwrap();
+    check_failure(0); // same count and bytes; different formats
+    fs::write(&first, b"extra").unwrap();
+    check_failure(0);
+    assert_eq!(fs::read(&first).unwrap(), b"extra");
+}
+
+#[test]
+fn recovery_supports_zero_byte_payloads_but_rejects_old_tasks_and_denied_or_cancelled_reads() {
+    let f = Fixture::new();
+    fs::write(f.root.join("a.bcl"), []).unwrap();
+    let mut expected = f.receipt();
+    let restored = f.root.parent().unwrap().join("data");
+    fs::create_dir(&restored).unwrap();
+    assert_eq!(
+        verify_recovered(&f.policy, &restored, &expected, &Meter::default())
+            .unwrap_err()
+            .code,
+        ErrorCode::ChecksumFailed
+    );
+    fs::write(restored.join("a.bcl"), []).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&f.root, restored.join("alias")).unwrap();
+    assert_eq!(
+        verify_recovered(&f.policy, &restored, &expected, &Meter::default()).unwrap(),
+        json!({"files":1,"bytes":0,"skipped":u64::from(cfg!(unix))})
+    );
+    let denied = verify_recovered(&PathPolicy::default(), &restored, &expected, &Meter::default()).unwrap_err();
+    assert_eq!(denied.code, ErrorCode::PathForbidden);
+    assert!(denied.detail.is_none());
+    let meter = Meter::default();
+    meter.cancel.cancel();
+    assert_eq!(
+        verify_recovered(&f.policy, &restored, &expected, &meter)
+            .unwrap_err()
+            .code,
+        ErrorCode::JobInterrupted
+    );
+    expected.as_object_mut().unwrap().remove("inventory_sha256");
+    assert!(verify_recovered(&f.policy, &restored, &expected, &Meter::default()).is_err());
 }
 
 #[test]
@@ -263,7 +418,7 @@ fn mixed_case_parent_resolves_without_widening_the_policy() {
     assert!(checked_root(&policy, &alias.join("DONOTINCLUDE")).is_err());
     assert!(checked_root(&policy, f.root.parent().unwrap()).is_err());
     policy.roots.push(f.root.parent().unwrap().to_owned());
-    let saved = write_archive(
+    let (saved, _) = write_archive(
         &policy,
         &alias,
         &f.dest,

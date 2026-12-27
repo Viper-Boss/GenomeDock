@@ -307,6 +307,288 @@ fn sha(data: &[u8]) -> String {
     hex::encode(Sha256::digest(data))
 }
 
+fn recovered(id: &str, directory: &Path) -> CreateJobRequest {
+    serde_json::from_value(json!({
+        "kind":"pack_verify", "recovered":{"source_job_id":id,"directory":directory}
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn recovered_paired_uses_exact_gzip_bytes_and_checks_both_originals() {
+    use std::io::Write;
+    let tmp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(tmp.path(), 1).await;
+    let root = f.copy.parent().unwrap();
+    let second = root.parent().unwrap().join("PrivateQA-second");
+    fs::create_dir(&second).unwrap();
+    let r2 = second.join("R2.fastq.gz");
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let seq = format!("@PrivateQA-0\n{}\n+\n{}\n", "ACGT".repeat(64), "I".repeat(256));
+    gz.write_all(seq.as_bytes()).unwrap();
+    let packed = gz.finish().unwrap();
+    fs::write(&r2, &packed).unwrap();
+    let id = files::register(&f.app, r2.to_str().unwrap(), true).await.unwrap().id;
+    let source = jobs::create(
+        &f.app,
+        CreateJobRequest {
+            kind: JobKind::ReadsZip,
+            file_id: Some(f.file_id.clone()),
+            second_file_id: Some(id.clone()),
+            output_dir: Some(f.archive.parent().unwrap().to_str().unwrap().to_owned()),
+            output_name: Some("PrivateQA-pair.zip".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let source = wait(&f.app, source, JobState::Completed).await;
+    f.rejected(recovered(&source.id, &second), ErrorCode::SameFile).await;
+    let raw = files::get(&f.app, &f.file_id).await.unwrap().path;
+    let r1_bytes = fs::copy(&raw, root.join("R1.fastq")).unwrap();
+    let entry = root.join("R2.fastq.gz");
+    let mut other = packed.clone();
+    // Change only gzip's mtime. Plain reads remain exactly the same.
+    other[5] ^= 1;
+    fs::write(&entry, &other).unwrap();
+    let job = jobs::create(&f.app, recovered(&source.id, root)).await.unwrap();
+    let failed = wait(&f.app, job, JobState::Failed).await;
+    assert_eq!(failed.error_code.as_deref(), Some(ErrorCode::ChecksumFailed.as_str()));
+    assert_eq!(fs::read(&entry).unwrap(), other);
+    assert_eq!(fs::read(&r2).unwrap(), packed);
+    fs::write(&entry, &packed).unwrap();
+    let retry = jobs::retry(&f.app, &failed.id).await.unwrap();
+    let done = wait(&f.app, retry, JobState::Completed).await;
+    assert_eq!(done.result.as_ref().unwrap()["files"], 2);
+    assert_eq!(done.result.as_ref().unwrap()["bytes"], r1_bytes + packed.len() as u64);
+    check_recovered(done, &source.id, JobKind::ReadsZip);
+    assert!(f
+        .app
+        .db
+        .with(|c| genome_storage::files::delete_registration(c, &id))
+        .unwrap());
+    let e = jobs::create(&f.app, recovered(&source.id, root)).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidInput);
+    assert!(e.message_en.contains("R2") && e.message_en.contains("ZIP"));
+    check_privacy(&e);
+    f.app.stop().await;
+}
+
+#[tokio::test]
+async fn recovered_instrument_requires_new_inventory_and_a_separate_tree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(tmp.path(), 1).await;
+    let root = f.copy.parent().unwrap();
+    let parent = root.parent().unwrap();
+    let input = parent.join("PrivateQA-run");
+    let lane = input.join("Lane");
+    fs::create_dir_all(&lane).unwrap();
+    let original = lane.join("PrivateQA.bcl");
+    fs::write(&original, b"1234").unwrap();
+    let directory = input.to_str().unwrap().to_owned();
+    let preview = jobs::preview_instrument(&f.app, directory.clone()).await.unwrap();
+    let archive = jobs::create(
+        &f.app,
+        CreateJobRequest {
+            kind: JobKind::InstrumentZip,
+            output_dir: Some(f.archive.parent().unwrap().to_str().unwrap().to_owned()),
+            instrument: Some(jobs::InstrumentSelection {
+                directory,
+                fingerprint: preview["fingerprint"].as_str().unwrap().to_owned(),
+                confirmed: true,
+            }),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let archive = wait(&f.app, archive, JobState::Completed).await;
+    for forbidden in [parent, &input, &lane] {
+        f.rejected(recovered(&archive.id, forbidden), ErrorCode::SameFile).await;
+    }
+    fs::create_dir(root.join("Lane")).unwrap();
+    let target = root.join("Lane/PrivateQA.bcl");
+    fs::copy(&original, &target).unwrap();
+    fs::write(root.join("manifest.json"), "untrusted").unwrap();
+    let req = recovered(&archive.id, root);
+    let job = jobs::create(&f.app, req.clone()).await.unwrap();
+    let done = wait(&f.app, job, JobState::Completed).await;
+    assert_eq!(
+        done.result,
+        Some(json!({
+            "verified":true,"recovered":true,"source_job_id":archive.id,"source_kind":"instrument_zip",
+            "files":1,"bytes":4,"skipped":1
+        }))
+    );
+    check_recovered(done, &archive.id, JobKind::InstrumentZip);
+    fs::write(&target, "1235").unwrap();
+    let job = jobs::create(&f.app, req.clone()).await.unwrap();
+    let failed = wait(&f.app, job, JobState::Failed).await;
+    assert_eq!(failed.error_code.as_deref(), Some(ErrorCode::ChecksumFailed.as_str()));
+    check_recovered(failed, &archive.id, JobKind::InstrumentZip);
+    assert_eq!(fs::read(&original).unwrap(), b"1234");
+    assert_eq!(fs::read(&target).unwrap(), b"1235");
+    let mut old = archive.result.unwrap();
+    old.as_object_mut().unwrap().remove("inventory_sha256");
+    f.app
+        .db
+        .with(|c| genome_storage::jobs::set_result(c, &archive.id, &old))
+        .unwrap();
+    f.rejected(req, ErrorCode::InvalidInput).await;
+    f.app.stop().await;
+}
+
+fn check_recovered(mut job: Job, source: &str, kind: JobKind) {
+    assert!(job.output_path.is_none());
+    assert!(job.params["request"]["recovered"].get("directory").is_none());
+    jobs::public_job(&mut job);
+    assert_eq!(
+        job.params,
+        json!({"source_job_id":source, "source_kind":kind, "recovered":true})
+    );
+    check_privacy(&job);
+}
+
+#[tokio::test]
+async fn recovered_fastq_checks_only_fixed_names_without_zip_or_manifest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(tmp.path(), 8).await;
+    let raw = files::get(&f.app, &f.file_id).await.unwrap().path;
+    let root = f.copy.parent().unwrap();
+    let expected = fs::read(&raw).unwrap();
+    fs::write(root.join("R1.fastq"), &expected).unwrap();
+    let fake = b"not a manifest: PrivateQA";
+    fs::write(root.join("manifest.json"), fake).unwrap();
+    fs::rename(&f.archive, &f.copy).unwrap();
+    let mut req = recovered(&f.source_id, root);
+    req.client_request_id = Some("verify-extracted".to_owned());
+    let mut events = f.app.subscribe();
+    let job = jobs::create(&f.app, req.clone()).await.unwrap();
+    let done = wait(&f.app, job, JobState::Completed).await;
+    assert_eq!(
+        done.result,
+        Some(json!({
+            "verified":true,"recovered":true,"source_job_id":f.source_id, "source_kind":"reads_zip",
+            "files":1,"bytes":expected.len(),"skipped":0
+        }))
+    );
+    assert_eq!(jobs::create(&f.app, req.clone()).await.unwrap().id, done.id);
+    let mut other = req.clone();
+    other.recovered.as_mut().unwrap().directory = f.archive.parent().unwrap().to_str().unwrap().to_owned();
+    f.rejected(other, ErrorCode::Conflict).await;
+    let mut switched = verify(&f.source_id, Some(&f.copy));
+    switched.client_request_id = req.client_request_id.clone();
+    f.rejected(switched, ErrorCode::Conflict).await;
+    f.rejected(recovered(&done.id, root), ErrorCode::InvalidInput).await;
+    check_privacy(&jobs::events(&f.app, &done.id).await.unwrap());
+    let mut seen = false;
+    while let Ok(event) = events.try_recv() {
+        if let Event::JobUpdated(job) = event {
+            if job.id == done.id {
+                check_recovered(job, &f.source_id, JobKind::ReadsZip);
+                seen = true;
+            }
+        }
+    }
+    assert!(seen);
+    check_recovered(done, &f.source_id, JobKind::ReadsZip);
+    assert_eq!(fs::read(&raw).unwrap(), expected);
+    assert_eq!(fs::read(root.join("R1.fastq")).unwrap(), expected);
+    assert_eq!(fs::read(root.join("manifest.json")).unwrap(), fake);
+    assert_eq!(fs::read(&f.copy).unwrap(), f.bytes);
+    f.app.stop().await;
+}
+
+#[tokio::test]
+async fn recovered_checks_authorization_aliases_modes_and_recorded_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(tmp.path(), 2).await;
+    let raw = files::get(&f.app, &f.file_id).await.unwrap().path;
+    let parent = Path::new(&raw).parent().unwrap();
+    let root = f.copy.parent().unwrap();
+    let req = recovered(&f.source_id, root);
+    for mixed in [
+        CreateJobRequest {
+            kind: JobKind::Sha256,
+            ..req.clone()
+        },
+        CreateJobRequest {
+            file_id: Some(f.file_id.clone()),
+            ..req.clone()
+        },
+        CreateJobRequest {
+            verification: verify(&f.source_id, None).verification,
+            ..req.clone()
+        },
+        CreateJobRequest {
+            portable: portable(&f.archive, &f.bytes, None).portable,
+            ..req.clone()
+        },
+        CreateJobRequest {
+            threads: Some(2),
+            ..req.clone()
+        },
+        CreateJobRequest {
+            output_name: Some("new.zip".into()),
+            ..req.clone()
+        },
+    ] {
+        f.rejected(mixed, ErrorCode::InvalidInput).await;
+    }
+    f.rejected(recovered(&f.source_id, parent), ErrorCode::SameFile).await;
+    f.rejected(recovered(&f.source_id, tmp.path()), ErrorCode::PathForbidden)
+        .await;
+    f.rejected(recovered(&f.source_id, Path::new("child")), ErrorCode::PathForbidden)
+        .await;
+    let link = root.join("R1.fastq");
+    let job = jobs::create(&f.app, req.clone()).await.unwrap();
+    let missing = wait(&f.app, job, JobState::Failed).await;
+    assert_eq!(missing.error_code.as_deref(), Some(ErrorCode::NotFound.as_str()));
+    fs::hard_link(&raw, &link).unwrap();
+    let job = jobs::create(&f.app, req.clone()).await.unwrap();
+    let failed = wait(&f.app, job, JobState::Failed).await;
+    assert_eq!(failed.error_code.as_deref(), Some(ErrorCode::PathForbidden.as_str()));
+    check_recovered(failed, &f.source_id, JobKind::ReadsZip);
+    #[cfg(unix)]
+    {
+        let other = f.archive.parent().unwrap();
+        std::os::unix::fs::symlink(&raw, other.join("R1.fastq")).unwrap();
+        let job = jobs::create(&f.app, recovered(&f.source_id, other)).await.unwrap();
+        let failed = wait(&f.app, job, JobState::Failed).await;
+        assert_eq!(failed.error_code.as_deref(), Some(ErrorCode::PathForbidden.as_str()));
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(parent, &alias).unwrap();
+        f.rejected(recovered(&f.source_id, &alias), ErrorCode::PathForbidden)
+            .await;
+    }
+    let mut record = jobs::get(&f.app, &f.source_id).await.unwrap().result.unwrap();
+    for bad in ["../PrivateQA-reads.fastq", "R2.fastq", "r1.fastq", "R1.fastq:ads"] {
+        record["files"][0]["entry"] = json!(bad);
+        f.app
+            .db
+            .with(|c| genome_storage::jobs::set_result(c, &f.source_id, &record))
+            .unwrap();
+        f.rejected(req.clone(), ErrorCode::InvalidInput).await;
+    }
+    f.app.stop().await;
+}
+
+#[tokio::test]
+async fn recovered_cancel_retry_checks_the_original_selection_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(tmp.path(), 8192).await;
+    let raw = files::get(&f.app, &f.file_id).await.unwrap().path;
+    let root = f.copy.parent().unwrap();
+    fs::copy(&raw, root.join("R1.fastq")).unwrap();
+    let job = jobs::create(&f.app, recovered(&f.source_id, root)).await.unwrap();
+    jobs::cancel(&f.app, &job.id).await.unwrap();
+    let cancelled = wait(&f.app, job, JobState::Cancelled).await;
+    let next = jobs::retry(&f.app, &cancelled.id).await.unwrap();
+    let done = wait(&f.app, next, JobState::Completed).await;
+    check_recovered(done, &f.source_id, JobKind::ReadsZip);
+    f.app.stop().await;
+}
+
 fn portable(path: &Path, data: &[u8], index: Option<&[u8]>) -> CreateJobRequest {
     serde_json::from_value(json!({
         "kind": "pack_verify",

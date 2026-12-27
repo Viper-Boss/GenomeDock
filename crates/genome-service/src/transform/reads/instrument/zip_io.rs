@@ -5,7 +5,7 @@ use serde::Deserialize;
 use std::io::{self, BufReader, BufWriter, Read, Seek, Write};
 use zip::{write::SimpleFileOptions, CompressionMethod, System, ZipArchive, ZipWriter};
 
-const BLOCK: usize = 256 << 10;
+pub(super) const BLOCK: usize = 256 << 10;
 
 #[derive(Serialize)]
 struct Receipt {
@@ -69,7 +69,7 @@ fn options(name: &str, bytes: u64) -> SimpleFileOptions {
         .large_file(bytes >= (3_u64 << 30))
 }
 
-fn copy_hash(
+pub(super) fn copy_hash(
     mut input: impl Read,
     mut output: impl Write,
     mut remaining: u64,
@@ -155,10 +155,11 @@ pub(super) fn store(
     reference: &Value,
     meter: &Meter,
     low_water_bytes: u64,
-) -> AppResult<()> {
+) -> AppResult<String> {
     verify_reference(reference)?;
     let cancel = &meter.cancel;
     let budget = Budget::new(low_water_bytes, current.summary.estimated_output_bytes);
+    let mut digest = None;
     budget.stage(dest, |file| {
         meter.archive(current.summary.bytes);
         let mut writer = ZipWriter::new(BufWriter::with_capacity(BLOCK, file));
@@ -211,8 +212,16 @@ pub(super) fn store(
         if preview(policy, root, cancel)?.fingerprint != current.summary.fingerprint {
             return Err(changed());
         }
+        // Commit the exact names and byte digests checked by verify(). Keep this
+        // aggregate in the task record only; the ZIP and manifest are unchanged.
+        digest = Some(recovered::inventory_sha256(
+            current,
+            receipts.iter().map(|r| r.sha256.as_str()),
+            cancel,
+        )?);
         check(cancel)
-    })
+    })?;
+    digest.ok_or_else(corrupt)
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@
 //! Optionally compare a registered FASTA. Never infer it from a file name.
 use super::*;
 use genome_core::model::Job;
+mod recovered;
 
 fn invalid() -> AppError {
     AppError::invalid(
@@ -250,6 +251,18 @@ fn select_all(app: &App, source: &Job, copy: Option<&str>) -> AppResult<Vec<Expe
 }
 
 pub(crate) async fn prepare(app: &App, req: &CreateJobRequest, params: &mut Value) -> AppResult<PathBuf> {
+    if let Some(input) = &req.recovered {
+        let allowed = CreateJobRequest {
+            kind: JobKind::PackVerify,
+            recovered: Some(input.clone()),
+            client_request_id: req.client_request_id.clone(),
+            ..Default::default()
+        };
+        if params["request"] != json!(allowed) {
+            return Err(invalid());
+        }
+        return recovered::prepare(app, input, params).await;
+    }
     if let Some(portable) = &req.portable {
         // Only these fields are meaningful. Compare the serialized request to
         // a clean one so a newly introduced input cannot silently mix modes.
@@ -311,6 +324,9 @@ pub(crate) async fn prepare(app: &App, req: &CreateJobRequest, params: &mut Valu
 
 pub(crate) async fn execute(ctx: &Ctx) -> FResult<Value> {
     let selected = folder::source(&ctx.app, &ctx.job.id).await?;
+    if ctx.flag("recovered") {
+        return recovered::execute(ctx, PathBuf::from(selected)).await;
+    }
     let (files, source, reference_hash) = if ctx.flag("portable") {
         let expected =
             serde_json::from_value(ctx.job.params["request"]["portable"].clone()).map_err(|_| invalid_portable())?;

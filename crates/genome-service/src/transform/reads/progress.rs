@@ -17,6 +17,7 @@ enum Phase {
     Inspect,
     Write,
     Verify,
+    Recovered,
 }
 
 impl Phase {
@@ -24,6 +25,7 @@ impl Phase {
         match self {
             Self::Inspect => "FASTQ · 检查读段与配对 / Check reads and pairs",
             Self::Write => "ZIP · 写入原始文件 / Archive original files",
+            Self::Recovered => "SHA-256 · 核对已解包文件 / Check extracted files",
             Self::Verify => "ZIP · 读回并核对 / Verify archived files",
         }
     }
@@ -54,6 +56,11 @@ impl Meter {
 
     pub(super) fn archive(&self, bytes: u64) {
         self.initial.get_or_init(|| (Phase::Write, bytes));
+        self.changed.notify_one();
+    }
+
+    pub(super) fn recovered(&self, bytes: u64) {
+        self.initial.get_or_init(|| (Phase::Recovered, bytes));
         self.changed.notify_one();
     }
 
@@ -181,6 +188,18 @@ mod tests {
             assert_eq!(fraction(n, n, false), None);
             assert_eq!(fraction(n, n, true), Some(1.));
             assert_eq!(fraction(n + 1, n, true), None);
+        }
+    }
+
+    #[test]
+    fn extracted_checks_use_one_pass_even_for_empty_payloads() {
+        for n in [0, 32768] {
+            let meter = Meter::default();
+            meter.recovered(n);
+            meter.advance(n as usize);
+            assert!(matches!(meter.initial.get(), Some(&(Phase::Recovered, total)) if total == n));
+            assert_eq!(meter.counts(), (n, 0));
+            assert!(!meter.verifying.load(Ordering::Relaxed));
         }
     }
 

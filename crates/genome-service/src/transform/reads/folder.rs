@@ -136,7 +136,7 @@ pub(crate) async fn execute(ctx: &Ctx) -> FResult<Value> {
     let policy = app.policy.clone();
     let input = root.clone();
     let metadata = info.clone();
-    let summary = progress::run(ctx, move |meter| {
+    let (summary, inventory_sha256) = progress::run(ctx, move |meter| {
         instrument::write_archive(
             &policy,
             &input,
@@ -175,6 +175,7 @@ pub(crate) async fn execute(ctx: &Ctx) -> FResult<Value> {
     jobs::finalize(&part, &out)?;
     Ok(json!({
         "file_count":summary.files,"formats":summary.formats,"skipped":summary.skipped,
-        "input_bytes":summary.bytes,"bytes":bytes,"sha256":sha,"reference":info
+        "input_bytes":summary.bytes,"bytes":bytes,"sha256":sha,"reference":info,
+        "inventory_sha256":inventory_sha256
     }))
 }

@@ -61,6 +61,16 @@ pub struct PackVerification {
     pub copy_path: Option<String>,
 }
 
+/// Verify extracted payloads against a previous ZIP job. The selected folder
+/// is stored only in the private input_path column, including on retry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveredVerification {
+    pub source_job_id: String,
+    #[serde(skip_serializing, default)]
+    pub directory: String,
+}
+
 /// A manually selected file and expected byte digests. The path lives
 /// only in input_path. The digests stay in the private retry request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -140,6 +150,13 @@ pub fn public_job(job: &mut Job) {
         job.input_redacted = None;
         job.output_redacted = None;
         job.command_summary = None;
+        if job.kind == JobKind::PackVerify && job.params["recovered"] == true {
+            job.params = json!({
+                "recovered": true, "source_job_id": job.params["source_job_id"],
+                "source_kind": job.params["source_kind"],
+            });
+            return;
+        }
         if job.kind == JobKind::PackVerify && job.params["portable"] == true {
             job.params = json!({"portable": true});
             return;
@@ -182,6 +199,8 @@ pub struct CreateJobRequest {
     pub verification: Option<PackVerification>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub portable: Option<PortableVerification>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovered: Option<RecoveredVerification>,
     pub file_id: Option<String>,
     pub reference_id: Option<String>,
     pub output_dir: Option<String>,
@@ -227,6 +246,7 @@ impl Default for CreateJobRequest {
             instrument: None,
             verification: None,
             portable: None,
+            recovered: None,
             file_id: None,
             reference_id: None,
             output_dir: None,
@@ -566,7 +586,7 @@ pub(crate) async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned
             params,
         });
     }
-    if req.verification.is_some() || req.portable.is_some() {
+    if req.verification.is_some() || req.portable.is_some() || req.recovered.is_some() {
         return Err(AppError::invalid(
             "请单独提交归档复查",
             "Submit verification as a separate job.",
@@ -1101,10 +1121,14 @@ async fn enqueue(app: &Arc<App>, new: NewJob) -> AppResult<Job> {
             // The storage idempotency key is shared by all job kinds.
             // Reuse a verification only for the same selected path and digests.
             if !created
-                && (job.params["portable"] == true || new.params["portable"] == true)
+                && (job.params["portable"] == true
+                    || new.params["portable"] == true
+                    || job.params["recovered"] == true
+                    || new.params["recovered"] == true)
                 && (job.kind != new.kind
                     || job.params["reference_id"] != new.params["reference_id"]
                     || job.params["request"]["portable"] != new.params["request"]["portable"]
+                    || job.params["request"]["recovered"] != new.params["request"]["recovered"]
                     || store::input_path(c, &job.id)? != new.input_path)
             {
                 return Err(AppError::new(ErrorCode::Conflict));
@@ -1165,6 +1189,9 @@ pub async fn retry(app: &Arc<App>, id: &str) -> AppResult<Job> {
         ));
     }
     let mut req: CreateJobRequest = serde_json::from_value(job.params["request"].clone()).unwrap_or_default();
+    if job.kind == JobKind::PackVerify && job.params["recovered"] == true {
+        req.recovered.as_mut().ok_or_else(AppError::not_found)?.directory = folder::source(app, id).await?;
+    }
     if job.kind == JobKind::PackVerify && job.params["portable"] == true {
         req.portable.as_mut().ok_or_else(AppError::not_found)?.path = folder::source(app, id).await?;
     }

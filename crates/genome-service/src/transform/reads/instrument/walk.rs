@@ -18,6 +18,28 @@ pub(in crate::transform::reads) fn pin_directory(path: &Path) -> AppResult<File>
     platform::root(path)
 }
 
+/// The caller checks the directory and exact child against PathPolicy.
+/// Never resolve an arbitrary name supplied by a ZIP or manifest.
+pub(in crate::transform::reads) fn open_fixed(root: &Path, name: &str) -> AppResult<File> {
+    if !root.is_absolute() || !matches!(name, "R1.fastq" | "R1.fastq.gz" | "R2.fastq" | "R2.fastq.gz") {
+        return Err(denied());
+    }
+    #[cfg(windows)]
+    platform::local_path(root)?;
+    let dir = platform::root(root)?;
+    let before = platform::stamp(&dir, true)?.ok_or_else(denied)?;
+    let path = root.join(name);
+    if platform::kind(&dir, &path, name)? != Some(false) {
+        return Err(denied());
+    }
+    let file = platform::child(&dir, &path, name, false)?;
+    let child = platform::stamp(&file, false)?.ok_or_else(denied)?;
+    if before.volume != child.volume || platform::stamp(&dir, true)? != Some(before) {
+        return Err(denied());
+    }
+    Ok(file)
+}
+
 pub(super) fn format(name: &str) -> Option<&'static str> {
     let name = name.to_ascii_lowercase();
     ["bcl.gz", "bcl", "cbcl", "fast5", "pod5", "blow5", "slow5"]
