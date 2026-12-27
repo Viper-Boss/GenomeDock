@@ -129,6 +129,9 @@ export function archiveChecks({ page, base, api, pub, root, step }) {
         tab.locator('#pack-export-confirm').click(),
       ])
       assert.equal(download.suggestedFilename(), 'SHA256SUMS.txt')
+      const packNotice = tab.locator('#pack-export-requested[role="status"]')
+      await packNotice.waitFor()
+      assert((await packNotice.innerText()).includes('SHA256SUMS.txt'))
       assert(download.url().startsWith('blob:'))
       const data = readFileSync(await download.path())
       const files = job.kind === 'reads_cram' ? [output, output + '.crai'] : [output]
@@ -154,6 +157,9 @@ export function archiveChecks({ page, base, api, pub, root, step }) {
           tab.locator('#reference-export-confirm').click(),
         ])
         assert.equal(receipt.suggestedFilename(), 'GenomeDock-reference.json')
+        const referenceNotice = tab.locator('#reference-export-requested[role="status"]')
+        await referenceNotice.waitFor()
+        assert((await referenceNotice.innerText()).includes('GenomeDock-reference.json'))
         assert(receipt.url().startsWith('blob:'))
         reference = readFileSync(await receipt.path())
         assert(reference.length <= 2048)

@@ -108,3 +108,23 @@ it('distinguishes explicit checksum mismatch from cancellation, interruption and
     expect(w.get(panel).attributes('data-code')).toBe('unverified')
   }
 })
+
+it('labels a portable receipt with the actual source and rejects mixed verification records', async () => {
+  const via = { ...params, from_receipt: true }
+  const done = { ...result, from_receipt: true }
+  const w = render({ ...task, params: via, result: done })
+  expect(w.get(panel).attributes('data-code')).toBe('match')
+  expect(w.get('[data-test=receipt-scope]').text()).toContain('未重读 ZIP')
+  expect(w.get('#extract-source').text()).toContain('此前的 ZIP 核验')
+  expect(w.text()).not.toContain('原归档任务')
+  for (const pair of [
+    { params, result: done },
+    { params: via, result },
+    { params: via, result: { ...done, from_receipt: 1 } },
+    { params: { ...params, from_receipt: false }, result },
+  ]) {
+    await w.setProps({ job: { ...task, ...pair } })
+    expect(w.get(panel).attributes('data-code')).toBe('unverified')
+    expect(w.find('[data-test=receipt-scope]').exists()).toBe(false)
+  }
+})

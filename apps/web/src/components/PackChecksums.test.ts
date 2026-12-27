@@ -80,6 +80,7 @@ it('requires separate confirmation, defaults to cancel and never requests the pa
   expect(mock.post).not.toHaveBeenCalled()
   expect(mock.get).not.toHaveBeenCalled()
   expect(mock.click).not.toHaveBeenCalled()
+  expect(w.find('#pack-export-requested').exists()).toBe(false)
 })
 it.each(['reads_zip', 'instrument_zip', 'reads_cram'] as const)(
   'exports %s only from fresh valid metadata',
@@ -103,6 +104,12 @@ it.each(['reads_zip', 'instrument_zip', 'reads_cram'] as const)(
       expect.any(AbortSignal),
     )
     expect(mock.click).toHaveBeenCalledExactlyOnceWith('SHA256SUMS.txt', 'blob:local')
+    const status = w.get('#pack-export-requested')
+    expect(status.attributes('role')).toBe('status')
+    expect(status.text()).toContain('已请求保存 SHA256SUMS.txt')
+    expect(status.text()).toContain('确认实际文件名和保存结果')
+    expect(status.text()).toContain('同名记录请分目录保管')
+    expect(status.text()).not.toContain('保存成功')
     expect(w.html()).not.toContain(name)
     const text = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader()
@@ -111,6 +118,8 @@ it.each(['reads_zip', 'instrument_zip', 'reads_cram'] as const)(
       reader.readAsText(mock.create.mock.calls[0][0])
     })
     expect(text).toBe(expected)
+    await w.get(ask).trigger('click')
+    expect(w.find('#pack-export-requested').exists()).toBe(false)
   },
 )
 it('rejects invalid task records and non-portable or ambiguous names', () => {
@@ -172,6 +181,23 @@ it('refuses changed or revoked metadata and requires another explicit confirmati
   expect(w.get('[role=alert]').text()).toContain('No list exported')
   expect(w.html()).not.toContain('/private/')
   expect(mock.create).not.toHaveBeenCalled()
+  expect(w.find('#pack-export-requested').exists()).toBe(false)
+})
+it('does not request a sensitive output path after details close but before toggle fires', async () => {
+  let reply!: (job: Job) => void
+  mock.get.mockReturnValueOnce(
+    new Promise((resolve) => {
+      reply = resolve
+    }),
+  )
+  const w = await show()
+  await w.get(confirm).trigger('click')
+  w.get<HTMLDetailsElement>('details').element.open = false
+  reply(make())
+  await flushPromises()
+  expect(mock.post).not.toHaveBeenCalled()
+  expect(mock.click).not.toHaveBeenCalled()
+  expect(w.find('#pack-export-requested').exists()).toBe(false)
 })
 it.each(['cancel', 'switch', 'hide', 'unmount'])(
   'ignores late paths after %s even if abort is ignored',

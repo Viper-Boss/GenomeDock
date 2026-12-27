@@ -144,6 +144,13 @@ it.each(['reads_cram', 'reads_zip', 'instrument_zip'] as const)(
     expect(mock.get).toHaveBeenCalledExactlyOnceWith('/api/v1/jobs/private-id', expect.any(AbortSignal))
     expect(mock.post).not.toHaveBeenCalled()
     expect(mock.click).toHaveBeenCalledExactlyOnceWith('GenomeDock-reference.json')
+    const status = w.get('#reference-export-requested')
+    expect(status.text()).toContain('已请求保存 GenomeDock-reference.json')
+    expect(status.text()).not.toContain('private-id')
+    i18n.global.locale.value = 'en'
+    await flushPromises()
+    expect(status.text()).toContain('Save requested for GenomeDock-reference.json')
+    expect(status.text()).toContain('Downloads folder')
     const blob: Blob = mock.create.mock.calls[0][0]
     expect(blob.size).toBeLessThanOrEqual(REFERENCE_RECEIPT_MAX_BYTES)
     const text = await new Promise<string>((resolve, reject) => {
@@ -155,6 +162,8 @@ it.each(['reads_cram', 'reads_zip', 'instrument_zip'] as const)(
     const expected = { kind, sha256, index_sha256: kind === 'reads_cram' ? index : null, reference }
     expect(JSON.parse(text)).toStrictEqual({ schema: 1, ...expected })
     expect(parseReferenceReceipt(text)).toStrictEqual(expected)
+    await w.setProps({ job: { ...job, id: 'other' } })
+    expect(w.find('#reference-export-requested').exists()).toBe(false)
   },
 )
 it('refuses revoked or changed records without exposing details', async () => {
@@ -171,6 +180,7 @@ it('refuses revoked or changed records without exposing details', async () => {
     expect(w.get('[role=alert]').text()).toContain('No record exported')
     expect(w.html()).not.toContain('private')
     expect(w.find(confirm).exists()).toBe(false)
+    expect(w.find('#reference-export-requested').exists()).toBe(false)
   }
   expect(mock.create).not.toHaveBeenCalled()
 })

@@ -26,6 +26,7 @@ const source = computed(() => {
     ? id
     : ''
 })
+const fromReceipt = computed(() => props.job.params?.from_receipt === true)
 const instrument = computed(() => props.job.params?.source_kind === 'instrument_zip')
 const match = computed(() => {
   const { state, result, params, error_code } = props.job
@@ -36,6 +37,8 @@ const match = computed(() => {
     result?.verified !== true ||
     result.recovered !== true ||
     result.portable === true ||
+    (fromReceipt.value ? result.from_receipt !== true : result.from_receipt !== undefined) ||
+    (params.from_receipt !== undefined && !fromReceipt.value) ||
     result.source_job_id !== source.value ||
     result.source_kind !== params.source_kind ||
     !Number.isSafeInteger(result.files) ||
@@ -76,7 +79,19 @@ const code = computed(() =>
     role="status"
   >
     <template v-if="match">
-      <b>{{ l('核对范围内的解包文件与归档记录一致', 'Checked files match the archive record') }}</b>
+      <b>{{
+        fromReceipt
+          ? l('核对范围内的解包文件与导出的记录一致', 'Checked files match the exported receipt')
+          : l('核对范围内的解包文件与归档记录一致', 'Checked files match the archive record')
+      }}</b>
+      <p v-if="fromReceipt" data-test="receipt-scope">
+        {{
+          l(
+            '已与之前核对通过的 ZIP 记录关联。本次只核对所选目录，未重读 ZIP。请确认记录来自可信来源。',
+            'Linked to a previous ZIP check. This job read the selected folder only. The ZIP was not rechecked. Use a receipt you trust.',
+          )
+        }}
+      </p>
       <div class="row wrap">
         <span>{{ l('核对文件', 'Files checked') }} {{ job.result.files.toLocaleString() }}</span>
         <span>{{ bytes(job.result.bytes) }}</span>
@@ -125,7 +140,9 @@ const code = computed(() =>
     }}</b>
     <div v-if="source">
       <router-link id="extract-source" class="btn sm" :to="{ path: '/jobs', query: { id: source } }">{{
-        l('查看原归档任务', 'Open original job')
+        fromReceipt
+          ? l('查看此前的 ZIP 核验', 'Open prior ZIP check')
+          : l('查看原归档任务', 'Open original job')
       }}</router-link>
     </div>
   </section>

@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import type { Job } from '../api/types'
 import { bytes } from '../utils/format'
+import PortableExtracted from './PortableExtracted.vue'
 
 const props = defineProps<{ job: Job }>()
 const router = useRouter()
@@ -14,13 +15,18 @@ const portable = computed(() => props.job.params?.portable === true || props.job
 const match = computed(() => {
   const { state, result } = props.job
   return (
+    props.job.kind === 'pack_verify' &&
     state === 'completed' &&
+    !props.job.error_code &&
+    props.job.params?.recovered !== true &&
+    result?.recovered !== true &&
     result?.verified === true &&
     Number.isSafeInteger(result.bytes) &&
     result.bytes > 0 &&
     Number.isSafeInteger(result.index_bytes) &&
     result.index_bytes >= 0 &&
-    (!portable.value || result.portable === true)
+    Number.isSafeInteger(result.bytes + result.index_bytes) &&
+    (!portable.value || (props.job.params?.portable === true && result.portable === true))
   )
 })
 const status = computed(() => {
@@ -69,6 +75,17 @@ const previous = computed(() => {
       {{ origin }} · {{ job.result.index_bytes ? 'CRAM + CRAI' : 'ZIP' }} ·
       {{ bytes(job.result.bytes + job.result.index_bytes) }}
     </span>
+    <span v-if="match" data-test="checked-scope">
+      {{
+        job.result.index_bytes
+          ? en
+            ? 'File bytes checked. CRAM decoding was not tested.'
+            : '已核对文件字节，未测试 CRAM 解码。'
+          : en
+            ? 'ZIP bytes checked. Extracted files have not been checked.'
+            : '已核对 ZIP 文件字节，尚未核对解包文件。'
+      }}
+    </span>
     <template v-if="portable">
       <span v-if="match && job.result.reference_verified === true" data-test="reference-verified">
         {{
@@ -109,4 +126,5 @@ const previous = computed(() => {
       </div>
     </template>
   </section>
+  <PortableExtracted v-if="portable && match && job.result.index_bytes === 0" :key="job.id" :job="job" />
 </template>

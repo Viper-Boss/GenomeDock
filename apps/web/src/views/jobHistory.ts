@@ -20,6 +20,8 @@ export function archiveName(j: Job, en: boolean) {
     case 'instrument_zip':
       return en ? 'Instrument archive · ZIP' : '仪器归档 · ZIP'
     case 'pack_verify':
+      if (j.params?.recovered === true && j.params?.from_receipt === true)
+        return en ? 'Extracted files · Saved receipt' : '凭记录复核解包文件'
       if (j.params?.recovered === true || j.result?.recovered === true)
         return en ? 'Extracted files · SHA-256' : '解包后复核 · SHA-256'
       if (j.params?.portable === true) return en ? 'Checksum list · SHA-256' : '清单复查 · SHA-256'

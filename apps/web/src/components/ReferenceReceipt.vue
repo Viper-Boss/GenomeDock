@@ -1,11 +1,12 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { FileDown } from 'lucide-vue-next'
 import type { Job } from '../api/types'
 import { api } from '../api/client'
 import { referenceReceiptText } from './referenceReceipt'
+import { useRecordDownload } from './recordDownload'
 
 const props = defineProps<{ job: Job }>()
 const { locale } = useI18n()
@@ -17,6 +18,7 @@ const cancel = ref<HTMLButtonElement>()
 const asking = ref(false)
 const busy = ref(false)
 const failed = ref(false)
+const { requested, notice, download } = useRecordDownload('GenomeDock-reference.json')
 let controller: AbortController | undefined
 
 function dismiss() {
@@ -25,6 +27,7 @@ function dismiss() {
   asking.value = false
   busy.value = false
   failed.value = false
+  requested.value = false
 }
 function back() {
   dismiss()
@@ -33,11 +36,13 @@ function back() {
 function ask() {
   if (!preview.value || asking.value) return
   asking.value = true
+  requested.value = false
   failed.value = false
   void nextTick(() => cancel.value?.focus())
 }
 watch([() => props.job.id, preview], dismiss, { flush: 'sync' })
 onBeforeUnmount(dismiss)
+onDeactivated(dismiss)
 
 async function save() {
   const id = props.job.id
@@ -49,18 +54,12 @@ async function save() {
   try {
     const fresh = await api.get<Job>('/api/v1/jobs/' + encodeURIComponent(id), signal)
     if (signal.aborted) return
+    if (trigger.value?.closest('details')?.open === false) return dismiss()
     const text = referenceReceiptText(fresh)
     if (fresh.id !== id || !text || text !== expected) throw new Error()
-    const link = document.createElement('a')
-    link.download = 'GenomeDock-reference.json'
-    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }))
-    try {
-      link.href = url
-      link.click()
-    } finally {
-      setTimeout(() => URL.revokeObjectURL(url), 1000)
-    }
+    download(text)
     back()
+    requested.value = true
   } catch {
     if (!signal.aborted) {
       back()
@@ -114,6 +113,7 @@ async function save() {
         </button>
       </div>
     </div>
+    <p role="status" v-if="requested" class="small muted" id="reference-export-requested">{{ notice }}</p>
     <p v-if="failed" role="alert" class="notice err">
       {{
         en
@@ -132,6 +132,7 @@ async function save() {
   gap: 9px;
 }
 .receipt {
+  overflow-wrap: anywhere;
   margin-top: 8px;
 }
 .receipt button {

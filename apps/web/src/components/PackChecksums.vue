@@ -1,11 +1,12 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Download } from 'lucide-vue-next'
 import type { Job } from '../api/types'
 import { api } from '../api/client'
 import { receipt, sumsText } from './packChecksums'
+import { useRecordDownload } from './recordDownload'
 
 const props = defineProps<{ job: Job }>()
 const { locale } = useI18n()
@@ -17,6 +18,7 @@ const cancel = ref<HTMLButtonElement>()
 const asking = ref(false)
 const failed = ref(false)
 const busy = ref(false)
+const { requested, notice, download } = useRecordDownload('SHA256SUMS.txt')
 let controller: AbortController | undefined
 function dismiss() {
   controller?.abort()
@@ -24,6 +26,7 @@ function dismiss() {
   asking.value = false
   busy.value = false
   failed.value = false
+  requested.value = false
 }
 function back() {
   dismiss()
@@ -32,6 +35,7 @@ function back() {
 function ask() {
   if (!source.value || asking.value) return
   asking.value = true
+  requested.value = false
   failed.value = false
   void nextTick(() => cancel.value?.focus())
 }
@@ -41,6 +45,7 @@ watch(
   { flush: 'sync' },
 )
 onBeforeUnmount(dismiss)
+onDeactivated(dismiss)
 async function save() {
   const expected = source.value
   if (!expected || !asking.value || busy.value) return
@@ -51,6 +56,7 @@ async function save() {
     const path = '/api/v1/jobs/' + encodeURIComponent(expected.id)
     const current = receipt(await api.get<Job>(path, signal))
     if (signal.aborted) return
+    if (trigger.value?.closest('details')?.open === false) return dismiss()
     if (
       !current ||
       current.id !== expected.id ||
@@ -61,19 +67,13 @@ async function save() {
       throw new Error()
     // Do not reuse a previously revealed output path. Request current access last.
     const output = await api.post<{ path: string }>(path + '/archive-path', {}, signal)
-    if (signal.aborted || trigger.value?.closest('details')?.open === false) return
+    if (signal.aborted) return
+    if (trigger.value?.closest('details')?.open === false) return dismiss()
     const text = sumsText(current, output.path)
     if (!text) throw new Error()
-    const link = document.createElement('a')
-    link.download = 'SHA256SUMS.txt'
-    const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }))
-    try {
-      link.href = url
-      link.click()
-    } finally {
-      setTimeout(() => URL.revokeObjectURL(url), 1000)
-    }
+    download(text)
     back()
+    requested.value = true
   } catch {
     if (!signal.aborted) {
       back()
@@ -123,6 +123,7 @@ async function save() {
         </button>
       </div>
     </div>
+    <p role="status" v-if="requested" class="small muted" id="pack-export-requested">{{ notice }}</p>
     <p role="alert" v-if="failed" class="notice err small">
       {{
         en
@@ -141,6 +142,8 @@ async function save() {
   line-height: 1.6;
 }
 .export {
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
   margin-top: 12px;
 }
 p {

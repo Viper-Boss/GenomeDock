@@ -19,6 +19,7 @@ import { api } from '../api/client'
 import CheckExtracted from './CheckExtracted.vue'
 import VerifyPack from './VerifyPack.vue'
 import PackChecksums from './PackChecksums.vue'
+import ExtractedReceipt from './ExtractedReceipt.vue'
 import ReferenceReceipt from './ReferenceReceipt.vue'
 import CopyText from './CopyText.vue'
 
@@ -256,6 +257,7 @@ async function showPath(reveal = false) {
           ><CopyText :text="item.hash" mono />
         </div>
         <PackChecksums :job="job" />
+        <ExtractedReceipt v-if="!cram" :key="job.id" :job="job" />
       </div>
     </details>
     <VerifyPack :job="job" />

@@ -291,6 +291,22 @@ it.each([
   },
 )
 
+it('offers the receipt check only after a successful portable ZIP check', async () => {
+  const current = {
+    ...check,
+    params: { portable: true },
+    result: { verified: true, portable: true, bytes: 781, index_bytes: 0 },
+  }
+  api.get.mockImplementation(async (url: string) =>
+    url.includes('group=archive') ? rows([current]) : url.endsWith(check.id) ? current : response(url),
+  )
+  const { view } = await render(current.id, 'archive')
+  expect(view.get('[data-test=checked-scope]').text()).toContain('Extracted files have not been checked')
+  expect(view.get('#portable-extracted-toggle').attributes('aria-expanded')).toBe('false')
+  expect(view.find('#portable-extracted-selected').exists()).toBe(false)
+  expect(api.post).not.toHaveBeenCalled()
+})
+
 it('keeps extracted-file checks separate from ZIP checks, with the correct read-only byte count', async () => {
   const params = { recovered: true, source_kind: other.kind, source_job_id: other.id }
   const current = {
