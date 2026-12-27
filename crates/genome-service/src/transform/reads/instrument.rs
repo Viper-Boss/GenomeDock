@@ -12,9 +12,11 @@ use genome_core::{paths::PathPolicy, AppError, AppResult, ErrorCode};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+#[cfg(any(windows, test))]
+use std::fs;
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    fs::File,
     path::{Path, PathBuf},
 };
 use tokio_util::sync::CancellationToken;
