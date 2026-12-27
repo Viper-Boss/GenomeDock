@@ -18,14 +18,14 @@ import {
   Layers,
 } from 'lucide-vue-next'
 import { api, errorText, request } from '../api/client'
-import type { WorkflowRecord, Job, FileDetail, FileRecord } from '../api/types'
+import type { WorkflowRecord, FileDetail, FileRecord } from '../api/types'
 import { dateTime } from '../utils/format'
-import { summarize } from '../components/genomeSummary'
+import { readQC, type QC } from '../components/studio/qcCompare'
+import ComparePanel from '../components/studio/ComparePanel.vue'
 import DepthStrip from '../components/studio/DepthStrip.vue'
 import ChromosomeScene from '../components/studio/ChromosomeScene.vue'
 import {
   example,
-  primaryRows,
   exactMatch,
   validHit,
   bookmarks,
@@ -37,6 +37,8 @@ import {
   type Note,
   type Mode,
 } from '../components/studio/atlas'
+import type { Draft } from '../components/studio/artDraft'
+const draft = shallowRef<Draft>()
 const ArtStudio = defineAsyncComponent(() => import('../components/studio/ArtStudio.vue'))
 const GenomeBrowser = defineAsyncComponent(() => import('../components/GenomeBrowser.vue'))
 const route = useRoute(),
@@ -104,7 +106,52 @@ function changeLib() {
   term.value = profile.value = ''
   favorites.value = []
 }
+const current = shallowRef<QC>(),
+  baseline = shallowRef<QC>(),
+  compareId = ref('')
+const reportChoices = computed(() =>
+  history.value.map((w, i) => ({
+    id: w.id,
+    label: l('质控', 'QC') + ' ' + (history.value.length - i) + ' · ' + dateTime(w.created_at, locale.value),
+  })),
+)
+const gallery = ref<HTMLElement>()
+const panel = ref<InstanceType<typeof ComparePanel>>()
+function showComparison() {
+  panel.value?.$el.scrollIntoView({ block: 'start' })
+  panel.value?.$el.querySelector('button')?.focus({ preventScroll: true })
+}
+function highlight(id: string) {
+  select(id)
+  gallery.value?.scrollIntoView({ block: 'start' })
+  scene.value?.$el.focus({ preventScroll: true })
+}
+async function readMatch(q: QC) {
+  const detail = await get<FileDetail>('files/' + encodeURIComponent(q.fileId))
+  if (detail.file.id !== q.fileId) return
+  const match = exactMatch(detail, q.rows, q.expected)
+  if (match) return { match, file: detail.file }
+}
+async function compareTo(id: string) {
+  baseline.value = undefined
+  compareId.value = ''
+  const wf = history.value.find((w) => w.id === id)
+  if (!wf || id === source.value || !rid.value || !current.value) return
+  const q = await readQC(wf, get)
+  const other = q && (await readMatch(q))
+  if (!q || !other || other.match.reference_id !== rid.value) {
+    error.value = l(
+      '两份质控都需完整，并精确匹配同一个本地参考。已清空对照。',
+      'Both reports must be complete and match the same local reference exactly. Baseline cleared.',
+    )
+    return
+  }
+  compareId.value = id
+  baseline.value = q
+}
 function clear() {
+  current.value = baseline.value = undefined
+  compareId.value = ''
   source.value = vcf.value = rid.value = reference.value = lib.value = ''
   confirmed.value = false
   mode.value = 'structure'
@@ -119,32 +166,26 @@ async function load(id: string) {
   clear()
   const wf = history.value.find((w) => w.id === id)
   if (!wf) return
-  const jobs = await Promise.all(
-    wf.steps.flatMap((s) => (s.job_id ? [get<Job>('jobs/' + encodeURIComponent(s.job_id))] : [])),
-  )
-  const report = summarize(jobs)
-  const data = report ? primaryRows(report.rows) : []
-  const coverage = jobs.find((j) => j.kind === 'coverage' && j.state === 'completed')
-  if (!data.length || !coverage?.input_file_id) {
+  const q = await readQC(wf, get)
+  if (!q) {
     error.value = l(
       '质控不完整，或主染色体名称缺失、重复。已返回参考示例。',
       'Incomplete report or missing/ambiguous chromosomes. Showing the reference example.',
     )
     return
   }
+  const data = q.rows
+  current.value = q
   source.value = id
   rows.value = data
   select(data[0].id)
   mode.value = 'coverage'
   // Archived depth is useful even when an alignment has since been removed.
-  const detail = await get<FileDetail>('files/' + encodeURIComponent(coverage.input_file_id))
-  if (detail.file.id !== coverage.input_file_id) return
-  const target = jobs.find((j) => j.kind === 'realign' && j.state === 'completed')?.params
-    ?.target_reference_id
-  const match = exactMatch(detail, data, target || coverage.params?.reference_id)
-  if (!match) return
+  const resolved = await readMatch(q)
+  if (!resolved) return
+  const { match, file: alignment } = resolved
   rid.value = match.reference_id
-  file.value = detail.file
+  file.value = alignment
   reference.value = match.reference_name
   const libs = await get<typeof libraries.value>('genes')
   libraries.value = libs.filter((r) => r.reference_id === rid.value)
@@ -297,7 +338,7 @@ function position(e: Event) {
         >
       </nav>
     </header>
-    <ArtStudio v-if="art" :stats="stats" />
+    <ArtStudio v-if="art" :stats="stats" :draft="draft" @leave="draft = $event" />
     <template v-else-if="browsing && file && rid">
       <div>
         <button class="btn" @click="browsing = false">
@@ -317,7 +358,7 @@ function position(e: Event) {
     <template v-else>
       <p v-if="error" role="alert" class="notice">{{ error }}</p>
       <section class="panels" :aria-busy="busy">
-        <div class="card gallery">
+        <div ref="gallery" class="card gallery">
           <div class="bar">
             <div class="controls">
               <button
@@ -434,10 +475,28 @@ function position(e: Event) {
               @change="run(() => load(($event.target as HTMLSelectElement).value))"
             >
               <option value="">{{ l('参考示例', 'Reference example') }} · GRCh38</option>
-              <option v-for="(w, i) in history" :key="w.id" :value="w.id">
-                {{ l('质控', 'QC') }} {{ history.length - i }} · {{ dateTime(w.created_at, locale) }}
-              </option>
+              <option v-for="w in reportChoices" :key="w.id" :value="w.id">{{ w.label }}</option>
             </select>
+            <template v-if="rid && history.length > 1">
+              <label for="studio-baseline">{{
+                l('与另一份质控对比', 'Compare with another QC report')
+              }}</label>
+              <select
+                id="studio-baseline"
+                class="select"
+                :disabled="busy"
+                :value="compareId"
+                @change="run(() => compareTo(($event.target as HTMLSelectElement).value))"
+              >
+                <option value="">{{ l('不对比', 'No comparison') }}</option>
+                <option v-for="w in reportChoices.filter((x) => x.id !== source)" :key="w.id" :value="w.id">
+                  {{ w.label }}
+                </option>
+              </select>
+              <button v-if="baseline" class="btn sm" @click="showComparison">
+                {{ l('查看下方差异表', 'View changes below') }} ↓
+              </button>
+            </template>
             <div v-if="busy" role="status" class="small muted">{{ l('正在处理…', 'Working…') }}</div>
             <template v-if="!source">
               <span class="small muted">{{
@@ -532,6 +591,17 @@ function position(e: Event) {
           /></router-link>
         </aside>
       </section>
+      <ComparePanel
+        v-if="current && baseline"
+        ref="panel"
+        :key="compareId"
+        :selected="selected"
+        :current="current"
+        :baseline="baseline"
+        :current-label="reportChoices.find((w) => w.id === source)?.label || ''"
+        :baseline-label="reportChoices.find((w) => w.id === compareId)?.label || ''"
+        @pick="highlight"
+      />
       <section class="card overlays" v-if="rid">
         <div class="box">
           <label for="studio-vcf"
@@ -688,6 +758,7 @@ h1 svg,
   align-items: start;
 }
 .gallery {
+  scroll-margin-top: 80px;
   padding: 0;
   overflow: hidden;
   min-width: 0;

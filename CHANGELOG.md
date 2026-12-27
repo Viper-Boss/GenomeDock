@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Compare two QC reports on the same verified reference. Explore weighted depth or breadth changes, jump to a chromosome and export the selected metric as CSV after confirmation.
+- Scrub, undo, redo and reopen local JSON artwork drafts. Keep manual artwork settings when switching studio tabs and exclude statistics presets from drafts.
+
 - Add a local genome studio with rotatable schematic chromosomes, depth and VCF record density, gene search, favorites, regional coverage, IGV navigation and PNG/SVG export.
 - Add six synthetic DNA art themes with 4K/8K PNG and looping WebP export. Optional local statistics only set a coarse visual density.
 

@@ -4,6 +4,10 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vu
 import { useI18n } from 'vue-i18n'
 import {
   Aperture,
+  Undo2,
+  Redo2,
+  FolderOpen,
+  Save,
   Check,
   Dna,
   Download,
@@ -31,7 +35,9 @@ import {
   type ArtSize,
 } from './artExport'
 
-const props = defineProps<{ stats?: { coverage: number | null; density: number | null } }>()
+import { design, saveDesign, openDesign, frameTime, type Draft } from './artDraft'
+const emit = defineEmits<{ leave: [draft: Draft] }>()
+const props = defineProps<{ draft?: Draft; stats?: { coverage: number | null; density: number | null } }>()
 const { locale } = useI18n()
 const l = (zh: string, en: string) => (locale.value === 'en' ? en : zh)
 const themes = [
@@ -86,6 +92,103 @@ function remix() {
 }
 
 let phase = 0
+const filePicker = ref<HTMLInputElement>()
+const draftError = ref(false),
+  reading = ref(false)
+const locked = computed(() => !!exporting.value || reading.value)
+const undo = shallowRef<Draft[]>([]),
+  redo = shallowRef<Draft[]>([])
+const playhead = ref(0)
+const manual = computed(() => ({
+  theme: theme.value,
+  palette: palette.value,
+  seed: seed.value,
+  density: density.value,
+  members: members.value,
+  portrait: portrait.value,
+  resolution: resolution.value,
+}))
+function snapshot(state = manual.value) {
+  return design({ ...state, version: 1, phase })
+}
+let applying = false
+function apply(d: Draft) {
+  slideEnd()
+  applying = true
+  chosen.value = undefined
+  theme.value = d.theme
+  palette.value = d.palette
+  seed.value = d.seed
+  density.value = d.density
+  members.value = d.members
+  portrait.value = d.portrait
+  resolution.value = d.resolution
+  phase = d.phase
+  playhead.value = frameTime(phase)
+  running.value = false
+  applying = false
+  draftError.value = false
+  paint()
+}
+function remember(d: Draft) {
+  undo.value = [...undo.value.slice(-39), d]
+  redo.value = []
+}
+let sliding = false
+function slideEnd() {
+  sliding = false
+}
+watch(
+  manual,
+  (next, previous) => {
+    if (applying) return
+    const ranges = next.members !== previous.members || next.density !== previous.density
+    if (!ranges || !sliding) remember(snapshot(previous))
+    sliding = ranges
+    draftError.value = false
+  },
+  { flush: 'sync' },
+)
+function travel(back: boolean) {
+  const from = back ? undo : redo,
+    to = back ? redo : undo
+  const d = from.value[from.value.length - 1]
+  if (!d || locked.value) return
+  from.value = from.value.slice(0, -1)
+  to.value = [...to.value, snapshot()]
+  apply(d)
+}
+function seek(e: Event) {
+  running.value = false
+  playhead.value = (e.target as HTMLInputElement).valueAsNumber
+  phase = playhead.value / cycleMs
+  paint()
+}
+let alive = true
+async function readFile(e: Event) {
+  const field = e.target as HTMLInputElement
+  const file = field.files?.[0]
+  field.value = ''
+  if (!file || locked.value) return
+  reading.value = true
+  running.value = false
+  try {
+    const d = await openDesign(file)
+    if (!alive) return
+    remember(snapshot())
+    apply(d)
+  } catch {
+    draftError.value = true
+  } finally {
+    reading.value = false
+  }
+}
+function saveDraft() {
+  if (chosen.value || locked.value) return
+  running.value = false
+  saveDesign(snapshot())
+}
+
 let frame = 0
 let last = 0
 let observer: IntersectionObserver | undefined
@@ -96,12 +199,15 @@ function paint() {
   const canvas = preview.value
   if (!canvas) return
   const dims = loop.value
-  if (canvas.width !== dims.width || canvas.height !== dims.height) {
+  // A restored still must start with a clean canvas, independent of the
+  // previously rendered animation. Keep the backing buffer during playback.
+  if (!running.value || canvas.width !== dims.width || canvas.height !== dims.height) {
     canvas.width = dims.width
-    canvas.height = dims.height
+    if (canvas.height !== dims.height) canvas.height = dims.height
   }
   try {
-    const ctx = canvas.getContext('2d', { alpha: false })
+    // Keep preview rendering on one canvas path across readbacks and remounts.
+    const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true })
     if (!ctx) throw Error('No canvas')
     drawArt(ctx, canvas.width, canvas.height, settings.value, phase)
     ready.value = true
@@ -113,6 +219,7 @@ function paint() {
 function tick(now: number) {
   if (!last || now - last >= 1000 / 30) {
     if (last) phase = (phase + Math.min(now - last, 100) / cycleMs) % 1
+    playhead.value = frameTime(phase)
     last = now
     paint()
   }
@@ -148,7 +255,8 @@ watch(
 onMounted(() => {
   reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')
   reduced?.addEventListener('change', preferStill)
-  running.value = !reduced?.matches
+  if (props.draft) apply(props.draft)
+  else running.value = !reduced?.matches
   document.addEventListener('visibilitychange', syncPlayback)
   if (preview.value && typeof IntersectionObserver !== 'undefined') {
     observer = new IntersectionObserver(([entry]) => {
@@ -160,6 +268,8 @@ onMounted(() => {
   paint()
 })
 onBeforeUnmount(() => {
+  alive = false
+  emit('leave', snapshot())
   cancel()
   observer?.disconnect()
   reduced?.removeEventListener('change', preferStill)
@@ -167,7 +277,7 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(frame)
 })
 async function save(size: ArtSize) {
-  if (exporting.value || !ready.value) return
+  if (locked.value || !ready.value) return
   const controller = new AbortController()
   job = controller
   exporting.value = size
@@ -208,15 +318,71 @@ async function save(size: ArtSize) {
             </p>
           </div>
           <div class="transport">
-            <button id="art-pause" class="btn" :disabled="!!exporting || !ready" @click="running = !running">
+            <button id="art-pause" class="btn" :disabled="locked || !ready" @click="running = !running">
               <component :is="running ? Pause : Play" :size="15" fill="currentColor" aria-hidden="true" />
               {{ running ? l('暂停', 'Pause') : l('播放', 'Play') }}
             </button>
             <span class="caption">{{ l('8 秒循环', '8 s loop') }}</span>
-            <button id="art-remix" class="btn" :disabled="!!exporting" @click="remix">
+            <button id="art-remix" class="btn" :disabled="locked" @click="remix">
               <Shuffle :size="16" aria-hidden="true" />{{ l('换构图', 'Remix') }}
             </button>
           </div>
+          <div class="scrub">
+            <input
+              id="art-time"
+              type="range"
+              :min="0"
+              :max="cycleMs - 1"
+              :value="playhead"
+              @input="seek"
+              :aria-label="l('定位并暂停画面', 'Seek and pause')"
+              :disabled="locked || !ready"
+            />
+            <span>{{ (playhead / 1000).toFixed(2) }} / 8 s</span>
+          </div>
+          <div class="drafts">
+            <button id="art-undo" class="btn sm" :disabled="locked || !undo.length" @click="travel(true)">
+              <Undo2 :size="15" />{{ l('撤销', 'Undo') }}
+            </button>
+            <button id="art-redo" class="btn sm" :disabled="locked || !redo.length" @click="travel(false)">
+              <Redo2 :size="15" />{{ l('重做', 'Redo') }}
+            </button>
+            <input
+              hidden
+              type="file"
+              accept=".json,application/json"
+              id="art-open-file"
+              ref="filePicker"
+              @change="readFile"
+            />
+            <button class="btn sm" id="art-open" :disabled="locked" @click="filePicker?.click()">
+              <FolderOpen :size="15" />{{ l('打开草稿', 'Open draft') }}
+            </button>
+            <button class="btn sm" id="art-save" :disabled="locked || !!chosen" @click="saveDraft">
+              <Save :size="15" />{{ l('保存草稿', 'Save draft') }}
+            </button>
+          </div>
+          <p v-if="draftError" role="alert" class="hint">
+            {{
+              l(
+                '无法读取，请使用本软件导出的 v1 JSON 草稿（不超过 2 KiB）。原画面已保留。',
+                'Use a valid GenomeDock v1 JSON draft up to 2 KiB. The existing composition was kept.',
+              )
+            }}
+          </p>
+          <p v-else class="hint">
+            {{
+              chosen
+                ? l(
+                    '当前使用本地统计。恢复手动后可保存草稿，撤销和重做也会恢复手动。',
+                    'Local statistics active. Return to manual to save. Undo and redo restore manual settings.',
+                  )
+                : l(
+                    '拖动时间条定格。草稿只保存手动画面设置，下载后可重新打开。',
+                    'Scrub to freeze a frame. Drafts only store manual artwork settings.',
+                  )
+            }}
+          </p>
         </div>
         <div class="card inspiration">
           <div class="ins-head">
@@ -239,12 +405,12 @@ async function save(size: ArtSize) {
               class="btn"
               :data-metric="key"
               :aria-pressed="chosen?.metric === key"
-              :disabled="!!exporting || band(key) == null"
+              :disabled="locked || band(key) == null"
               @click="choose(key)"
             >
               <Check v-if="chosen?.metric === key" :size="15" aria-hidden="true" />{{ l(zh, en) }}
             </button>
-            <button v-if="chosen" class="btn ghost" :disabled="!!exporting" @click="chosen = undefined">
+            <button v-if="chosen" class="btn ghost" :disabled="locked" @click="chosen = undefined">
               <X :size="15" aria-hidden="true" />{{ l('恢复手动', 'Manual') }}
             </button>
           </div>
@@ -260,7 +426,7 @@ async function save(size: ArtSize) {
       </div>
 
       <div class="card controls">
-        <fieldset :disabled="!!exporting">
+        <fieldset :disabled="locked">
           <legend>{{ l('画面主题', 'Theme') }}</legend>
           <div class="theme-grid">
             <button
@@ -278,10 +444,19 @@ async function save(size: ArtSize) {
             <label for="art-members"
               >{{ l('家庭成员数量', 'Family size') }}<b>{{ members }}</b></label
             >
-            <input id="art-members" v-model.number="members" type="range" min="2" max="6" step="1" />
+            <input
+              id="art-members"
+              @change="slideEnd"
+              @blur="slideEnd"
+              v-model.number="members"
+              type="range"
+              min="2"
+              max="6"
+              step="1"
+            />
           </div>
         </fieldset>
-        <fieldset :disabled="!!exporting">
+        <fieldset :disabled="locked">
           <legend>{{ l('色彩', 'Palette') }}</legend>
           <div class="palette-grid">
             <button
@@ -299,7 +474,7 @@ async function save(size: ArtSize) {
             </button>
           </div>
         </fieldset>
-        <fieldset :disabled="!!exporting">
+        <fieldset :disabled="locked">
           <legend>{{ l('画幅', 'Orientation') }}</legend>
           <div class="formats">
             <button id="art-landscape" class="btn" :aria-pressed="!portrait" @click="portrait = false">
@@ -319,12 +494,14 @@ async function save(size: ArtSize) {
           </label>
           <input
             id="art-density"
+            @change="slideEnd"
+            @blur="slideEnd"
             type="range"
             min="0.5"
             max="1.5"
             step="0.05"
             :value="settings.density"
-            :disabled="!!exporting || !!chosen"
+            :disabled="locked || !!chosen"
             @input="density = Number(($event.target as HTMLInputElement).value)"
           />
         </div>
@@ -335,7 +512,7 @@ async function save(size: ArtSize) {
               v-model="resolution"
               class="select"
               :aria-label="l('静态图分辨率', 'PNG resolution')"
-              :disabled="!!exporting"
+              :disabled="locked"
             >
               <option>4K</option>
               <option>8K</option>
@@ -343,7 +520,7 @@ async function save(size: ArtSize) {
             <button
               id="art-export-png"
               class="btn primary"
-              :disabled="!ready || !!exporting"
+              :disabled="!ready || locked"
               @click="save(resolution)"
             >
               <Download :size="16" aria-hidden="true" />{{ l('保存', 'Save') }} PNG
@@ -355,7 +532,7 @@ async function save(size: ArtSize) {
           <button
             id="art-export-motion"
             class="btn block"
-            :disabled="!ready || !!exporting"
+            :disabled="!ready || locked"
             @click="save('motion')"
           >
             <Film :size="16" aria-hidden="true" />{{ l('保存动态壁纸', 'Save animated wallpaper') }}
@@ -407,6 +584,46 @@ async function save(size: ArtSize) {
 #art-studio {
   container-type: inline-size;
   min-width: 0;
+}
+.drafts,
+.scrub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px 12px;
+}
+.drafts {
+  flex-wrap: wrap;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+#art-open {
+  margin-left: auto;
+}
+.scrub input {
+  flex: 1;
+  accent-color: var(--primary);
+  min-width: 0;
+  margin: 0;
+}
+.scrub span {
+  color: var(--text-2);
+  font: 12px var(--mono);
+  white-space: nowrap;
+}
+.stage .hint {
+  margin: 0;
+  padding: 0 14px 14px;
+  font-size: 12px;
+}
+@container (max-width:500px) {
+  .drafts {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  #art-open {
+    margin: 0;
+  }
 }
 .studio-grid {
   display: grid;

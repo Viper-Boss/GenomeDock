@@ -141,4 +141,8 @@ GD110 内置分相表仅含公开汇总，浏览与计算只需本机或自管 N
 
 **艺术画**默认只使用合成参数，不需要照片、个人身份或亲属资料。仅在主动选择某一项统计后，画面采用五档疏密中的一档。导出的 PNG 和动态 WebP 只包含画面，不写入档案名、文件路径、基因型、精确统计值或位点坐标。选择统计映射后，画面疏密可能反映粗略档位。作品在当前设备上生成，无需联网。切换或删除档案不会清除已下载的图片或动画。
 
+**对比与草稿**　每次导出 CSV 都需要确认。文件含染色体名称、长度、两份报告的指标及差值，不含文件路径、样本名或笔记。统计值仍属敏感信息。艺术画草稿仅保存手动绘图参数、画幅、分辨率及动画位置。打开草稿只在浏览器或桌面端读取，文件不上传到 NAS。关闭影室不会删除已下载的文件。
+
+**Comparisons and drafts.** Each CSV export requires confirmation and contains chromosome labels, lengths and paired measurements with their differences. These measurements may be sensitive. Artwork drafts contain only manual design settings and frame position. Draft files are read on the viewing device and are not uploaded.
+
 **Genome studio.** The 3D view starts with public GRCh38 chromosome lengths. Optional QC, VCF, gene and bookmark data come from the local service or your own NAS. Exports showing sensitive markers require confirmation. Protect saved images, as patterns and positions can disclose information. Artwork uses synthetic settings by default. If you choose a local statistic, only one of five visual density levels reaches the renderer. PNG and animated WebP files contain rendered pixels without sample identifiers, exact measurements or genotypes. Removing a profile does not delete downloaded copies.
