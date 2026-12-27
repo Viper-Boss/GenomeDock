@@ -1123,6 +1123,8 @@ async fn receipt_survives_cancel_and_queued_restart_without_downgrading_provenan
     let queued = f.app.db.with(|db| enqueue(db, &pending)).unwrap().0;
     pending.params.as_object_mut().unwrap().remove("from_receipt");
     let damaged = f.app.db.with(|db| enqueue(db, &pending)).unwrap().0;
+    // The simulated old process must relinquish the data directory before recovery.
+    drop(f.app);
     let app = App::start(cfg).await.unwrap();
     let done = wait(&app, queued, JobState::Completed).await;
     assert_eq!(done.result, finished.result);

@@ -185,6 +185,7 @@ function headers(json: boolean): Record<string, string> {
 export async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const epoch = sessionEpoch
   const login = method === 'POST' && (path === '/api/v1/auth/login' || path === '/api/v1/auth/setup')
+  const privatePlan = method === 'POST' && path === '/api/v1/assistant/plan'
   await init()
   checkSession(epoch, login)
   let res: Response
@@ -205,6 +206,9 @@ export async function request<T>(method: string, path: string, body?: unknown, s
       headers: headers(body !== undefined),
       body: body === undefined ? undefined : JSON.stringify(body),
       credentials: 'same-origin',
+      // A 307/308 at the NAS proxy must never forward or replay the user's
+      // API key. The service separately blocks redirects to model providers.
+      ...(privatePlan ? { redirect: 'error', cache: 'no-store', referrer: '', referrerPolicy: 'no-referrer' } : {}),
     })
     checkSession(epoch, login)
     if (res.status === 401 && !path.startsWith('/api/v1/auth/')) unauthorized()
@@ -222,6 +226,16 @@ export async function request<T>(method: string, path: string, body?: unknown, s
     owner.removeEventListener('abort', cancel)
   }
   checkSession(epoch, login)
+  // A proxy can echo request data even in a structured error. Keep only
+  // the status for the chat UI, never the remote message or detail.
+  if (privatePlan && !res.ok) {
+    throw new ApiError(res.status, {
+      code: 'HTTP_' + res.status,
+      message_zh: '生成计划失败，请检查服务状态和 API 设置。',
+      message_en: 'Planning failed. Check service status and API settings.',
+      retryable: false,
+    })
+  }
   let data: unknown = null
   if (text) {
     try {

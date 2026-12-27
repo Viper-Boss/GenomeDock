@@ -24,6 +24,16 @@ import PackReference from './PackReference.vue'
 import ArchiveNameHint from './ArchiveNameHint.vue'
 import ArchiveSpace from './ArchiveSpace.vue'
 import { recordedFastaBytes, type ArchiveSpaceItem } from './archiveSpace'
+import { actionId, actionReceipt } from './assistant/action'
+
+const props = defineProps<{ embedded?: boolean; initialReference?: string }>()
+const emit = defineEmits<{
+  busy: [value: boolean]
+  submitted: [id: string]
+  context: [fileIds: string[], referenceId?: string]
+}>()
+let submission: AbortController | undefined
+const prefix = props.embedded ? 'assistant-' : ''
 
 const skipLabels = {
   hidden: ['隐藏或系统项', 'Hidden or system'],
@@ -54,7 +64,7 @@ const output = ref('')
 const name = ref('')
 const picking = ref<'source' | 'output' | null>(null)
 const refs = ref<ReferenceRecord[]>([])
-const refId = ref('')
+const refId = ref(props.embedded && actionId(props.initialReference) ? props.initialReference : '')
 const choosingReference = ref(false)
 const refsFailed = ref(false)
 const reference = computed(() => refs.value.find((r) => r.id === refId.value))
@@ -62,6 +72,7 @@ const preview = ref<Preview | null>(null)
 const agreed = ref(false)
 const checking = ref(false)
 const pending = ref(false)
+if (props.embedded) watch(pending, value => emit('busy', value), { flush: 'sync' })
 const problem = ref('')
 let serial = 0,
   alive = true,
@@ -176,7 +187,13 @@ watch(() => live.refsTick, loadReferences)
 onBeforeUnmount(() => {
   alive = false
   controller?.abort()
+  submission?.abort()
 })
+if (props.embedded) {
+  watch(reference, (value) => {
+    if (alive && !pending.value && (!refId.value || value)) emit('context', [], value?.id)
+  })
+}
 function cancel() {
   controller?.abort()
   controller = undefined
@@ -242,20 +259,34 @@ async function submit() {
   const directory = source.value.trim()
   problem.value = ''
   pending.value = true
+  const owner = submission = props.embedded ? new AbortController() : undefined
+  const timer = owner && setTimeout(() => owner.abort(), 60000)
   try {
     submissionKey ||= requestId()
-    const job = await api.post<Job>('/api/v1/jobs', {
+    const payload = {
       kind: 'instrument_zip',
       instrument: { directory, fingerprint: previous.fingerprint, confirmed: true },
       reference_id: reference.value?.id ?? null,
       output_dir: output.value.trim(),
       output_name: name.value.trim() || null,
       client_request_id: submissionKey,
-    })
-    if (!job?.id) throw new Error()
+    }
+    const job = owner
+      ? await api.post<Job>('/api/v1/jobs', payload, owner.signal)
+      : await api.post<Job>('/api/v1/jobs', payload)
+    if (owner?.signal.aborted || !job?.id) throw new Error()
     if (!alive) return
+    if (props.embedded) {
+      if (
+        !actionReceipt(job, 'instrument_zip', null, payload.client_request_id) ||
+        job.params?.reference_id !== payload.reference_id
+      ) throw new Error()
+      emit('context', [], payload.reference_id ?? undefined)
+      emit('submitted', job.id)
+      return
+    }
     app.toast(t('convert.started'), 'ok')
-    router.push('/jobs?id=' + encodeURIComponent(job.id))
+    if (!document.querySelector('.manual-surface[inert]')) router.push('/jobs?id=' + encodeURIComponent(job.id))
   } catch (error) {
     if (!alive) return
     const code = (error as ApiError | null)?.body?.code
@@ -290,6 +321,8 @@ async function submit() {
         problem.value = 'unknown'
     }
   } finally {
+    clearTimeout(timer)
+    submission = undefined
     pending.value = false
   }
 }
@@ -330,11 +363,11 @@ const message = computed(() => {
 </script>
 
 <template>
-  <section class="instrument" aria-labelledby="instrument-title">
+  <section class="instrument" :aria-labelledby="prefix + 'instrument-title'">
     <div class="intro card">
       <div class="badge"><FolderTree :size="24" aria-hidden="true" /></div>
       <div class="intro-copy">
-        <h2 id="instrument-title">{{ en ? 'Archive instrument files' : '仪器原始目录归档' }}</h2>
+        <h2 :id="prefix + 'instrument-title'">{{ en ? 'Archive instrument files' : '仪器原始目录归档' }}</h2>
         <p>
           {{
             en
@@ -353,10 +386,10 @@ const message = computed(() => {
       <section class="card stack">
         <h3><span>1</span>{{ en ? 'Preview the source folder' : '预览来源目录' }}</h3>
         <form class="field" @submit.prevent="inspect">
-          <label for="instrument-source">{{ en ? 'Authorized source folder' : '已授权的来源目录' }}</label>
+          <label :for="prefix + 'instrument-source'">{{ en ? 'Authorized source folder' : '已授权的来源目录' }}</label>
           <div class="row">
             <input
-              id="instrument-source"
+              :id="prefix + 'instrument-source'"
               class="input"
               v-model="source"
               autocomplete="off"
@@ -389,13 +422,13 @@ const message = computed(() => {
               type="submit"
               class="btn scan"
               :disabled="!source || invalidSource || pending || !!picking"
-              id="instrument-scan"
+              :id="prefix + 'instrument-scan'"
             >
               <ScanSearch :size="16" />{{
                 preview ? (en ? 'Rescan' : '重新扫描') : en ? 'Scan folder' : '扫描目录'
               }}
             </button>
-            <button v-else type="button" class="btn" id="instrument-cancel" @click="cancel">
+            <button v-else type="button" class="btn" :id="prefix + 'instrument-cancel'" @click="cancel">
               {{ en ? 'Cancel preview' : '取消预览' }}
             </button>
           </div>
@@ -404,7 +437,7 @@ const message = computed(() => {
           <p v-if="checking" class="empty-state">
             {{ en ? 'Scanning folder metadata…' : '正在扫描目录元数据…' }}
           </p>
-          <div v-else-if="preview" id="instrument-summary" class="stack">
+          <div v-else-if="preview" :id="prefix + 'instrument-summary'" class="stack">
             <dl class="summary">
               <div>
                 <dt>{{ en ? 'Included' : '将归档' }}</dt>
@@ -496,10 +529,10 @@ const message = computed(() => {
           ><b>{{ bytes(preview?.estimated_output_bytes) }}</b>
         </div>
         <div class="field">
-          <label for="instrument-output">{{ t('convert.outDir') }}</label>
+          <label :for="prefix + 'instrument-output'">{{ t('convert.outDir') }}</label>
           <div class="row">
             <input
-              id="instrument-output"
+              :id="prefix + 'instrument-output'"
               v-model="output"
               class="input"
               :placeholder="en ? 'Outside the source folder' : '请选择来源目录以外的位置'"
@@ -523,9 +556,9 @@ const message = computed(() => {
           }}</small>
         </div>
         <div class="field">
-          <label for="instrument-name">{{ t('convert.outName') }} · .zip</label>
+          <label :for="prefix + 'instrument-name'">{{ t('convert.outName') }} · .zip</label>
           <input
-            id="instrument-name"
+            :id="prefix + 'instrument-name'"
             v-model="name"
             autocomplete="off"
             spellcheck="false"
@@ -545,19 +578,20 @@ const message = computed(() => {
           <ArchiveSpace
             v-if="spaceItems.length"
             :items="spaceItems"
+            :id-prefix="prefix"
             :preview-key="preview?.fingerprint"
             :disabled="pending || checking || !!picking || choosingReference"
           />
         </div>
         <div class="field">
           <div class="row wrap">
-            <label for="instrument-ref">{{ en ? 'Reference · optional' : '参考基因组 · 可选' }}</label>
+            <label :for="prefix + 'instrument-ref'">{{ en ? 'Reference · optional' : '参考基因组 · 可选' }}</label>
             <span class="spacer" />
-            <router-link to="/references" class="row small"
+            <router-link v-if="!embedded" to="/references" class="row small"
               ><Library :size="14" />{{ en ? 'Library' : '参考库' }}</router-link
             >
           </div>
-          <select id="instrument-ref" v-model="refId" :disabled="choosingReference" class="select">
+          <select :id="prefix + 'instrument-ref'" v-model="refId" :disabled="choosingReference" class="select">
             <option value="">{{ en ? 'No reference metadata' : '不记录参考信息' }}</option>
             <option v-if="refId && !reference" disabled :value="refId">
               {{ en ? 'Reference unavailable' : '参考不可用' }}
@@ -567,6 +601,7 @@ const message = computed(() => {
             </option>
           </select>
           <PackReference
+            v-if="!embedded"
             :records="refs"
             :selected="refId"
             :disabled="pending || !!picking || checking"
@@ -586,7 +621,7 @@ const message = computed(() => {
           }}</small>
         </div>
         <label class="consent small">
-          <input id="instrument-confirm" type="checkbox" v-model="agreed" :disabled="!canConfirm" />
+          <input :id="prefix + 'instrument-confirm'" type="checkbox" v-model="agreed" :disabled="!canConfirm" />
           <span
             ><LockKeyholeOpen :size="14" aria-hidden="true" />
             {{
@@ -598,11 +633,11 @@ const message = computed(() => {
         </label>
         <p v-if="problem" role="alert" class="notice small err">
           {{ message }}
-          <router-link v-if="problem === 'unknown' || problem === 'inUse'" to="/jobs">{{
+          <router-link v-if="!embedded && (problem === 'unknown' || problem === 'inUse')" to="/jobs">{{
             en ? 'Jobs' : '任务中心'
           }}</router-link>
         </p>
-        <button id="instrument-start" class="btn primary" :disabled="!canConfirm || !agreed" @click="submit">
+        <button :id="prefix + 'instrument-start'" class="btn primary" :disabled="!canConfirm || !agreed" @click="submit">
           <Play :size="16" />{{
             pending ? (en ? 'Submitting…' : '正在提交…') : en ? 'Create archive' : '开始归档'
           }}
@@ -677,7 +712,8 @@ fieldset {
 .stack {
   gap: 16px;
 }
-#instrument-name {
+#instrument-name,
+#assistant-instrument-name {
   flex: none;
   min-height: 36px;
 }

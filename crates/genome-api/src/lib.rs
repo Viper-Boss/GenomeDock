@@ -187,6 +187,13 @@ pub fn router(state: ApiState) -> Router {
         .route("/account/sessions", get(h::list_sessions))
         .route("/account/sessions/{prefix}", delete(h::revoke_session))
         .route("/dashboard", get(h::dashboard))
+        .route("/assistant/providers", get(h::assistant_providers))
+        .route(
+            "/assistant/plan",
+            post(h::assistant_plan).layer(axum::extract::DefaultBodyLimit::max(
+                genome_service::assistant::MAX_INPUT,
+            )),
+        )
         .route("/files", get(h::list_files))
         .route("/files/search", post(h::search_files))
         .route("/files/register", post(h::register_files))

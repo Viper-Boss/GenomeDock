@@ -1,6 +1,10 @@
 # Changelog
-## 未发布 · 个人工作台与测序归档
+## 未发布 · 个人工作台、测序归档和对话模式
 
+- Keep the manual workspace as the default. Use a reversible, reduced-motion-aware transition to open a separate Chinese and English task chat. Review archive jobs and whole-genome QC, inspect the same report and explicitly save a PDF.
+- Add optional OpenAI, DeepSeek, Ollama and user-specified Chat Completions configurations. No API key is bundled or persisted. Test the connection on demand, preview fixed action labels and ask for suggested next steps without sending prompts or genome data. Full offline mode blocks all model calls.
+
+- Protect active archive jobs and offline settings by checking exclusive access to the data directory before restart recovery. Close older versions before upgrading.
 - Add byte-preserving ZIP archives for FASTQ and selected instrument files, optional reference fingerprints, and short-read CRAM with a required verified FASTA and CRAI index. Check original outputs or moved copies against saved SHA-256 values.
 - Preview skipped instrument entries by reason and check space on each output volume. Review the actual single-job destination, or group up to 24 FASTQ files into 12 separate ZIP jobs.
 - Offer a first-run shortcut to packing, desktop path entry alongside the system picker and a dedicated reconnect screen that never resubmits a job.

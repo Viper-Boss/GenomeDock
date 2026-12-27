@@ -11,6 +11,7 @@ const props = defineProps<{
   items: ArchiveSpaceItem[]
   labels?: number[]
   previewKey?: string
+  idPrefix?: string
   disabled?: boolean
 }>()
 const { locale } = useI18n()
@@ -88,7 +89,7 @@ function title(labels: number[]) {
 
 <template>
   <div v-if="items.length" class="space">
-    <button id="archive-space-check" class="btn sm" type="button" :disabled="disabled" @click="check">
+    <button :id="(idPrefix ?? '') + 'archive-space-check'" class="btn sm" type="button" :disabled="disabled" @click="check">
       <X v-if="busy" :size="15" aria-hidden="true" />
       <HardDrive v-else :size="15" aria-hidden="true" />
       {{
@@ -99,7 +100,13 @@ function title(labels: number[]) {
             : tr('检查输出空间', 'Check output space')
       }}
     </button>
-    <div v-if="busy || failure || result" id="archive-space-result" role="status" aria-live="polite">
+    <div
+      v-if="busy || failure || result"
+      :id="(idPrefix ?? '') + 'archive-space-result'"
+      class="space-result"
+      role="status"
+      aria-live="polite"
+    >
       <span v-if="busy">{{ tr('正在检查输出空间…', 'Checking output space…') }}</span>
       <div v-else-if="failure" class="notice warn">
         {{
@@ -162,7 +169,7 @@ function title(labels: number[]) {
 
 <style scoped>
 .space,
-#archive-space-result,
+.space-result,
 .volume {
   display: grid;
   min-width: 0;
@@ -172,7 +179,7 @@ function title(labels: number[]) {
 .space .btn {
   justify-self: start;
 }
-#archive-space-result {
+.space-result {
   font-size: 12.5px;
   line-height: 1.55;
   color: var(--text-2);

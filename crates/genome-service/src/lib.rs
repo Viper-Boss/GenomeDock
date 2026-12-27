@@ -4,6 +4,7 @@
 //! GenomeDock service layer. Both the desktop (Tauri) and the NAS/server
 //! (Axum) front doors call into [`App`]; business rules live here once.
 
+pub mod assistant;
 pub mod chains;
 pub mod clinvar;
 pub mod config;
@@ -13,6 +14,7 @@ pub mod events;
 pub mod files;
 pub mod genes;
 pub mod genome;
+mod instance;
 pub mod jobs;
 pub mod monitor;
 pub mod references;
@@ -58,7 +60,8 @@ pub struct App {
     pub db: Db,
     pub policy: PathPolicy,
     pub(crate) workflow_tasks: std::sync::Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
-    pub(crate) network: RwLock<()>,
+    pub(crate) network: Arc<RwLock<()>>,
+    assistant_slot: Arc<tokio::sync::Mutex<()>>,
     offline: std::sync::atomic::AtomicBool,
     pub(crate) tool_lock: RwLock<()>,
     events: broadcast::Sender<Event>,
@@ -71,6 +74,8 @@ pub struct App {
     pub downloads: downloads::DownloadRuntime,
     pub usage: usage::UsageRuntime,
     pub shutdown: CancellationToken,
+    // Drop after the database and all runtime state, including task owners.
+    _instance: instance::Instance,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -104,7 +109,7 @@ impl App {
     }
 
     async fn start_inner(mut cfg: AppConfig, offline_default: bool) -> AppResult<Arc<App>> {
-        std::fs::create_dir_all(&cfg.data_dir)?;
+        let instance = instance::Instance::acquire(&cfg).await?;
         let db = Db::open(&cfg.db_path())?;
         if cfg.mode == Mode::Desktop && std::env::var_os("GENOMEDOCK_PUBLIC_DIR").is_none() {
             let storage: settings::StorageSettings =
@@ -136,6 +141,9 @@ impl App {
             .excluded
             .push(genome_core::paths::canonical(&cfg.managed_engines_dir())?);
         policy.excluded.push(genome_core::paths::canonical(&cfg.private_dir())?);
+        policy
+            .excluded
+            .push(genome_core::paths::canonical(&instance::directory(&cfg))?);
         let offline = if offline_default {
             settings::initial_offline(&db)?
         } else {
@@ -156,7 +164,8 @@ impl App {
         let app = Arc::new(App {
             policy,
             workflow_tasks: Default::default(),
-            network: RwLock::new(()),
+            network: Arc::new(RwLock::new(())),
+            assistant_slot: Arc::new(tokio::sync::Mutex::new(())),
             offline: std::sync::atomic::AtomicBool::new(offline),
             tool_lock: RwLock::new(()),
             events: tx,
@@ -169,6 +178,7 @@ impl App {
             downloads: downloads::DownloadRuntime::default(),
             usage,
             shutdown: CancellationToken::new(),
+            _instance: instance,
             db,
             cfg,
         });

@@ -1,5 +1,19 @@
 # 增量开发验证记录
 
+## 对话与自填 API
+
+开发分支预览。默认打开手动页，未附带模型密钥。[操作说明](USER_GUIDE.md#ai-接管模式) · [请求约束](API.md#对话规划与推荐) · [复测脚本](../scripts/qa/README.md)
+
+| 功能 | 已验证 | 边界 |
+|---|---|---|
+| 进入与返回 | Windows 上的本机服务和隔离 Chrome。检查 320–1440 px、键盘、焦点、滚动位置、手动草稿、[浅色](media/incremental/assistant-home.png)、[深色](media/incremental/assistant-dark.png)、减少动效及[系统设置入口](media/incremental/assistant-entry.png) | WebView2 原生窗口、fnOS 双架构和 Docker 未验收 |
+| 密钥与连接 | OpenAI、DeepSeek、Ollama、[自定义 API](media/incremental/assistant-custom.png) 的配置、主动测试、取消、超时、错误脱敏、退出和离线清理。服务端测试鉴权、请求上限、地址与响应校验 | 浏览器拦截模拟服务，Rust 使用合成响应。未用真实凭据、外部模型、在线 DNS 或计费账户 |
+| 下一步建议 | 五组固定目标菜单、选择后本机操作、未批准标签和附加字段被拒绝 | 只复核标签和推荐候选操作，不分析原话或个人数据 |
+| 连续任务 | 合成双端 FASTQ 生成 CRAM 与 CRAI，核对输出与参考编号，再确认综合质控。覆盖 300 / 4096 bp、7.32%、0.07× 和 2 条主读段与下载的 PDF 一致。原件与产物 SHA-256 未变 | 手动选择输入、参考与输出，归档和质控各自确认。未用个人或生产规模数据 |
+| 报告与追问 | 合成 BAM 覆盖 448 / 512 bp、平均深度 20.19×、132 条主读段。核对中英文质控及工作区 PDF、六档分布、[继续追问](media/incremental/assistant-followup.png)、解除关联、手动重选、过期结果与取消顺序 | [窄屏下载](media/incremental/assistant-pdf-mobile.png)在 Chrome 验证。实机保存路径和其他 PDF 阅读器仍待验收 |
+
+本轮运行 `cargo fmt --all --check`、`cargo clippy --offline --locked --all-targets -- -D warnings` 和 `cargo test --offline --locked`，356 项通过。Web 类型检查、910 项测试及生产构建通过。五项对话脚本和十项手动工作台脚本使用合成数据。另测个人工作台的本地深度、年度统计与导出，未运行依赖额外 chr21 数据的可选收藏复查。浏览器未观察到外部请求，这不等同于监测主机全部网络流量。
+
 ## 测序归档与副本复查 · 开发分支
 
 | 功能 | 验证范围 | 边界 |

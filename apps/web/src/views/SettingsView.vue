@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, inject, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { FolderOpen, RefreshCw } from 'lucide-vue-next'
+import { FolderOpen, RefreshCw, Sparkles, Settings2, Server, LockKeyhole } from 'lucide-vue-next'
 import PathPicker from '../components/PathPicker.vue'
 import UsagePanel from '../components/UsagePanel.vue'
 import { api, errorText } from '../api/client'
@@ -18,7 +18,8 @@ const { t, locale } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const app = useApp()
-const tabs = computed(() => ['general', 'storage', 'performance', 'engines', 'privacy', ...(app.auth?.mode === 'server' ? ['account'] : []), 'about'])
+const openAssistant = inject<() => void>('genomedock.openAssistantSettings')
+const tabs = computed(() => ['general', 'assistant', 'storage', 'performance', 'engines', 'privacy', ...(app.auth?.mode === 'server' ? ['account'] : []), 'about'])
 const tab = ref((route.query.tab as string) || 'general')
 watch(tab, (v) => router.replace({ query: { tab: v } }))
 watch(() => route.query.tab, (v) => v && (tab.value = v as string))
@@ -90,7 +91,7 @@ async function setLang(l: 'zh-CN' | 'en') {
   <div class="page">
     <div class="page-head"><div><h1>{{ t('settings.title') }}</h1></div></div>
     <div class="tabs">
-      <button v-for="k in tabs" :key="k" :class="{ active: tab === k }" @click="tab = k">{{ t('settings.' + k) }}</button>
+      <button v-for="k in tabs" :key="k" :class="{ active: tab === k }" @click="tab = k">{{ k === 'assistant' ? (locale === 'en' ? 'AI & API' : 'AI 与 API') : t('settings.' + k) }}</button>
     </div>
 
     <section v-if="tab === 'general'" class="card stack narrow">
@@ -105,6 +106,33 @@ async function setLang(l: 'zh-CN' | 'en') {
         <select class="select" :value="app.theme" @change="app.setTheme(($event.target as HTMLSelectElement).value as Theme)">
           <option value="system">{{ t('settings.system') }}</option><option value="light">{{ t('settings.light') }}</option><option value="dark">{{ t('settings.dark') }}</option>
         </select>
+      </div>
+    </section>
+
+    <section v-else-if="tab === 'assistant'" class="card narrow stack ai-entry" data-test="assistant-entry">
+      <div class="row">
+        <span class="ai-node"><Sparkles :size="22" aria-hidden="true" /></span>
+        <div>
+          <h2>{{ locale === 'en' ? 'Use your own API' : '使用自己的 API' }}</h2>
+          <p>{{ locale === 'en' ? 'Local commands work without a model.' : '默认使用本地指令，无需模型或密钥。' }}</p>
+        </div>
+      </div>
+      <div class="ai-options">
+        <div>
+          <Server :size="18" aria-hidden="true" />
+          <strong>{{ locale === 'en' ? 'Choose a service' : '选择服务' }}</strong>
+          <p>{{ locale === 'en' ? 'Choose OpenAI, DeepSeek or a compatible public HTTPS endpoint. A local Ollama instance can also run on the GenomeDock host.' : '支持 OpenAI、DeepSeek 和自填 HTTPS 兼容接口，也可连接服务主机上的 Ollama。' }}</p>
+        </div>
+        <div>
+          <LockKeyhole :size="18" aria-hidden="true" />
+          <strong>{{ locale === 'en' ? 'One chat only' : '仅本次对话有效' }}</strong>
+          <p>{{ locale === 'en' ? 'No key is included or saved. Review action labels before sending. The provider may charge for requests.' : '软件不附带密钥，也不保存密钥。发送前可核对操作标签，调用可能计费。' }}</p>
+        </div>
+      </div>
+      <p v-if="app.usage?.offline" class="notice" data-test="assistant-entry-offline">{{ locale === 'en' ? 'Full offline mode is on. All model APIs are disabled. Network access can be changed under Privacy & stats.' : '完全离线模式已开启，所有模型接口均已停用。需要联网时，请到「隐私与统计」手动切换。' }}</p>
+      <div class="row wrap">
+        <button type="button" class="btn primary" data-test="assistant-configure" :disabled="!openAssistant" @click="openAssistant?.()"><Settings2 :size="16" />{{ locale === 'en' ? 'Open API settings in chat' : '进入对话并配置 API' }}</button>
+        <button type="button" class="btn" data-test="assistant-privacy" @click="tab = 'privacy'">{{ t('settings.privacy') }}</button>
       </div>
     </section>
 
@@ -209,6 +237,15 @@ async function setLang(l: 'zh-CN' | 'en') {
 
 <style scoped>
 .narrow { max-width: 760px; }
+.ai-entry, .ai-entry .row { min-width: 0; }
+.ai-entry .row > div { min-width: 0; overflow-wrap: anywhere; }
+.ai-node { display: grid; place-items: center; flex: none; width: 45px; height: 45px; border-radius: 15px; background: var(--violet-soft); color: var(--violet); }
+.ai-entry h2 { font-size: 18px; margin: 0; }
+.ai-entry p { font-size: 14px; color: var(--text-2); line-height: 1.65; margin: 4px 0 0; }
+.ai-options { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(235px, 100%), 1fr)); }
+.ai-options > div { padding: 16px; border-radius: 14px; border: 1px solid var(--border); background: var(--card-2); }
+.ai-options svg { display: block; color: var(--primary); margin-bottom: 10px; }
+.ai-entry .btn { min-height: 36px; height: auto; white-space: normal; padding-block: 7px; }
 .engine-summary { justify-content: space-between; }
 .engine-check[aria-disabled="true"] { cursor: progress; color: var(--text-2); background: var(--card-2); }
 @media (max-width: 540px) {

@@ -105,6 +105,7 @@ Offline reference dictionaries, opt-in checkpoints for sorted BAM/CRAM and local
 
 - 基因数据、文件名、路径从不上传；BT 只用于公开参考数据，私人文件永不做种。
 - NKN 签到由用户选择开启。下载引擎运行时也可能产生网络流量。完全离线模式会停用两者。
+- 开发预览的模型功能默认关闭。主动测试连接或确认发送后，选定的服务会收到固定标签与必要的模型配置。完全离线模式阻止这些请求。
 - 完整说明见 [隐私政策](docs/PRIVACY.md)。
 - 桌面版 API 只监听 `127.0.0.1` 且需要随机令牌；NAS 版必须登录（Argon2id 密码、HttpOnly Cookie、CSRF 防护、登录限速）。
 - 所有外部工具以参数数组调用（不经过 shell），输出先写 `.part` 临时文件，校验通过后才原子改名，取消/失败只清理本任务的临时文件。
@@ -203,6 +204,18 @@ pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build  # 桌面安装
 | `docs/` | 用户指南、隐私政策、安全、架构决策、API、打包说明 |
 
 架构与决策见 [docs/ADR-001.md](docs/ADR-001.md)，接口见 [docs/API.md](docs/API.md)。
+
+## AI 接管模式 / AI autopilot · 开发预览
+
+默认打开原工作台。点顶部的「AI 接管模式」，再用一句话安排本地任务，例如「把双端 FASTQ 压缩为 CRAM，再做综合质控，画图出 PDF」。选文件、参考和输出位置，分别确认归档和质控。下载前可以直接核对图表和报告。
+
+**不附带 API 密钥。** [本地指令](docs/USER_GUIDE.md#ai-接管模式)无需联网或模型。需要模型建议时，去「系统设置 → AI 与 API」，或点对话页的「设置自己的 API」。可选 OpenAI、DeepSeek、Ollama 或自填兼容地址。每次先核对固定标签，原话、文件、参考和结果留在本机或自管 NAS。见[隐私说明](docs/PRIVACY.md#对话与自填-api)和[验证范围](docs/INCREMENTAL.md#对话与自填-api)。
+
+| [对话首页](docs/media/incremental/assistant-home.png) | [同一次质控的图表](docs/media/incremental/assistant-followup.png) |
+| --- | --- |
+| ![深色对话首页](docs/media/incremental/assistant-dark.png) | ![合成数据的覆盖与深度](docs/media/incremental/assistant-followup.png) |
+
+Manual mode remains the default. The [chat preview](docs/USER_GUIDE.md#ai-接管模式) recognizes a limited set of English and Chinese tasks locally. No API key is bundled. Bring your own key to check action labels or ask for a short list of next steps. A model never receives your files, results or chat text. You choose the input, confirm each job and save the report yourself.
 
 ## 测序归档 / Sequencing archives · 开发预览
 
