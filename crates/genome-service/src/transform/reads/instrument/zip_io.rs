@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+use super::super::zip_space::Budget;
 use super::*;
 use serde::Deserialize;
 use std::io::{self, BufReader, BufWriter, Read, Seek, Write};
 use zip::{write::SimpleFileOptions, CompressionMethod, System, ZipArchive, ZipWriter};
 
 const BLOCK: usize = 256 << 10;
-const INTERVAL: u64 = 64 << 20;
 
 #[derive(Serialize)]
 struct Receipt {
@@ -69,27 +69,6 @@ fn options(name: &str, bytes: u64) -> SimpleFileOptions {
         .large_file(bytes >= (3_u64 << 30))
 }
 
-struct Budget<'a> {
-    dir: &'a Path,
-    reserve: u64,
-    until_check: u64,
-}
-
-impl Budget<'_> {
-    fn consume(&mut self, bytes: u64) -> AppResult<()> {
-        if bytes > self.until_check {
-            // Include buffered writes, deflate overhead and the central directory.
-            let needed = self.reserve.saturating_add(INTERVAL * 2);
-            if crate::volume_space(self.dir).is_some_and(|(_, free)| free < needed) {
-                return Err(AppError::new(ErrorCode::DiskSpaceLow));
-            }
-            self.until_check = INTERVAL;
-        }
-        self.until_check -= bytes;
-        Ok(())
-    }
-}
-
 fn copy_hash(
     mut input: impl Read,
     mut output: impl Write,
@@ -97,10 +76,9 @@ fn copy_hash(
     buffer: &mut [u8],
     meter: &Meter,
     payload: bool,
-    mut budget: Option<&mut Budget<'_>>,
+    error: fn() -> AppError,
 ) -> AppResult<String> {
     let mut sha = Sha256::new();
-    let error = if budget.is_some() { changed } else { corrupt };
     loop {
         check(&meter.cancel)?;
         let n = match input.read(buffer) {
@@ -110,9 +88,6 @@ fn copy_hash(
             Err(_) => return Err(error()),
         };
         remaining = remaining.checked_sub(n as u64).ok_or_else(error)?;
-        if let Some(b) = &mut budget {
-            b.consume(n as u64)?;
-        }
         sha.update(&buffer[..n]);
         output.write_all(&buffer[..n]).map_err(failed)?;
         if payload {
@@ -164,7 +139,7 @@ fn verify(
             || reader.name_raw() != name.as_bytes()
             || reader.unix_mode().map(|m| m & 0o777) != Some(0o600)
             || reader.compression() != method(&name)
-            || copy_hash(reader, io::sink(), size, buffer, meter, receipt.is_some(), None)? != sha
+            || copy_hash(reader, io::sink(), size, buffer, meter, receipt.is_some(), corrupt)? != sha
         {
             return Err(corrupt());
         }
@@ -183,32 +158,8 @@ pub(super) fn store(
 ) -> AppResult<()> {
     verify_reference(reference)?;
     let cancel = &meter.cancel;
-    let parent = dest.parent().ok_or_else(denied)?;
-    let mut budget = Budget {
-        dir: parent,
-        reserve: low_water_bytes,
-        until_check: 0,
-    };
-    if crate::volume_space(parent)
-        .is_some_and(|(_, free)| free < current.summary.estimated_output_bytes.saturating_add(low_water_bytes))
-    {
-        return Err(AppError::new(ErrorCode::DiskSpaceLow));
-    }
-    let mut options_open = File::options();
-    options_open.read(true).write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options_open.mode(0o600);
-    }
-    let file = options_open.open(dest).map_err(|e| {
-        if e.kind() == io::ErrorKind::AlreadyExists {
-            AppError::new(ErrorCode::OutputExists)
-        } else {
-            failed(e)
-        }
-    })?;
-    let result = (|| {
+    let budget = Budget::new(low_water_bytes, current.summary.estimated_output_bytes);
+    budget.stage(dest, |file| {
         meter.archive(current.summary.bytes);
         let mut writer = ZipWriter::new(BufWriter::with_capacity(BLOCK, file));
         let mut buffer = vec![0; BLOCK];
@@ -219,11 +170,10 @@ pub(super) fn store(
             if expected.relative != item.relative || expected.stamp != item.stamp {
                 return Err(changed());
             }
-            budget.consume(1024)?;
             let name = format!("data/{}", item.relative);
             let bytes = item.stamp.bytes;
             writer.start_file(&name, options(&name, bytes)).map_err(failed)?;
-            let sha256 = copy_hash(source, &mut writer, bytes, &mut buffer, meter, true, Some(&mut budget))?;
+            let sha256 = copy_hash(source, &mut writer, bytes, &mut buffer, meter, true, changed)?;
             receipts.push(Receipt { index, bytes, sha256 });
             Ok(())
         })?;
@@ -249,24 +199,43 @@ pub(super) fn store(
         if json.len() > MAX_MANIFEST {
             return Err(invalid());
         }
-        budget.consume(json.len() as u64)?;
         writer
             .start_file("manifest.json", options("manifest.json", json.len() as u64))
             .map_err(failed)?;
         writer.write_all(&json).map_err(failed)?;
         let mut buffer_out = writer.finish().map_err(failed)?;
         buffer_out.flush().map_err(failed)?;
-        let mut file = buffer_out.into_inner().map_err(failed)?;
-        file.sync_all().map_err(failed)?;
+        let mut file = buffer_out.into_inner().map_err(failed)?.finish()?;
         file.rewind().map_err(failed)?;
         verify(file, current, &receipts, &json, &mut buffer, meter)?;
         if preview(policy, root, cancel)?.fingerprint != current.summary.fingerprint {
             return Err(changed());
         }
         check(cancel)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(dest);
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_volume_probe_refuses_an_unreachable_reserve_before_creating_a_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = genome_core::paths::canonical(temp.path()).unwrap();
+        let root = dir.join("instrument");
+        fs::create_dir(&root).unwrap();
+        let path = root.join("raw.pod5");
+        fs::write(&path, b"original").unwrap();
+        let dest = dir.join("unwritten.zip");
+        let policy = PathPolicy::new(vec![dir], false);
+        let meter = Meter::default();
+        let inventory = walk::scan(&policy, &root, &meter.cancel, |_, _| Ok(())).unwrap();
+        // Exercise the real OS quota probe without allocating any large files.
+        let error = store(&policy, &root, &dest, &inventory, &Value::Null, &meter, u64::MAX).unwrap_err();
+        assert_eq!(error.code, ErrorCode::DiskSpaceLow);
+        assert_eq!(meter.counts(), (0, 0));
+        assert_eq!(fs::read(path).unwrap(), b"original");
+        assert!(!dest.exists());
     }
-    result
 }

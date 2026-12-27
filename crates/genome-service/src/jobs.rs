@@ -168,6 +168,10 @@ pub async fn archive_path(app: &App, id: &str) -> AppResult<String> {
     verify::archive_path(app, id).await
 }
 
+pub async fn archive_inspection(app: &App, id: &str) -> AppResult<Value> {
+    crate::transform::reads::review::inspect(app, id).await
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CreateJobRequest {

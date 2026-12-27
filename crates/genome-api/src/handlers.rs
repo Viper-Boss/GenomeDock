@@ -648,6 +648,10 @@ pub async fn archive_path(State(s): State<ApiState>, Path(id): Path<String>) -> 
     Ok(Json(json!({"path":jobs::archive_path(&s.app,&id).await?})))
 }
 
+pub async fn archive_inspection(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<Value> {
+    Ok(Json(jobs::archive_inspection(&s.app, &id).await?))
+}
+
 pub async fn create_job(
     State(s): State<ApiState>,
     PrivateJson(r): PrivateJson<jobs::CreateJobRequest>,

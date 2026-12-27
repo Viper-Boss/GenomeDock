@@ -10,7 +10,9 @@ pub(crate) mod folder;
 mod input;
 mod instrument;
 mod progress;
+pub(crate) mod review;
 pub(crate) mod verify;
+mod zip_space;
 use super::*;
 use genome_core::{format::FileFormat, model::FileRecord};
 use input::Stats;
@@ -317,14 +319,10 @@ pub(crate) async fn execute(ctx: &Ctx, first: &FileRecord) -> FResult<Value> {
     let out = PathBuf::from(ctx.job.output_path.as_deref().ok_or_else(wrong_input)?);
     let dest_index = output(app, &out, is_cram).await?;
     let parent = out.parent().ok_or_else(wrong_input)?;
-    jobs::check_space(
-        app,
-        parent,
-        ctx.job.params["estimated_output_bytes"]
-            .as_u64()
-            .ok_or_else(wrong_input)?,
-    )
-    .await?;
+    let estimated = ctx.job.params["estimated_output_bytes"]
+        .as_u64()
+        .ok_or_else(wrong_input)?;
+    jobs::check_space(app, parent, estimated).await?;
     let inputs = inputs(app, first, ctx.param_str("second_file_id").as_deref()).await?;
     let paths: Vec<_> = inputs.iter().map(|r| r.stamp.path.clone()).collect();
     let scratch = private_stage(parent)?;
@@ -396,7 +394,8 @@ pub(crate) async fn execute(ctx: &Ctx, first: &FileRecord) -> FResult<Value> {
         let part = p.join("result.zip");
         let temp = part.clone();
         progress::run(ctx, move |meter| {
-            archive::write_archive(&temp, &paths, &manifest, meter)
+            let budget = zip_space::Budget::new(storage.low_water_bytes, estimated);
+            archive::write_archive(&temp, &paths, &manifest, meter, budget)
         })
         .await?;
         part

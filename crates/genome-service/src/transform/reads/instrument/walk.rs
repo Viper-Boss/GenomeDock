@@ -13,6 +13,11 @@ mod platform;
 #[path = "windows.rs"]
 mod platform;
 
+#[cfg(unix)]
+pub(in crate::transform::reads) fn pin_directory(path: &Path) -> AppResult<File> {
+    platform::root(path)
+}
+
 pub(super) fn format(name: &str) -> Option<&'static str> {
     let name = name.to_ascii_lowercase();
     ["bcl.gz", "bcl", "cbcl", "fast5", "pod5", "blow5", "slow5"]

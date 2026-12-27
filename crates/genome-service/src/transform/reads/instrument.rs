@@ -4,6 +4,8 @@
 //! original bytes and relative names, so it must be treated as private.
 mod walk;
 mod zip_io;
+#[cfg(unix)]
+pub(super) use walk::pin_directory;
 
 use super::progress::Meter;
 use genome_core::{paths::PathPolicy, AppError, AppResult, ErrorCode};

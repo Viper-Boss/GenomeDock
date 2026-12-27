@@ -3,12 +3,13 @@
 //! manifest may leave the private staging area; never store filesystem paths.
 use super::super::check;
 use super::progress::Meter;
+use super::zip_space::{Budget, Output};
 use genome_core::{AppError, AppResult, ErrorCode};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::File,
     io::{self, BufReader, BufWriter, Read, Seek, Write},
     path::{Path, PathBuf},
 };
@@ -188,7 +189,13 @@ fn verify(mut file: File, entries: &[Entry<'_>], json: &[u8], buf: &mut [u8], me
     check(cancel)
 }
 
-fn write_checked(file: File, inputs: &[PathBuf], entries: &[Entry<'_>], json: &[u8], meter: &Meter) -> AppResult<()> {
+fn write_checked(
+    file: Output<'_>,
+    inputs: &[PathBuf],
+    entries: &[Entry<'_>],
+    json: &[u8],
+    meter: &Meter,
+) -> AppResult<()> {
     let cancel = &meter.cancel;
     meter.archive(entries.iter().map(|e| e.bytes).sum());
     let mut writer = ZipWriter::new(BufWriter::with_capacity(BLOCK, file));
@@ -221,36 +228,23 @@ fn write_checked(file: File, inputs: &[PathBuf], entries: &[Entry<'_>], json: &[
     writer.write_all(json).map_err(failed)?;
     let mut dest = writer.finish().map_err(failed)?;
     dest.flush().map_err(failed)?;
-    let file = dest.into_inner().map_err(failed)?;
-    file.sync_all().map_err(failed)?;
+    let file = dest.into_inner().map_err(failed)?.finish()?;
     verify(file, entries, json, &mut buf, meter)
 }
 
 /// The caller owns a private staging directory, including its ACL on Windows.
 /// Only a successfully verified archive may be published.
-pub(super) fn write_archive(dest: &Path, inputs: &[PathBuf], manifest: &Value, meter: &Meter) -> AppResult<()> {
+pub(super) fn write_archive(
+    dest: &Path,
+    inputs: &[PathBuf],
+    manifest: &Value,
+    meter: &Meter,
+    budget: Budget,
+) -> AppResult<()> {
     check(&meter.cancel)?;
     let entries = validate(manifest, inputs.len())?;
     let json = serde_json::to_vec_pretty(manifest).map_err(|_| invalid())?;
-    let mut open = OpenOptions::new();
-    open.create_new(true).write(true).read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        open.mode(0o600);
-    }
-    let file = open.open(dest).map_err(|e| {
-        if e.kind() == io::ErrorKind::AlreadyExists {
-            AppError::new(ErrorCode::OutputExists)
-        } else {
-            failed(e)
-        }
-    })?;
-    let result = write_checked(file, inputs, &entries, &json, meter);
-    if result.is_err() {
-        let _ = fs::remove_file(dest);
-    }
-    result
+    budget.stage(dest, |file| write_checked(file, inputs, &entries, &json, meter))
 }
 
 #[cfg(test)]
@@ -258,6 +252,7 @@ mod tests {
     use super::*;
     use flate2::{write::GzEncoder, Compression};
     use serde_json::json;
+    use std::fs::{self, OpenOptions};
     use std::io::SeekFrom;
     use tokio_util::sync::CancellationToken;
 
@@ -290,13 +285,33 @@ mod tests {
     }
 
     #[test]
+    fn falling_capacity_interrupts_fastq_archive_and_leaves_only_the_sources() {
+        let root = tempfile::tempdir().unwrap();
+        let (paths, manifest) = sample(root.path(), true);
+        let before: Vec<_> = paths.iter().map(|p| fs::read(p).unwrap()).collect();
+        let dest = root.path().join("result.zip");
+        let mut levels = [Some(2 << 20), Some(2 << 20), Some(1024)].into_iter();
+        let budget = Budget::simulated(1024, 1 << 20, 4096, move |_| levels.next().unwrap());
+        let meter = Meter::default();
+        let err = write_archive(&dest, &paths, &manifest, &meter, budget).unwrap_err();
+        assert_eq!(err.code, ErrorCode::DiskSpaceLow);
+        assert_eq!(meter.counts().1, 0);
+        assert!(meter.counts().0 > 0);
+        assert!(!dest.exists());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), paths.len());
+        for (path, original) in paths.iter().zip(before) {
+            assert_eq!(fs::read(path).unwrap(), original);
+        }
+    }
+
+    #[test]
     fn paired_archive_preserves_original_bytes_order_permissions_and_manifest() {
         let root = tempfile::tempdir().unwrap();
         let (paths, mut manifest) = sample(root.path(), true);
         manifest["reference"] = json!({"sha256":"f".repeat(64),"bases":100,"sequence_count":2,"assembly":"GRCh38"});
         let dest = root.path().join("result.zip");
         let meter = Meter::default();
-        write_archive(&dest, &paths, &manifest, &meter).unwrap();
+        write_archive(&dest, &paths, &manifest, &meter, Budget::new(0, 0)).unwrap();
         let original = paths.iter().map(|p| p.metadata().unwrap().len()).sum::<u64>();
         assert_eq!(meter.counts(), (original, original));
         #[cfg(unix)]
@@ -335,7 +350,7 @@ mod tests {
         let (paths, manifest) = sample(root.path(), false);
         let dest = root.path().join("result.zip");
         let cancel = CancellationToken::new();
-        write_archive(&dest, &paths, &manifest, &Meter::new(cancel.clone())).unwrap();
+        write_archive(&dest, &paths, &manifest, &Meter::new(cancel.clone()), Budget::new(0, 0)).unwrap();
         let entries = validate(&manifest, 1).unwrap();
         let check = |bytes| {
             verify(
@@ -375,14 +390,14 @@ mod tests {
         ] {
             let mut value = manifest.clone();
             *value.pointer_mut(pointer).unwrap() = bad;
-            let error = write_archive(&dest, &paths, &value, &Meter::default()).unwrap_err();
+            let error = write_archive(&dest, &paths, &value, &Meter::default(), Budget::new(0, 0)).unwrap_err();
             assert_eq!(error.code, ErrorCode::InvalidInput);
             assert!(!format!("{error:?}").contains("private-left"));
             assert!(!dest.exists());
         }
         let mut extra = manifest.clone();
         extra["files"][0]["path"] = json!("private-left.fq");
-        assert!(write_archive(&dest, &paths, &extra, &Meter::default()).is_err());
+        assert!(write_archive(&dest, &paths, &extra, &Meter::default(), Budget::new(0, 0)).is_err());
         assert!(!dest.exists());
     }
 
@@ -395,13 +410,14 @@ mod tests {
         let mut bytes = fs::read(&paths[0]).unwrap();
         bytes[1] ^= 1;
         fs::write(&paths[0], &bytes).unwrap();
-        let error = write_archive(&dest, &paths, &manifest, &Meter::new(cancel.clone())).unwrap_err();
+        let error =
+            write_archive(&dest, &paths, &manifest, &Meter::new(cancel.clone()), Budget::new(0, 0)).unwrap_err();
         assert_eq!(error.code, ErrorCode::ChecksumFailed);
         assert!(!dest.exists());
         assert_eq!(fs::read(&paths[0]).unwrap(), bytes);
         fs::write(&dest, b"keep").unwrap();
         assert_eq!(
-            write_archive(&dest, &paths, &manifest, &Meter::new(cancel.clone()))
+            write_archive(&dest, &paths, &manifest, &Meter::new(cancel.clone()), Budget::new(0, 0))
                 .unwrap_err()
                 .code,
             ErrorCode::OutputExists
