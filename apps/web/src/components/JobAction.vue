@@ -101,7 +101,17 @@ function close() {
 }
 // Reject late responses after a selection change or an SSE update. A cancel
 // confirmation must never become a discard action when the task stops.
-watch([() => props.job.id, () => props.job.params?.checkpoint_id, action], () => reset(), { flush: 'sync' })
+watch(
+  [
+    () => props.job.id,
+    () => props.job.kind,
+    () => props.job.params?.reference_id,
+    () => props.job.params?.checkpoint_id,
+    action,
+  ],
+  () => reset(),
+  { flush: 'sync' },
+)
 onBeforeUnmount(() => reset())
 async function open() {
   if (!action.value || target.value) return
@@ -140,7 +150,13 @@ async function submit() {
     })
     const latest = await Promise.race([api.get<Job>(path), deadline])
     if (target.value !== current) return
-    if (latest?.id !== current.id || latest.kind !== props.job.kind || !latest.state || !latest.params)
+    if (
+      latest?.id !== current.id ||
+      latest.kind !== props.job.kind ||
+      !latest.state ||
+      !latest.params ||
+      (latest.kind === 'reference_import' && latest.params.reference_id !== props.job.params?.reference_id)
+    )
       throw new Error()
     if (latest.params.checkpoint_id !== current.checkpoint) {
       if (
@@ -163,7 +179,12 @@ async function submit() {
     if (current.action === 'cancel') {
       const reply = await Promise.race([api.post<Job>(path + '/cancel'), deadline])
       if (target.value !== current) return
-      if (reply?.id !== current.id || !['cancel_requested', 'cancelling', 'cancelled'].includes(reply.state))
+      if (
+        reply?.id !== current.id ||
+        (props.job.kind === 'reference_import' &&
+          (reply.kind !== props.job.kind || reply.params?.reference_id !== props.job.params?.reference_id)) ||
+        !['cancel_requested', 'cancelling', 'cancelled'].includes(reply.state)
+      )
         throw new Error()
       emit('updated', reply)
     } else {

@@ -56,18 +56,36 @@ function deferred<T>() {
   })
   return { resolve, promise }
 }
-async function render(id = '') {
+async function render(id = '', group?: string) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/jobs', component: JobsView }],
   })
-  await router.push({ path: '/jobs', query: id ? { id } : {} })
+  await router.push({ path: '/jobs', query: { ...(id ? { id } : {}), ...(group ? { group } : {}) } })
   const pinia = createPinia()
   const view = mount(JobsView, { attachTo: document.body, global: { plugins: [router, pinia, i18n] } })
   await flushPromises()
   return { view, router, live: useLive(pinia) }
 }
 const rows = (items: Job[], total = items.length) => ({ items, total })
+it('honours an archive shortcut both on entry and from within the task center', async () => {
+  api.get.mockImplementation(async (url: string) =>
+    url.includes('group=archive') ? rows([check]) : response(url),
+  )
+  const { view, router } = await render('', 'archive')
+  expect(listCalls()).toHaveLength(1)
+  expect(listCalls()[0][0]).toContain('group=archive&page=1')
+  expect(view.get(archive).attributes('aria-pressed')).toBe('true')
+  expect(router.currentRoute.value.query).toEqual({ group: 'archive', id: check.id })
+  await view.get('[data-group=all]').trigger('click')
+  await flushPromises()
+  expect(router.currentRoute.value.query).toEqual({ id: active.id })
+  await router.push('/jobs?group=archive')
+  await flushPromises()
+  expect(view.find('#pack-verified').exists()).toBe(true)
+  expect(view.get(archive).attributes('aria-pressed')).toBe('true')
+  expect(router.currentRoute.value.query).toEqual({ group: 'archive', id: check.id })
+})
 function response(url: string) {
   if (url.includes('?group=')) return rows([active, other], 115)
   if (url.endsWith('/events') || url.endsWith('/reports')) return []

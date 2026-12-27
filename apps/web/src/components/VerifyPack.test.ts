@@ -180,3 +180,24 @@ it.each([
   expect(mocks.id).toHaveBeenCalledTimes(1)
   expect(mocks.push).toHaveBeenCalledOnce()
 })
+
+it('explains hard links without exposing the selected path and lets the user switch to the original', async () => {
+  const w = render(job('reads_cram'))
+  await w.get(toggle).trigger('click')
+  await w.get(copy).setValue()
+  await select(w, ['/private/hidden.cram'])
+  mocks.post.mockRejectedValueOnce({
+    status: 400,
+    body: { code: 'SAME_FILE', detail: '/private/hidden.cram.crai' },
+  })
+  await w.get(start).trigger('click')
+  await flushPromises()
+  expect(w.get('[role=alert]').text()).toContain('separate copy')
+  expect(w.html()).not.toContain('/private/')
+  expect(mocks.push).not.toHaveBeenCalled()
+  await w.get('input[value="original"]').setValue()
+  expect(w.find('[role=alert]').exists()).toBe(false)
+  await w.get(start).trigger('click')
+  await flushPromises()
+  expect(mocks.post.mock.calls.slice(-1)[0]?.[1].verification.copy_path).toBeNull()
+})

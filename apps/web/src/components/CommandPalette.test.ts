@@ -6,6 +6,23 @@ import CommandPalette from './CommandPalette.vue'
 const mocks = vi.hoisted(() => ({ push: vi.fn(), get: vi.fn(), post: vi.fn() }))
 vi.mock('../api/client', () => ({ api: mocks }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: mocks.push }) }))
+it('opens archive history in either language using the keyboard', async () => {
+  const lang = i18n.global.locale.value
+  mocks.get.mockResolvedValue({ items: [] })
+  const w = mount(CommandPalette, { global: { plugins: [i18n] } })
+  try {
+    for (const [locale, query] of [['zh-CN', '归档与复查'], ['en', 'Archives & checks']] as const) {
+      i18n.global.locale.value = locale
+      await w.get('input').setValue(query)
+      expect(w.get('[role=option]').text()).toBe(query)
+      await w.get('input').trigger('keydown', { key: 'Enter' })
+      expect(mocks.push).toHaveBeenLastCalledWith('/jobs?group=archive')
+    }
+  } finally {
+    w.unmount()
+    i18n.global.locale.value = lang
+  }
+})
 it('opens study pages and jobs from the keyboard and discards stale file searches', async () => {
   vi.useFakeTimers()
   let release!: (data: unknown) => void

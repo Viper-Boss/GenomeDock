@@ -42,7 +42,7 @@ const ready = computed(
     !picking.value &&
     (mode.value === 'original' || !!copy.value),
 )
-const problem = ref<'selection' | 'denied' | 'missing' | 'conflict' | 'unknown' | null>(null)
+const problem = ref<'selection' | 'denied' | 'same' | 'missing' | 'conflict' | 'unknown' | null>(null)
 let revision = 0
 let key = ''
 function clearChoice() {
@@ -137,7 +137,8 @@ async function submit() {
     const status = (e as ApiError | null)?.status
     // Never expose server details, paths or file names. On an ambiguous
     // transport error retry the same selection with its original request ID.
-    if (status === 403) problem.value = 'denied'
+    if ((e as ApiError | null)?.body?.code === 'SAME_FILE') problem.value = 'same'
+    else if (status === 403) problem.value = 'denied'
     else if (status === 404) problem.value = 'missing'
     else if (status === 409) problem.value = 'conflict'
     else if (status === 400 || status === 422) problem.value = 'selection'
@@ -148,6 +149,10 @@ async function submit() {
 }
 const message = computed(() => {
   switch (problem.value) {
+    case 'same':
+      return en.value
+        ? 'The selected file or index points to the original. Select a separate copy or check the original output.'
+        : '所选文件或索引指向原输出。请另选一份副本，或切换到“复查原输出”。'
     case 'selection':
       return en.value
         ? 'Choose one authorized local file of the required type, using an absolute path.'
@@ -225,6 +230,13 @@ const message = computed(() => {
             copy ? (en ? 'One file selected' : '已选择 1 个文件') : en ? 'No file selected' : '尚未选择文件'
           }}</span>
         </div>
+        <p v-if="mode === 'copy'" class="small muted">
+          {{
+            en
+              ? 'Checks the selected bytes only. A match does not confirm a second copy on independent storage.'
+              : '仅检查所选文件的内容。校验一致无法证明已有两份文件或分别存放在不同设备。'
+          }}
+        </p>
         <p v-if="cram" class="index-note">
           {{
             en

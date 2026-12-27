@@ -189,6 +189,38 @@ it('blocks same folder, descendants and unsafe output names, and rechecks consen
     expect.objectContaining({ reference_id: 'ok', output_name: 'new.zip' }),
   )
 })
+it('distinguishes references with identical release labels and only shows selected paths explicitly', async () => {
+  const base = { name: 'Demo', validation_status: 'verified', total_bytes: 200, release_id: 'release' }
+  mock.get.mockResolvedValue([
+    { ...base, id: 'one', fasta_path: '/private/one/ref.fa' },
+    { ...base, id: 'two', fasta_path: '/private/two/ref.fa' },
+  ])
+  const w = await setup()
+  expect(w.get(ref + ' option[value=one]').text()).not.toEqual(w.get(ref + ' option[value=two]').text())
+  await w.get(ref).setValue('one')
+  expect(w.html()).not.toContain('one/ref.fa')
+  const button = '[data-test=pack-ref-path]'
+  await w.get(button).trigger('click')
+  expect(w.text()).toContain('/private/one/ref.fa')
+  await w.get(ref).setValue('two')
+  expect(w.html()).not.toContain('one/ref.fa')
+  expect(w.html()).not.toContain('two/ref.fa')
+  await w.get(button).trigger('click')
+  expect(w.text()).toContain('/private/two/ref.fa')
+  await w.get(button).trigger('click')
+  expect(w.html()).not.toContain('two/ref.fa')
+})
+it('identifies an active target and requires another confirmation without rescanning', async () => {
+  const w = await setup()
+  mock.post.mockRejectedValueOnce({ body: { code: 'IN_USE', detail: 'secret-path' } })
+  await w.get(confirm).setValue(true)
+  await w.get(start).trigger('click')
+  await flushPromises()
+  expect(w.text()).toContain('Another task is using this output')
+  expect(w.text()).not.toContain('secret-path')
+  expect(w.find(preview).exists()).toBe(true)
+  expect(w.get<HTMLInputElement>(confirm).element.checked).toBe(false)
+})
 it('does not archive an empty preview', async () => {
   mock.post.mockResolvedValueOnce({ ...summary, files: 0, bytes: 0, formats: {} })
   const w = await setup()

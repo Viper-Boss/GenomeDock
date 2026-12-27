@@ -30,6 +30,11 @@ const pages = computed(() => [
   { label: t('refs.importLocal'), to: '/references?import=1' },
   { label: t('nav.downloads'), to: '/downloads' },
   { label: t('nav.jobs'), to: '/jobs' },
+  {
+    label: locale.value === 'en' ? 'Archives & checks' : '归档与复查',
+    to: '/jobs?group=archive',
+    keywords: '归档与复查 备份复查 归档历史 校验清单 archive history archives & checks backup check verification',
+  },
   { label: t('nav.explorer'), to: '/explorer', keywords: 'qc 质控 genome browser 基因浏览器' },
   { label: t('nav.profiles'), to: '/profiles', keywords: 'gene sample 基因 变异 收藏 笔记' },
   { label: t('nav.kinship'), to: '/kinship', keywords: 'kinship parent gd110 亲子鉴定 亲权 cpi' },

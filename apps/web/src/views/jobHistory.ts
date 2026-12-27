@@ -47,7 +47,7 @@ export function useJobHistory() {
   const router = useRouter(),
     route = useRoute(),
     live = useLive()
-  const group = ref<Group>('all'),
+  const group = ref<Group>(route.query.group === 'archive' ? 'archive' : 'all'),
     page = ref(1),
     total = ref(0)
   const pages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
@@ -127,7 +127,13 @@ export function useJobHistory() {
   function choose(record: Job) {
     if (selectedId.value !== record.id || !job.value) clearDetail(record.id)
     selected.value = record
-    if (validId(record.id) && route.query.id !== record.id) void router.replace({ query: { id: record.id } })
+    if (validId(record.id) && route.query.id !== record.id) {
+      const query =
+        group.value === 'archive' && route.query.group === 'archive'
+          ? { group: 'archive', id: record.id }
+          : { id: record.id }
+      void router.replace({ query })
+    }
   }
   function schedule() {
     dirty = true
@@ -179,7 +185,10 @@ export function useJobHistory() {
     list.value = []
     if (n === 1) total.value = 0
     clearDetail(null)
-    if (route.query.id) void router.replace({ query: {} })
+    if (route.query.id || route.query.group) {
+      const query = next === 'archive' && route.query.group === 'archive' ? { group: 'archive' } : {}
+      void router.replace({ query })
+    }
     void load()
   }
   function refresh() {
@@ -218,17 +227,22 @@ export function useJobHistory() {
   watch([() => job.value?.id, () => job.value && category(job.value)], ([id, state], [prev]) => {
     if (id && (id !== prev || state === 'completed' || state === 'failed')) void loadExtra(id)
   })
-  watch(
-    () => route.query.id,
-    (id) => {
-      if (id === selectedId.value) return
-      if (id) void loadDetail(typeof id === 'string' ? id : '!')
-      else if (selectedId.value) {
-        clearDetail(null)
-        if (rows.value.length) choose(rows.value[0])
-      }
-    },
-  )
+  watch([() => route.query.id, () => route.query.group], ([id, filter]) => {
+    if (filter === 'archive' && group.value !== 'archive') {
+      group.value = 'archive'
+      page.value = 1
+      total.value = 0
+      list.value = []
+      clearDetail(null)
+      void load()
+    }
+    if (id === selectedId.value) return
+    if (id) void loadDetail(typeof id === 'string' ? id : '!')
+    else if (selectedId.value) {
+      clearDetail(null)
+      if (rows.value.length) choose(rows.value[0])
+    }
+  })
   onMounted(() => {
     if (route.query.id) void loadDetail(typeof route.query.id === 'string' ? route.query.id : '!')
     void load()

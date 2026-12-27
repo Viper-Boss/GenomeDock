@@ -19,6 +19,8 @@ import { useApp } from '../stores/app'
 import { useLive } from '../stores/live'
 import { bytes, num } from '../utils/format'
 import PathPicker from './PathPicker.vue'
+import PackPaths from './PackPaths.vue'
+import PackReference from './PackReference.vue'
 
 type Preview = {
   files: number
@@ -41,6 +43,7 @@ const name = ref('')
 const picking = ref<'source' | 'output' | null>(null)
 const refs = ref<ReferenceRecord[]>([])
 const refId = ref('')
+const choosingReference = ref(false)
 const refsFailed = ref(false)
 const reference = computed(() => refs.value.find((r) => r.id === refId.value))
 const preview = ref<Preview | null>(null)
@@ -112,6 +115,7 @@ const invalidName = computed(() => {
 const canConfirm = computed(
   () =>
     !!preview.value?.files &&
+    !choosingReference.value &&
     !checking.value &&
     !pending.value &&
     !picking.value &&
@@ -154,7 +158,7 @@ watch(
   { flush: 'sync' },
 )
 watch(
-  [output, name, refId, reference],
+  [output, name, refId, reference, choosingReference],
   () => {
     agreed.value = false
     submissionKey = ''
@@ -221,6 +225,9 @@ async function submit() {
     const code = (error as ApiError | null)?.body?.code
     agreed.value = false
     switch (code) {
+      case 'IN_USE':
+        problem.value = 'inUse'
+        break
       case 'OUTPUT_EXISTS':
         problem.value = 'exists'
         break
@@ -249,6 +256,10 @@ async function submit() {
 }
 const message = computed(() => {
   switch (problem.value) {
+    case 'inUse':
+      return en.value
+        ? 'Another task is using this output. Check Jobs or choose a different output name.'
+        : '同一输出已有任务在处理。请到任务中心查看进度，或更换输出文件名。'
     case 'denied':
       return en.value ? 'Choose authorized folders and check access.' : '请选择已授权的目录，检查读写权限。'
     case 'space':
@@ -468,15 +479,24 @@ const message = computed(() => {
               ><Library :size="14" />{{ en ? 'Library' : '参考库' }}</router-link
             >
           </div>
-          <select id="instrument-ref" v-model="refId" class="select">
+          <select id="instrument-ref" v-model="refId" :disabled="choosingReference" class="select">
             <option value="">{{ en ? 'No reference metadata' : '不记录参考信息' }}</option>
             <option v-if="refId && !reference" disabled :value="refId">
               {{ en ? 'Reference unavailable' : '参考不可用' }}
             </option>
             <option v-for="r in refs" :key="r.id" :value="r.id">
-              {{ r.name }} · {{ r.release_id || bytes(r.total_bytes) }}
+              {{ r.name }} · {{ r.release_id || bytes(r.total_bytes) }} · #{{ r.id.slice(-8) }}
             </option>
           </select>
+          <PackReference
+            :records="refs"
+            :selected="refId"
+            :disabled="pending || !!picking || checking"
+            @lock="choosingReference = $event"
+            @choose="refId = $event"
+            @refresh="loadReferences"
+          />
+          <PackPaths v-if="reference" :reference="reference" />
           <span v-if="refsFailed || (refId && !reference)" class="small muted"
             >{{ en ? 'Reference unavailable.' : '参考不可用。' }}
             <button class="btn sm" @click="loadReferences">{{ en ? 'Refresh' : '刷新' }}</button></span
@@ -500,7 +520,9 @@ const message = computed(() => {
         </label>
         <p v-if="problem" role="alert" class="notice small err">
           {{ message }}
-          <router-link v-if="problem === 'unknown'" to="/jobs">{{ en ? 'Jobs' : '任务中心' }}</router-link>
+          <router-link v-if="problem === 'unknown' || problem === 'inUse'" to="/jobs">{{
+            en ? 'Jobs' : '任务中心'
+          }}</router-link>
         </p>
         <button id="instrument-start" class="btn primary" :disabled="!canConfirm || !agreed" @click="submit">
           <Play :size="16" />{{

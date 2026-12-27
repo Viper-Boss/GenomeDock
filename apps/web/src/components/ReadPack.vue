@@ -13,16 +13,20 @@ import {
   HardDrive,
   Library,
   Play,
+  RefreshCw,
   Search,
   ShieldCheck,
 } from 'lucide-vue-next'
 import { api, requestId, type ApiError } from '../api/client'
 import { searchError, useFileSearch } from '../api/fileSearch'
-import type { EngineSet, FileDetail, FileRecord, Job, ReferenceRecord } from '../api/types'
+import type { FileDetail, FileRecord, Job, ReferenceRecord } from '../api/types'
+import { minimapVersion, useAlignmentEngines } from '../utils/alignmentEngines'
 import { useApp } from '../stores/app'
 import { useLive } from '../stores/live'
 import { bytes, num } from '../utils/format'
 import PathPicker from './PathPicker.vue'
+import PackPaths from './PackPaths.vue'
+import PackReference from './PackReference.vue'
 
 const props = defineProps<{ initialFile?: string }>()
 const { t, locale } = useI18n()
@@ -50,36 +54,31 @@ const registering = ref(false)
 const importNote = ref('')
 const reveal = ref(false)
 const references = ref<ReferenceRecord[]>([])
+const choosingReference = ref(false)
 const refsFailed = ref(false)
 const loadingRefs = ref(true)
 const referenceId = ref('')
 const reference = computed(() => references.value.find((r) => r.id === referenceId.value))
-const engines = ref<EngineSet | null>(null)
-const enginesReady = computed(
-  () =>
-    engines.value?.minimap2?.ok &&
-    engines.value.minimap2.version === '2.31-r1302' &&
-    engines.value.samtools?.ok,
-)
-const toolIssue = computed(() => {
-  if (!engines.value) return en.value ? 'Tool status unavailable' : '尚未确认工具状态'
-  if (!engines.value.minimap2?.ok) return en.value ? 'Minimap2 unavailable' : 'Minimap2 不可用'
-  if (engines.value.minimap2.version !== '2.31-r1302')
-    return en.value ? 'Minimap2 version mismatch' : 'Minimap2 版本不符'
-  return en.value ? 'samtools unavailable' : 'samtools 不可用'
-})
+const {
+  engines,
+  ready: enginesReady,
+  status: toolStatus,
+  guidance,
+  loading: checkingEngines,
+  reprobe,
+} = useAlignmentEngines(() => cram.value)
 const threads = ref(0)
 const directory = ref('')
 const picking = ref(false)
 const names = ref({ reads_zip: '', reads_cram: '' })
 const consent = ref(false)
+const pairChecked = ref(false)
 const busy = ref(false)
 const errorCode = ref('')
 let requestKey = ''
 let alive = true
 let visible = true
 let refsVersion = 0
-let engineVersion = 0
 let fileVersion = 0
 let checkVersion = 0
 onBeforeUnmount(() => {
@@ -89,6 +88,7 @@ onDeactivated(() => {
   visible = false
   reveal.value = false
   consent.value = false
+  pairChecked.value = false
 })
 onActivated(() => {
   visible = true
@@ -100,6 +100,29 @@ function usable(f: FileRecord) {
 function same(a: FileRecord | null, b: FileRecord | null) {
   return !!a && !!b && (a.id === b.id || (!!a.path && a.path === b.path))
 }
+function folder(f: FileRecord) {
+  return f.path?.slice(0, Math.max(f.path.lastIndexOf('/'), f.path.lastIndexOf('\\')) + 1) || ''
+}
+const mixedFolders = computed(
+  () =>
+    !!(
+      paired.value &&
+      first.value &&
+      second.value &&
+      (!folder(first.value) || folder(first.value) !== folder(second.value))
+    ),
+)
+watch(
+  [first, second, layout, mode],
+  () => {
+    pairChecked.value = false
+    reveal.value = false
+  },
+  { flush: 'sync' },
+)
+const cramCompatible = (r: ReferenceRecord) =>
+  Number.isSafeInteger(r.total_length) && r.total_length >= 1 && r.total_length <= 4_000_000_000
+const invalidReference = computed(() => cram.value && !!reference.value && !cramCompatible(reference.value))
 const options = computed(() => {
   const selected = [first.value, second.value].filter((f): f is FileRecord => !!f)
   return [...new Map([...matches.value, ...selected].map((f) => [f.id, f])).values()]
@@ -114,12 +137,14 @@ const duplicates = computed(() => {
     groups.set(file.display_name, group)
   }
   const result = new Map<string, string>()
+  // A directory marker applies to every read from that folder in this
+  // selection. Independent R1/R2 rankings can suggest incorrect pairings.
+  const dirsInView = [...new Set(options.value.map(folder))].sort()
   for (const group of groups.values()) {
     if (group.length < 2) continue
-    group.sort((a, b) => a.id.localeCompare(b.id))
     const dirs = group.map((file) => file.path?.split(/[\\/]/).filter(Boolean).slice(0, -1) ?? [])
     group.forEach((file, i) => {
-      let label = '#' + (i + 1)
+      let label = (en.value ? 'Folder #' : '目录 #') + (dirsInView.indexOf(folder(file)) + 1)
       if (reveal.value) {
         const parts = dirs[i]
         let depth = 1
@@ -140,10 +165,12 @@ function fileLabel(f: FileRecord) {
   return [marker, f.display_name, bytes(f.byte_size)].filter(Boolean).join(' · ')
 }
 function choose(e: Event, slot: 'first' | 'second') {
+  if (registering.value) return
   const file = options.value.find((f) => f.id === (e.target as HTMLSelectElement).value) ?? null
   if (slot === 'first') first.value = file
   else second.value = file
   stale.value = false
+  importNote.value = ''
 }
 function clearInputs() {
   first.value = null
@@ -185,10 +212,19 @@ function submitSearch() {
 }
 async function register(paths: string[]) {
   if (!paths.length || registering.value || !alive) return
+  // A non-empty pick replaces the previous inputs, even on a failed or
+  // partial registration. A late route prefill cannot restore old reads.
+  fileVersion++
+  initialLoading.value = false
+  clearInputs()
+  consent.value = false
+  const cleared = en.value ? 'Previous file selection cleared. ' : '已清空原文件选择。'
   if (paths.length > 2 || paths.some((path) => !/\.(?:fastq|fq)(?:\.gz)?$/i.test(path))) {
-    importNote.value = en.value
-      ? 'Choose one or two FASTQ/FQ files, optionally gzipped.'
-      : '请选择一到两份 FASTQ、FQ 或其 .gz 文件。'
+    importNote.value =
+      cleared +
+      (en.value
+        ? 'Choose one or two FASTQ/FQ files, optionally gzipped.'
+        : '请选择一到两份 FASTQ、FQ 或其 .gz 文件。')
     return
   }
   registering.value = true
@@ -201,26 +237,32 @@ async function register(paths: string[]) {
     const available = [...new Map(data.registered.filter(usable).map((file) => [file.id, file])).values()]
     const count = available.length
     const skipped = paths.length - count
-    importNote.value = en.value
-      ? `Available FASTQ files: ${count}. Unavailable: ${skipped}. Check the selection below.`
-      : `可用 FASTQ 文件 ${count} 份，不可用 ${skipped} 份，请核对下方选择。`
-    if (
-      !first.value &&
-      !initialLoading.value &&
-      count === 1 &&
-      paths.length === 1 &&
-      !same(available[0], second.value)
-    ) {
+    if (count === 1 && paths.length === 1 && !data.errors.length) {
       first.value = available[0]
-      stale.value = false
+      importNote.value = en.value
+        ? 'New file selected. Check the layout below.'
+        : '已选中新文件，请核对读段类型。'
+    } else if (count === 2 && !data.errors.length) {
+      importNote.value =
+        cleared +
+        (en.value
+          ? 'Two files available. Select R1 and R2 explicitly.'
+          : '两份文件可用，请手动选择 R1 和 R2。')
+    } else {
+      importNote.value =
+        cleared +
+        (en.value ? 'Registration incomplete. Unavailable files: ' : '登记不完整，不可用文件数：') +
+        skipped
     }
     if (term.value) term.value = ''
     else submitSearch()
   } catch {
     if (alive)
-      importNote.value = en.value
-        ? 'Registration not confirmed. Check the file library.'
-        : '无法确认登记结果，请检查文件库。'
+      importNote.value =
+        cleared +
+        (en.value
+          ? 'Registration not confirmed. Check the file library.'
+          : '无法确认登记结果，请检查文件库。')
   } finally {
     if (alive) registering.value = false
   }
@@ -256,16 +298,6 @@ async function loadReferences() {
     if (alive && refsVersion === version) refsFailed.value = true
   } finally {
     if (alive && refsVersion === version) loadingRefs.value = false
-  }
-}
-async function loadEngines() {
-  const version = ++engineVersion
-  engines.value = null
-  try {
-    const data = await api.get<EngineSet>('/api/v1/engines')
-    if (alive && engineVersion === version) engines.value = data
-  } catch {
-    /* Fail closed. ZIP does not require alignment tools. */
   }
 }
 onMounted(() => {
@@ -309,11 +341,11 @@ watch(
   },
 )
 watch(() => live.refsTick, loadReferences)
-watch([cram, () => live.enginesTick], () => {
-  if (cram.value) loadEngines()
-})
 watch(layout, () => {
   second.value = null
+})
+watch(pairChecked, () => {
+  consent.value = false
 })
 
 const selected = computed(() =>
@@ -329,7 +361,7 @@ const total = computed(() => selected.value.reduce((sum, f) => sum + f.byte_size
 const estimate = computed(() => {
   if (!complete.value) return null
   if (!cram.value) return Math.ceil(total.value * 1.02) + 16 * 1024 ** 2
-  if (!reference.value) return null
+  if (!reference.value || invalidReference.value) return null
   return (
     selected.value.reduce((sum, f) => sum + f.byte_size * (f.format === 'fastq_gz' ? 16 : 4), 0) +
     reference.value.total_bytes +
@@ -361,19 +393,34 @@ const ready = computed(
     !checking.value &&
     !registering.value &&
     !importing.value &&
+    !choosingReference.value &&
     complete.value &&
+    (!mixedFolders.value || pairChecked.value) &&
+    !invalidReference.value &&
     !invalidName.value &&
     !picking.value &&
     (!referenceId.value || !!reference.value) &&
     (!cram.value || (!!reference.value && enginesReady.value && consent.value)),
 )
-watch([mode, layout, first, second, referenceId, reference, threads, directory, name, engines], () => {
-  consent.value = false
-  requestKey = ''
-  errorCode.value = ''
-})
+watch(
+  [mode, layout, first, second, choosingReference, referenceId, reference, threads, directory, name, engines],
+  () => {
+    consent.value = false
+    requestKey = ''
+    errorCode.value = ''
+  },
+)
 const failure = computed(() => {
   switch (errorCode.value) {
+    case 'IN_USE':
+      return en.value
+        ? 'Another task is using this output. Check Jobs or choose a different output name.'
+        : '同一输出已有任务在处理。请到任务中心查看进度，或更换输出文件名。'
+    case 'CONFLICT':
+    case 'NOT_FOUND':
+      return en.value
+        ? 'An input or reference changed. Check the file library and select again.'
+        : '输入文件或参考已变动，请核对文件库后重新选择。'
     case 'OUTPUT_EXISTS':
       return en.value ? 'That output exists. Choose a new name.' : '输出文件已存在，请换一个名称。'
     case 'PATH_FORBIDDEN':
@@ -557,7 +604,7 @@ async function start() {
               class="select"
               data-test="read-first"
               :value="first?.id || ''"
-              :disabled="initialLoading"
+              :disabled="initialLoading || registering"
               @change="choose($event, 'first')"
             >
               <option value="">{{ t('convert.chooseFile') }}</option>
@@ -575,7 +622,7 @@ async function start() {
               class="select"
               data-test="read-second"
               :value="second?.id || ''"
-              :disabled="initialLoading"
+              :disabled="initialLoading || registering"
               @change="choose($event, 'second')"
             >
               <option value="">{{ t('convert.chooseFile') }}</option>
@@ -610,6 +657,15 @@ async function start() {
               : '请核对两端的批次、顺序和记录数，读段名称需逐条对应。文件名不能证明配对。'
           }}
         </p>
+        <PackPaths :first="first" :second="second" :paired="paired" />
+        <label v-if="mixedFolders" class="agree small">
+          <input v-model="pairChecked" type="checkbox" data-test="confirm-folders" />
+          {{
+            en
+              ? 'R1 and R2 are in different folders. I checked the paths and verified both ends belong to the same run and sample.'
+              : 'R1 与 R2 来自不同目录。我已核对路径，确认两端来自同一批次和样本。'
+          }}
+        </label>
         <div class="row wrap divider">
           <h2>
             <span>2</span>{{ en ? 'Reference' : '参考基因组' }}
@@ -624,6 +680,7 @@ async function start() {
           v-model="referenceId"
           class="select"
           data-test="pack-reference"
+          :disabled="choosingReference"
           :aria-label="t('convert.reference')"
         >
           <option value="">
@@ -640,10 +697,20 @@ async function start() {
           <option v-if="referenceId && !reference" :value="referenceId" disabled>
             {{ en ? 'Reference unavailable' : '参考不可用' }}
           </option>
-          <option v-for="r in references" :key="r.id" :value="r.id">
-            {{ r.name }} · {{ r.release_id || bytes(r.total_bytes) }}
+          <option v-for="r in references" :key="r.id" :value="r.id" :disabled="cram && !cramCompatible(r)">
+            {{ r.name }} · {{ r.release_id || bytes(r.total_bytes) }} · #{{ r.id.slice(-8) }}
+            {{ cram && !cramCompatible(r) ? (en ? '· Unsupported length' : '· 长度不支持') : '' }}
           </option>
         </select>
+        <PackReference
+          :records="references"
+          :selected="referenceId"
+          :disabled="busy || picking || importing || registering"
+          :align="cram"
+          @lock="choosingReference = $event"
+          @choose="referenceId = $event"
+          @refresh="loadReferences"
+        />
         <p
           v-if="!loadingRefs && (refsFailed || (referenceId && !reference))"
           class="small muted"
@@ -655,8 +722,8 @@ async function start() {
         <p v-else-if="cram && !loadingRefs && !references.length" class="notice warn small" role="status">
           {{
             en
-              ? 'No verified FASTA yet. Import a reference in the library and wait for verification, or choose ZIP.'
-              : '还没有已验证的 FASTA。请到参考库导入并等待校验完成，也可选择原样归档。'
+              ? 'No verified FASTA yet. Import one here or open the library to choose a public reference.'
+              : '还没有已验证的 FASTA。可在这里导入本地文件，或到参考库主动下载。'
           }}
         </p>
         <div v-if="reference" class="row wrap small">
@@ -667,6 +734,14 @@ async function start() {
             {{ num(reference.total_length) }} bp · {{ bytes(reference.total_bytes) }}</span
           >
         </div>
+        <PackPaths v-if="reference" :reference="reference" />
+        <p v-if="invalidReference" class="notice warn small" role="alert">
+          {{
+            en
+              ? 'This CRAM workflow accepts references of 1–4,000,000,000 bp. Select another FASTA.'
+              : '此压缩流程要求参考总长为 1–4,000,000,000 bp，请另选 FASTA。'
+          }}
+        </p>
         <small v-if="!cram">{{
           en
             ? 'If selected, only the reference summary is recorded in the manifest. No FASTA is included and no match to these reads is implied.'
@@ -679,12 +754,20 @@ async function start() {
               : '仅支持 30–1000 bp 的大写 ACGTN 短读段和 Phred+33 质量值。编码范围会重叠，请向测序方确认使用 Phred+33。解码需保留完全相同的参考。'
           }}</small>
           <div class="row wrap small">
-            <span class="tag" :class="enginesReady ? 'ok' : 'warn'">{{
-              enginesReady ? (en ? 'Ready' : '已就绪') : toolIssue
-            }}</span>
-            <span>Minimap2 2.31-r1302 + samtools</span>
+            <span class="tag" :class="enginesReady ? 'ok' : 'warn'" role="status">{{ toolStatus }}</span>
+            <span>Minimap2 {{ minimapVersion }} + samtools</span>
+            <button
+              class="btn sm"
+              type="button"
+              :disabled="checkingEngines"
+              data-test="pack-reprobe"
+              @click="reprobe"
+            >
+              <RefreshCw :size="14" aria-hidden="true" />{{ t('settings.reprobe') }}
+            </button>
             <router-link to="/settings?tab=engines">{{ en ? 'Engine settings' : '工具设置' }}</router-link>
           </div>
+          <small v-if="guidance">{{ guidance }}</small>
         </template>
         <details v-if="paired || cram" class="small muted">
           <summary>{{ en ? 'Read name requirements' : '读段命名要求' }}</summary>
@@ -794,8 +877,8 @@ async function start() {
         <div class="row small muted">
           <HardDrive :size="16" />{{
             en
-              ? 'Local processing. Originals kept. Store outputs privately.'
-              : '本地处理，保留原件。请将产物存放在私人目录。'
+              ? 'Originals stay intact. ZIP and CRAM are unencrypted. Use a private folder.'
+              : '原件保留。ZIP 和 CRAM 均未加密，请存放在私人目录。'
           }}
         </div>
         <label v-if="cram" class="agree small">
@@ -803,7 +886,15 @@ async function start() {
             type="checkbox"
             data-test="confirm-cram"
             v-model="consent"
-            :disabled="!complete || !reference || !enginesReady || invalidName"
+            :disabled="
+              !complete ||
+              choosingReference ||
+              !reference ||
+              !enginesReady ||
+              invalidName ||
+              invalidReference ||
+              (mixedFolders && !pairChecked)
+            "
           />
           {{
             en

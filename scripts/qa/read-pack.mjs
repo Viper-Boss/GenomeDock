@@ -146,18 +146,6 @@ async function main() {
   const engines = await api('/engines')
   assert(engines.samtools.ok && engines.minimap2.ok)
   assert.equal(engines.minimap2.version, '2.31-r1302')
-  for (const ref of refs) {
-    step('reference import ' + ref.name)
-    const response = await api('/references/import', { name: 'Demo ' + ref.name, path: ref.path })
-    await completed(response.job.id)
-    ref.id = response.reference.id
-    const records = await api('/references/' + ref.id + '/contigs')
-    assert.equal(records.length, 1)
-    assert.equal(records[0].md5, ref.m5)
-  }
-  assert.notEqual(refs[0].id, refs[1].id)
-  assert.notEqual(refs[0].m5, refs[1].m5)
-  console.log('PASS two verified synthetic references, distinct M5, offline mode and engine versions')
   const page = await ctx.newPage()
   const checks = archiveChecks({ page, base, api, pub, root, step })
   page.setDefaultTimeout(15000)
@@ -216,6 +204,56 @@ async function main() {
     }
   assert(await start.isDisabled())
   console.log('PASS in-place registration without auto-submit')
+  // Import one reference with no existing choice, and a second while the
+  // first is selected. Only explicitly applying a verified result may change it.
+  step('local reference import in place')
+  await get('[value=paired]').check()
+  await get('[data-test=read-first]').selectOption(groups[1].inputs[0].id)
+  await get('[data-test=read-second]').selectOption(groups[1].inputs[1].id)
+  await get('[value=reads_cram]').check()
+  await get('#pack-name').fill('Demo-Selection.cram')
+  for (const [i, ref] of refs.entries()) {
+    step('in-place reference ' + ref.name)
+    await get('[data-test=fasta-import]').click()
+    assert(await get('[data-test=pack-reference]').isDisabled())
+    assert(await start.isDisabled())
+    await get('[data-test=fasta-pick]').click()
+    await get('#picker-path').fill(ref.path)
+    await get('.modal .mf .primary').click()
+    const [r] = await Promise.all([
+      waitResponse('references/import'),
+      get('[data-test=fasta-submit]').click(),
+    ])
+    assert(r.ok())
+    const response = await r.json()
+    assert.deepEqual(r.request().postDataJSON(), { path: ref.path })
+    await completed(response.job.id)
+    ref.id = response.reference.id
+    const records = await api('/references/' + ref.id + '/contigs')
+    assert.equal(records.length, 1)
+    assert.equal(records[0].md5, ref.m5)
+    const choose = get('[data-test=fasta-choose]')
+    await choose.waitFor()
+    assert.equal(await get('[data-test=pack-reference]').inputValue(), i === 0 ? '' : refs[0].id)
+    assert(await start.isDisabled())
+    await fit(form, 360)
+    await fit(form, 1440)
+    if (i === 1) await screenshot(form, 'reference-choice')
+    await choose.click()
+    assert.equal(await get('[data-test=pack-reference]').inputValue(), ref.id)
+    assert.equal(await get('#pack-name').inputValue(), 'Demo-Selection.cram')
+    assert.equal(await get('[data-test=read-first]').inputValue(), groups[1].inputs[0].id)
+    assert.equal(await get('[data-test=read-second]').inputValue(), groups[1].inputs[1].id)
+    assert(!(await check.isChecked()))
+    assert(await start.isDisabled())
+    await check.check()
+    assert(await start.isEnabled())
+  }
+  assert.notEqual(refs[0].id, refs[1].id)
+  assert.notEqual(refs[0].m5, refs[1].m5)
+  console.log(
+    'PASS two in-place FASTA imports with distinct M5, manual selection, preserved input pair and output',
+  )
   const prepare = async (group, cram, ref, custom) => {
     const prefix = stage
     await packPage()

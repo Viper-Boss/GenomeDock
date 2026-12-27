@@ -211,6 +211,82 @@ it.each([
   expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(false)
 })
 
+it('rechecks engines in place, blocks stale consent, and preserves CRAM selections across failures', async () => {
+  const w = render()
+  await flushPromises()
+  await w.get('[value=reads_cram]').setValue(true)
+  await w.get('[value=paired]').setValue(true)
+  await w.get(pick1).setValue('f1')
+  await w.get(pick2).setValue('f2')
+  await w.get(reference).setValue('r1')
+  await w.get('#pack-threads').setValue('4')
+  await w.get('#pack-name').setValue('demo.cram')
+  await flushPromises()
+  await w.get(agree).setValue(true)
+  expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(false)
+  let finish!: (result: unknown) => void
+  mocks.post.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve
+    }),
+  )
+  const check = w.get<HTMLButtonElement>('[data-test=pack-reprobe]')
+  await check.trigger('click')
+  expect(mocks.post).toHaveBeenLastCalledWith('/api/v1/engines/reprobe', {}, expect.any(AbortSignal))
+  useLive().enginesTick++
+  await flushPromises()
+  expect(check.element.disabled).toBe(true)
+  expect(w.text()).toContain('Checking engines')
+  expect(w.get<HTMLInputElement>(agree).element.checked).toBe(false)
+  expect(w.get<HTMLInputElement>(agree).element.disabled).toBe(true)
+  expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(true)
+  finish({ ...ready, minimap2: { ok: true, version: '2.30', source: 'override' } })
+  await flushPromises()
+  expect(w.text()).toContain('Minimap2 version mismatch')
+  expect(w.text()).toContain('GENOMEDOCK_MINIMAP2')
+  expect(w.get<HTMLInputElement>(agree).element.disabled).toBe(true)
+  mocks.post.mockRejectedValueOnce(new Error('/secret/path'))
+  await check.trigger('click')
+  await flushPromises()
+  expect(w.text()).toContain('Engine status unavailable')
+  expect(w.text()).not.toContain('/secret/path')
+  expect(w.get<HTMLInputElement>(agree).element.disabled).toBe(true)
+  mocks.post.mockResolvedValueOnce(ready)
+  await check.trigger('click')
+  await flushPromises()
+  expect(w.get<HTMLSelectElement>(pick1).element.value).toBe('f1')
+  expect(w.get<HTMLSelectElement>(pick2).element.value).toBe('f2')
+  expect(w.get<HTMLSelectElement>(reference).element.value).toBe('r1')
+  expect(w.get<HTMLSelectElement>('#pack-threads').element.value).toBe('4')
+  expect(w.get<HTMLInputElement>('#pack-name').element.value).toBe('demo.cram')
+  expect(w.get<HTMLInputElement>(agree).element.disabled).toBe(false)
+  expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(true)
+  await w.get(agree).setValue(true)
+  expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(false)
+  expect(mocks.jobs).not.toHaveBeenCalled()
+})
+
+it('ignores an old engine status response after a newer change event', async () => {
+  const w = render()
+  await flushPromises()
+  let finish!: (result: unknown) => void
+  const delayed = new Promise((resolve) => {
+    finish = resolve
+  })
+  mocks.get.mockImplementation((url: string) => (url.endsWith('/engines') ? delayed : library(url)))
+  await w.get('[value=reads_cram]').setValue(true)
+  await flushPromises()
+  expect(w.text()).toContain('Checking engines')
+  mocks.get.mockResolvedValueOnce({ ...ready, samtools: { ok: false, source: 'override' } })
+  useLive().enginesTick++
+  await flushPromises()
+  finish(ready)
+  await flushPromises()
+  expect(w.text()).toContain('samtools unavailable')
+  expect(w.text()).toContain('GENOMEDOCK_SAMTOOLS')
+  expect(w.get<HTMLInputElement>(agree).element.disabled).toBe(true)
+})
+
 it('keeps private search in POST, ignores older results and keeps the first end selected after a second search', async () => {
   const w = render()
   await flushPromises()
@@ -323,7 +399,7 @@ it('registers a single input in place in an empty library, without guessing layo
   expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(false)
 })
 
-it('distinguishes duplicates by number, revealing only needed parent directories on request', async () => {
+it('distinguishes duplicates by folder, revealing only needed parent directories on request', async () => {
   const one = { ...raw, path: '/private/A/data/demo.R1.fq' }
   const two = { ...raw, id: 'f5', path: '/private/B/data/demo.R1.fq' }
   mocks.post.mockImplementation((_url, body) => ({
@@ -343,6 +419,151 @@ it('distinguishes duplicates by number, revealing only needed parent directories
   expect(w.html()).not.toContain('/private/')
   await reveal.trigger('click')
   expect(w.html()).not.toContain('A/data')
+})
+
+it('keeps both ends on the same directory marker independent of IDs and checks cross-folder pairs', async () => {
+  const choices = [
+    { ...raw, id: 'a1', path: '/private/A/R1.fq' },
+    { ...raw, id: 'b1', path: '/private/B/R1.fq' },
+    { ...gzip, id: 'z2', path: '/private/A/R2.fq' },
+    { ...gzip, id: 'a2', path: '/private/B/R2.fq' },
+  ]
+  mocks.post.mockImplementation((url, body) => {
+    if (url.endsWith('/jobs')) return mocks.jobs(body)
+    const items = choices.filter(
+      (f) => f.format === body.format && (!body.search || f.display_name.includes(body.search)),
+    )
+    return { items, total: items.length }
+  })
+  const w = render()
+  await flushPromises()
+  await w.get('[value=paired]').setValue(true)
+  expect(w.get(pick1 + ' option[value=a1]').text()).toContain('Folder #1')
+  expect(w.get(pick2 + ' option[value=z2]').text()).toContain('Folder #1')
+  expect(w.get(pick2 + ' option[value=a2]').text()).toContain('Folder #2')
+  await w.get(pick1).setValue('a1')
+  await w.get('input[type=search]').setValue('R2')
+  await w.get('form').trigger('submit')
+  await flushPromises()
+  await w.get(pick2).setValue('a2')
+  expect(w.html()).not.toContain('/private/')
+  expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(true)
+  await w.get('[data-test=pack-file-paths]').trigger('click')
+  expect(w.text()).toContain('/private/A/R1.fq')
+  expect(w.text()).toContain('/private/B/R2.fq')
+  const confirm = '[data-test=confirm-folders]'
+  await w.get(confirm).setValue(true)
+  expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(false)
+  await w.get(pick2).setValue('z2')
+  expect(w.find(confirm).exists()).toBe(false)
+  expect(w.html()).not.toContain('/private/')
+  await w.get(pick2).setValue('a2')
+  expect(w.get<HTMLInputElement>(confirm).element.checked).toBe(false)
+  expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(true)
+})
+
+it.each(['extension', 'count', 'partial', 'failed', 'pair'])(
+  'clears prior reads and consent on replacement import: %s',
+  async (scenario) => {
+    const w = render()
+    await flushPromises()
+    await w.get('[value=reads_cram]').setValue(true)
+    await w.get('[value=paired]').setValue(true)
+    await w.get(pick1).setValue('f1')
+    await w.get(pick2).setValue('f2')
+    await w.get(reference).setValue('r1')
+    await w.get(agree).setValue(true)
+    expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(false)
+    if (scenario === 'partial')
+      mocks.post.mockResolvedValueOnce({ registered: [raw], errors: ['/private/incomplete'] })
+    if (scenario === 'failed') mocks.post.mockRejectedValueOnce(new Error('/private/failure'))
+    if (scenario === 'pair') mocks.post.mockResolvedValueOnce({ registered: [gzip, raw], errors: [] })
+    const paths =
+      scenario === 'extension'
+        ? ['/private/X.vcf']
+        : scenario === 'count'
+          ? ['a.fq', 'b.fq', 'c.fq']
+          : ['a.fq', 'b.fq']
+    await w.get('[data-test=import-reads]').trigger('click')
+    const picker = w.getComponent(PathPicker)
+    picker.vm.$emit('pick', paths)
+    picker.vm.$emit('close')
+    await flushPromises()
+    expect(w.text()).toContain('Previous file selection cleared')
+    expect(w.html()).not.toContain('/private/')
+    for (const input of [pick1, pick2]) expect(w.get<HTMLSelectElement>(input).element.value).toBe('')
+    expect(w.get<HTMLInputElement>(agree).element.checked).toBe(false)
+    expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(true)
+    expect(mocks.jobs).not.toHaveBeenCalled()
+  },
+)
+
+it('does not restore an old route prefill after replacement; cancelling a picker keeps current reads', async () => {
+  mocks.query.file = 'f1'
+  let finish!: (r: unknown) => void
+  mocks.get.mockImplementation((url: string) =>
+    url.endsWith('/files/f1')
+      ? new Promise((r) => {
+          finish = r
+        })
+      : library(url),
+  )
+  const w = render()
+  await flushPromises()
+  mocks.post.mockResolvedValueOnce({ registered: [gzip], errors: [] })
+  async function pick(paths: string[]) {
+    await w.get('[data-test=import-reads]').trigger('click')
+    const picker = w.getComponent(PathPicker)
+    picker.vm.$emit('pick', paths)
+    picker.vm.$emit('close')
+    await flushPromises()
+  }
+  await pick(['new.fq.gz'])
+  finish({ file: raw })
+  await flushPromises()
+  expect(w.get<HTMLSelectElement>(pick1).element.value).toBe('f2')
+  await pick([])
+  expect(w.get<HTMLSelectElement>(pick1).element.value).toBe('f2')
+})
+
+it('distinguishes same-release references, hides changed paths and enforces the CRAM length limit only in CRAM', async () => {
+  const large = { ...verified, id: 'large', total_length: 4_000_000_001, fasta_path: '/private/other.fa' }
+  mocks.get.mockImplementation(async (url: string) =>
+    url.endsWith('/references') ? [verified, large] : library(url),
+  )
+  const w = render()
+  await flushPromises()
+  await w.get('[value=single]').setValue(true)
+  await w.get(pick1).setValue('f1')
+  const largeOption = reference + ' option[value=large]'
+  expect(w.get(largeOption).text()).not.toEqual(w.get(reference + ' option[value=r1]').text())
+  await w.get(reference).setValue('r1')
+  expect(w.html()).not.toContain('/private/')
+  await w.get('[data-test=pack-ref-path]').trigger('click')
+  expect(w.text()).toContain('/private/ref')
+  await w.get(reference).setValue('large')
+  expect(w.html()).not.toContain('/private/')
+  expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(false)
+  await w.get('[value=reads_cram]').setValue(true)
+  await flushPromises()
+  expect(w.get(largeOption).attributes('disabled')).toBeDefined()
+  expect(w.text()).toContain('4,000,000,000')
+  expect(w.get<HTMLInputElement>(agree).element.disabled).toBe(true)
+  expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(true)
+  await w.get(reference).setValue('r1')
+  expect(w.get<HTMLInputElement>(agree).element.disabled).toBe(false)
+})
+
+it('distinguishes an active target from generic submission failure', async () => {
+  mocks.jobs.mockRejectedValueOnce({ body: { code: 'IN_USE', detail: '/private/error' } })
+  const w = render()
+  await flushPromises()
+  await w.get('[value=single]').setValue(true)
+  await w.get(pick1).setValue('f1')
+  await w.get(action).trigger('click')
+  await flushPromises()
+  expect(w.text()).toContain('Another task is using this output')
+  expect(w.html()).not.toContain('/private/')
 })
 
 it('explains NAS registration and missing reference with an empty server library', async () => {

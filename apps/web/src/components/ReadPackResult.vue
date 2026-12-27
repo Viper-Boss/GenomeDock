@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import {
@@ -17,6 +17,7 @@ import { bytes } from '../utils/format'
 import { isTauri, revealPath } from '../utils/desktop'
 import { api } from '../api/client'
 import VerifyPack from './VerifyPack.vue'
+import PackChecksums from './PackChecksums.vue'
 import CopyText from './CopyText.vue'
 
 const props = defineProps<{ job: Job }>()
@@ -29,9 +30,29 @@ const data = computed(() => props.job.result)
 const shown = ref(false)
 const path = ref('')
 const pathBusy = ref(false)
-const controller = new AbortController()
+let controller = new AbortController()
+const details = ref<HTMLDetailsElement>()
 onBeforeUnmount(() => controller.abort())
 const revealFailed = ref(false)
+watch(
+  [
+    () => props.job.id,
+    () => props.job.kind,
+    () => props.job.state,
+    () => props.job.result?.sha256,
+    () => props.job.result?.index_sha256,
+  ],
+  () => {
+    controller.abort()
+    controller = new AbortController()
+    path.value = ''
+    pathBusy.value = false
+    revealFailed.value = false
+    shown.value = false
+    if (details.value) details.value.open = false
+  },
+  { flush: 'sync' },
+)
 const total = computed(() => data.value.bytes + (data.value.index_bytes ?? 0))
 const change = computed(() => {
   if (!data.value.input_bytes) return ''
@@ -66,20 +87,21 @@ async function showPath(reveal = false) {
     return
   }
   pathBusy.value = true
+  const { signal } = controller
   try {
     const result = await api.post<{ path: string }>(
       '/api/v1/jobs/' + encodeURIComponent(props.job.id) + '/archive-path',
       {},
-      controller.signal,
+      signal,
     )
-    if (controller.signal.aborted) return
+    if (signal.aborted) return
     if (!result?.path) throw new Error()
     if (reveal) await revealPath(result.path)
     else path.value = result.path
   } catch {
-    revealFailed.value = true
+    if (!signal.aborted) revealFailed.value = true
   } finally {
-    pathBusy.value = false
+    if (!signal.aborted) pathBusy.value = false
   }
 }
 </script>
@@ -92,11 +114,11 @@ async function showPath(reveal = false) {
           {{
             cram
               ? en
-                ? 'CRAM + CRAI verified'
-                : 'CRAM 与索引已校验'
+                ? 'CRAM + CRAI verified at creation'
+                : '生成时已校验 CRAM 与索引'
               : en
-                ? 'ZIP read-back verified'
-                : 'ZIP 已读回核对'
+                ? 'ZIP read-back verified at creation'
+                : '生成时已读回核对 ZIP'
           }}
         </h3>
         <span v-if="instrument" class="muted small"
@@ -214,7 +236,7 @@ async function showPath(reveal = false) {
       }}
     </p>
     <CopyText v-if="path" :text="path" mono />
-    <details @toggle="shown = ($event.currentTarget as HTMLDetailsElement).open">
+    <details ref="details" @toggle="shown = ($event.currentTarget as HTMLDetailsElement).open">
       <summary>
         <Fingerprint :size="14" aria-hidden="true" /> {{ en ? 'SHA-256 checksums' : '查看 SHA-256 校验值' }}
       </summary>
@@ -230,6 +252,7 @@ async function showPath(reveal = false) {
           <b class="small">{{ item.title }}</b
           ><CopyText :text="item.hash" mono />
         </div>
+        <PackChecksums :job="job" />
       </div>
     </details>
     <VerifyPack :job="job" />

@@ -92,6 +92,56 @@ export function archiveChecks({ page, base, api, pub, root, step }) {
     await toggle.click()
     assertHidden(await card.innerHTML(), privateNames)
     assert.equal(pathRequests, approved)
+    await exportCheck(job, output)
+  }
+  async function exportCheck(job, output) {
+    step(job.kind + ' explicit sha256sum list')
+    // Keep the principal page's separate no-download assertion active.
+    const tab = await page.context().newPage()
+    tab.setDefaultTimeout(15000)
+    const path = '/api/v1/jobs/' + job.id
+    let paths = 0,
+      downloads = 0,
+      reads = 0,
+      errors = 0
+    tab.on('request', (r) => {
+      if (r.url() === base + path + '/archive-path') paths++
+      if (r.url() === base + path) reads++
+      if (privateNames.some((name) => decodeURI(r.url()).toLowerCase().includes(name.toLowerCase()))) errors++
+    })
+    tab.on('download', () => downloads++)
+    tab.on('pageerror', () => errors++)
+    try {
+      await tab.goto(base + '/jobs?id=' + job.id, { waitUntil: 'domcontentloaded' })
+      await tab.locator('#read-pack-result details summary').click()
+      const before = reads
+      const ask = tab.locator('#pack-export')
+      await ask.click()
+      await tab.locator('#pack-export-cancel').click()
+      await ask.click()
+      assert.equal(paths, 0)
+      assert.equal(downloads, 0)
+      assert.equal(reads, before)
+      const [download] = await Promise.all([
+        tab.waitForEvent('download'),
+        tab.locator('#pack-export-confirm').click(),
+      ])
+      assert.equal(download.suggestedFilename(), 'SHA256SUMS.txt')
+      assert(download.url().startsWith('blob:'))
+      const data = readFileSync(await download.path())
+      const files = job.kind === 'reads_cram' ? [output, output + '.crai'] : [output]
+      const expected = files.map((file) => digest(file) + '  ' + basename(file) + '\n').join('')
+      assert.deepEqual(data, Buffer.from(expected, 'utf8'))
+      assert.equal(reads, before + 1)
+      assert.equal(paths, 1)
+      assert.equal(downloads, 1)
+      assert.equal(errors, 0)
+      assert(!(await tab.locator('#read-pack-result').innerText()).includes(basename(output)))
+      await download.delete()
+    } finally {
+      await tab.close()
+    }
+    console.log('PASS ' + job.kind + ' confirmed SHA256SUMS.txt matches output bytes and names only')
   }
   async function verify(job, output, withCopy = false) {
     const cram = job.kind === 'reads_cram'

@@ -2,7 +2,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ClipboardCheck, FolderPlus, Search, RefreshCw, ShieldCheck } from 'lucide-vue-next'
+import { ClipboardCheck, FileArchive, FolderPlus, Search, RefreshCw, ShieldCheck } from 'lucide-vue-next'
 import { api, request, requestId } from '../../api/client'
 import type { FileDetail, FileRecord, Job, ReferenceRecord } from '../../api/types'
 import { bytes } from '../../utils/format'
@@ -185,6 +185,17 @@ function hashState(id: string) {
   return digestState(
     batch.value.values.get(id) ?? manifest.value[id] ?? '',
     outcomes.value[id]?.sha256 ?? null,
+  )
+}
+function packable(file: FileRecord) {
+  const state = hashState(file.id)
+  return (
+    file.exists &&
+    file.byte_size > 0 &&
+    !file.extension_mismatch &&
+    /^[a-zA-Z0-9_-]{1,128}$/.test(file.id) &&
+    (state === 'empty' || state === 'match') &&
+    !busy.value
   )
 }
 const digestCopy = computed(() => ({
@@ -470,12 +481,45 @@ const refs = computed(() => ({
             digestCopy[hashState(d.file.id)]
           }}</small>
         </div>
+        <div v-if="d.file.format === 'fastq' || d.file.format === 'fastq_gz'" class="row wrap packing-link">
+          <RouterLink
+            v-if="packable(d.file)"
+            class="btn sm"
+            :to="{ path: '/convert', query: { kind: 'reads_pack', file: d.file.id } }"
+          >
+            <FileArchive :size="15" aria-hidden="true" />{{ l('打开 FASTQ 打包', 'Open FASTQ packing') }}
+          </RouterLink>
+          <small v-if="packable(d.file)">{{
+            hashState(d.file.id) === 'match'
+              ? l(
+                  '仅预选此文件，下一页确认读段类型和输出。',
+                  'Only this file is preselected. Review the layout and output next.',
+                )
+              : l(
+                  '未核对交付方校验值。仅预选此文件，不会自动运行。',
+                  'Supplier checksum not verified. Only preselects this file, without starting a task.',
+                )
+          }}</small>
+          <small v-else-if="!busy" class="warn">{{
+            l(
+              '请先检查文件登记和校验值，再进行打包。',
+              'Check registration and the supplied checksum before packing.',
+            )
+          }}</small>
+        </div>
       </template>
     </article>
   </section>
 </template>
 
 <style scoped>
+.packing-link {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.packing-link small {
+  flex: 1 1 200px;
+}
 summary {
   cursor: pointer;
   font-weight: 600;

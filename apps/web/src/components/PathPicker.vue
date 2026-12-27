@@ -2,7 +2,7 @@
 <!-- Choose files or a folder. Desktop: native OS dialog. NAS/browser: a
      server-side browser restricted to the authorised folders. -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowUp, File, Folder, ScanSearch } from 'lucide-vue-next'
 import Modal from './Modal.vue'
@@ -20,6 +20,18 @@ const { t, locale } = useI18n()
 const listing = ref<DirListing | null>(null)
 const selected = ref<Set<string>>(new Set())
 const manual = ref('')
+const single = computed(() => props.mode === 'files' && !props.multiple)
+const group = useId()
+// A ZIP is selectable through browse, but discovery only returns registrable genome files.
+const canDiscover = computed(() => props.mode === 'files' && !(props.filterExt?.length === 1 && props.filterExt[0] === 'zip'))
+watch(manual, (value) => {
+  if (single.value && value.trim()) selected.value = new Set()
+}, { flush: 'sync' })
+const files = computed(() => {
+  const path = manual.value.trim()
+  if (!path) return [...selected.value]
+  return single.value ? [path] : [...selected.value, path]
+})
 const error = ref('')
 const loading = ref(false)
 const found = ref<DirEntry[] | null>(null)
@@ -46,6 +58,7 @@ async function browse(task: (signal: AbortSignal) => Promise<void>) {
 }
 
 function load(path?: string | null) {
+  if (single.value) selected.value = new Set()
   return browse(async signal => {
     const value = await api.post<DirListing>('/api/v1/fs/browse', { path }, signal)
     if (!signal.aborted) listing.value = value
@@ -80,7 +93,12 @@ const entries = computed(() => (listing.value?.entries ?? []).filter((e) => e.is
 function click(e: DirEntry) {
   if (e.is_dir) return load(e.path)
   if (!matches(e)) return
-  const s = new Set(props.multiple ? selected.value : [])
+  if (single.value) {
+    manual.value = ''
+    selected.value = new Set([e.path])
+    return
+  }
+  const s = new Set(selected.value)
   if (s.has(e.path)) s.delete(e.path)
   else s.add(e.path)
   selected.value = s
@@ -88,21 +106,22 @@ function click(e: DirEntry) {
 function discover() {
   const path = listing.value?.path
   if (!path) return
+  if (single.value) selected.value = new Set()
   return browse(async signal => {
     const value = await api.post<DirEntry[]>('/api/v1/fs/discover', { path, max_depth: 4 }, signal)
     if (signal.aborted) return
-    found.value = value
-    selected.value = new Set(value.filter(matches).map((f) => f.path))
+    found.value = value.filter(matches)
+    if (props.multiple) selected.value = new Set(found.value.map((f) => f.path))
   })
 }
 function confirm() {
+  if (loading.value) return
   if (props.mode === 'dir') {
     const p = manual.value.trim() || listing.value?.path
     if (p) emit('pick', [p])
   } else {
-    const list = [...selected.value]
-    if (manual.value.trim()) list.push(manual.value.trim())
-    emit('pick', list)
+    if (!files.value.length || (single.value && files.value.length !== 1)) return
+    emit('pick', files.value)
   }
   emit('close')
 }
@@ -115,7 +134,8 @@ function confirm() {
         <button class="btn sm" :disabled="!listing?.path" @click="load(listing?.parent ?? null)"><ArrowUp :size="15" />{{ t('picker.up') }}</button>
         <code class="ellipsis">{{ listing?.path ?? t('picker.roots') }}</code>
         <span class="spacer" />
-        <button v-if="mode === 'files' && listing?.path" class="btn sm" @click="discover"><ScanSearch :size="15" />{{ t('picker.discover') }}</button>
+        <button v-if="found" class="btn sm" @click="load(listing?.path)">{{ locale === 'en' ? 'Back to folder' : '返回当前目录' }}</button>
+        <button v-else-if="canDiscover && listing?.path" class="btn sm" @click="discover"><ScanSearch :size="15" />{{ t('picker.discover') }}</button>
       </div>
       <div v-if="error" class="notice err" role="alert">{{ error }}</div>
       <div class="list">
@@ -123,7 +143,7 @@ function confirm() {
         <template v-else-if="found">
           <div class="small muted" style="padding: 6px 10px">{{ t('picker.found', { n: found.length }) }}</div>
           <label v-for="e in found" :key="e.path" class="entry">
-            <input type="checkbox" :checked="selected.has(e.path)" @change="click(e)" />
+            <input :type="single ? 'radio' : 'checkbox'" :name="single ? group : undefined" :checked="selected.has(e.path)" @change="click(e)" />
             <File :size="16" /><span class="ellipsis">{{ e.path }}</span><span class="spacer" /><span class="small muted num">{{ bytes(e.size) }}</span>
           </label>
         </template>
@@ -144,10 +164,10 @@ function confirm() {
       </div>
     </div>
     <template #footer>
-      <span v-if="mode === 'files'" class="small muted">{{ t('picker.selected', { n: selected.size }) }}</span>
+      <span v-if="mode === 'files'" class="small muted" role="status">{{ t('picker.selected', { n: files.length }) }}</span>
       <span class="spacer" />
       <button class="btn" @click="emit('close')">{{ t('common.cancel') }}</button>
-      <button class="btn primary" :disabled="loading || (mode === 'files' ? !selected.size && !manual.trim() : !listing?.path && !manual.trim())" @click="confirm">{{ t('picker.select') }}</button>
+      <button class="btn primary" :disabled="loading || (mode === 'files' ? !files.length : !listing?.path && !manual.trim())" @click="confirm">{{ t('picker.select') }}</button>
     </template>
   </Modal>
 </template>
