@@ -440,6 +440,292 @@ describe('private delivery report', () => {
     return () => finish({ file: { ...one } })
   }
 
+  type ReviewView = Awaited<ReturnType<typeof inspect>>['view']
+  const filter = (state: string) => by('report-filter-' + state)
+  const visibleNumbers = (view: ReviewView) =>
+    view
+      .get(preview)
+      .findAll(by('report-jump'))
+      .map((row) => Number(row.attributes('data-number')))
+
+  async function downloadedNumbers() {
+    const html = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result))
+      reader.onerror = () => reject(reader.error)
+      reader.readAsText(vi.mocked(URL.createObjectURL).mock.calls[0][0] as Blob)
+    })
+    expect(html).not.toMatch(/Demo_R|Other\.fq|Private\d+|synthetic\/private|job-[ab]|[a-f0-9]{64}/i)
+    const report = new DOMParser().parseFromString(html, 'text/html')
+    return Array.from(report.querySelectorAll('tbody th'), (el) => el.textContent)
+  }
+
+  async function roundTrip(view: ReviewView, button: HTMLButtonElement, number: number) {
+    expect(button.dataset.number).toBe(String(number))
+    button.focus()
+    button.click()
+    await flushPromises()
+    const card = view.get('#delivery-file-' + number)
+    expect(document.activeElement).toBe(card.element)
+    expect(view.findAll(by('return'))).toHaveLength(1)
+    await card.get(by('return')).trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(button)
+  }
+
+  it('filters only the numbered preview and returns to the same row, including unavailable details', async () => {
+    const pending = file('pending-file', 'Private-pending.fq')
+    const missing = file('missing-file', 'Private-missing.fq')
+    const { view, upload, start } = await inspect([one, { ...two, sha256: b }, pending, missing], missing.id)
+    // Physical lines 1, 3, 4, 5 map to file numbers 4, 3, 1, 2. The mismatch stops before #3.
+    await upload(
+      [a + '  ' + missing.display_name, '', b + '  ' + pending.display_name, list.replace(b, a)].join('\n'),
+    )
+    await start()
+    expect(mock.post).toHaveBeenCalledTimes(2)
+    mock.request.mockClear()
+    await view.get(by('report')).trigger('click')
+    expect(view.get(filter('all')).attributes('aria-pressed')).toBe('true')
+    expect(visibleNumbers(view)).toEqual([1, 2, 3, 4])
+    const groups = { match: 1, mismatch: 2, pending: 3, review: 4 }
+    for (const [state, number] of Object.entries(groups)) {
+      await view.get(filter(state)).trigger('click')
+      expect(view.get(filter('all')).attributes('aria-pressed')).toBe('false')
+      expect(visibleNumbers(view)).toEqual([number])
+      const button = view.get<HTMLButtonElement>(by('report-jump')).element
+      await roundTrip(view, button, number)
+      expect(view.get(filter(state)).attributes('aria-pressed')).toBe('true')
+      expect(visibleNumbers(view)).toEqual([number])
+      expect(view.get(preview).html()).not.toMatch(
+        /Demo_R|Private-(?:pending|missing)|synthetic\/private|private error|job-[ab]|[a-f0-9]{64}/i,
+      )
+    }
+    expect(view.get(by('summary')).attributes()).toMatchObject({
+      'data-matched': '1',
+      'data-mismatch': '1',
+      'data-ready': '1',
+    })
+    await view.get(by('report-jump')).trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(document.activeElement).toBe(view.get(by('report')).element)
+    await view.get(by('report')).trigger('click')
+    expect(view.get(filter('all')).attributes('aria-pressed')).toBe('true')
+    expect(visibleNumbers(view)).toEqual([1, 2, 3, 4])
+    await view.get(by('report-jump')).trigger('click')
+    await flushPromises()
+    expect(view.find(by('return')).exists()).toBe(true)
+    await view.get(by('manifest-clear')).trigger('click')
+    await flushPromises()
+    expect(view.find(by('return')).exists()).toBe(false)
+    expect(view.find(preview).exists()).toBe(false)
+    expect(mock.request).not.toHaveBeenCalled()
+    expect(mock.post).toHaveBeenCalledTimes(2)
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it('keeps the entire selection and rechecks both measurements when exporting a filtered list', async () => {
+    const view = await measured()
+    await view.get(by('report')).trigger('click')
+    for (const key of ['pending', 'mismatch']) {
+      const button = view.get<HTMLButtonElement>(filter(key))
+      expect(button.element.disabled).toBe(true)
+      expect(button.attributes('aria-pressed')).toBe('false')
+    }
+    await view.get(filter('review')).trigger('click')
+    expect(visibleNumbers(view)).toEqual([3])
+    expect(mock.request).not.toHaveBeenCalled()
+    expect(save).not.toHaveBeenCalled()
+    vi.useFakeTimers()
+    await view.get(by('report-confirm')).trigger('click')
+    await vi.advanceTimersByTimeAsync(1100)
+    vi.useRealTimers()
+    expect(mock.request.mock.calls.map(([method, url]) => [method, url])).toEqual([
+      ['GET', '/api/v1/files/a'],
+      ['GET', '/api/v1/files/b'],
+    ])
+    expect(mock.post).not.toHaveBeenCalled()
+    expect(save.mock.calls).toEqual([['GenomeDock-Delivery.html', 'blob:delivery']])
+    expect(await downloadedNumbers()).toEqual(['#1', '#2', '#3'])
+  })
+
+  it('pages long previews without changing numbers, the queue or the downloaded selection', async () => {
+    const files = [one, ...Array.from({ length: 17 }, (_, i) => file('item' + i, 'Private' + i + '.fq'))]
+    const { view, upload } = await inspect(files)
+    await upload(a + '  ' + one.display_name)
+    await view.get('article button').trigger('click')
+    await flushPromises()
+    mock.request.mockClear()
+    mock.post.mockClear()
+    await view.get(by('report')).trigger('click')
+    const next = () => view.get<HTMLButtonElement>(by('report-next'))
+    expect(visibleNumbers(view)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+    await next().trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(view.get(by('report-jump')).element)
+    expect(visibleNumbers(view)[0]).toBe(9)
+    await view.get(filter('review')).trigger('click')
+    expect(visibleNumbers(view)[0]).toBe(2)
+    await next().trigger('click')
+    await next().trigger('click')
+    expect(next().element.disabled).toBe(true)
+    expect(visibleNumbers(view)).toEqual([18])
+    await roundTrip(view, view.get<HTMLButtonElement>(by('report-jump')).element, 18)
+    expect(visibleNumbers(view)).toEqual([18])
+    expect(view.get(by('report-scope')).text()).toContain('1 of 18')
+    await view.get(by('report-prev')).trigger('click')
+    expect(visibleNumbers(view)[0]).toBe(10)
+    expect(mock.request).not.toHaveBeenCalled()
+    expect(mock.post).not.toHaveBeenCalled()
+    await view.get(by('report-confirm')).trigger('click')
+    await flushPromises()
+    expect(mock.request).toHaveBeenCalledOnce()
+    expect(mock.request.mock.calls[0][1]).toBe('/api/v1/files/a')
+    expect(save).toHaveBeenCalledOnce()
+    expect(await downloadedNumbers()).toEqual(files.map((_, i) => '#' + (i + 1)))
+    expect(mock.post).not.toHaveBeenCalled()
+    await view.get(by('report')).trigger('click')
+    expect(visibleNumbers(view)[0]).toBe(1)
+  })
+
+  it('returns to the exact issue line even when several problems point to one file', async () => {
+    const manual = file('manual', 'Manual.fq')
+    const invalid = file('invalid', 'Invalid.fq')
+    const { view, upload } = await inspect([one, two, manual, invalid])
+    view.get<HTMLDetailsElement>('details.manifest').element.open = true
+    await view.get('#delivery-file-3 .hash').setValue(a)
+    mock.request.mockClear()
+    const lines = [
+      '',
+      'not-a-digest  ' + invalid.display_name,
+      b + '  ' + manual.display_name,
+      b + '  ' + two.display_name,
+      a + '  ' + two.display_name,
+      a + '  ' + one.display_name,
+      a + '  ' + one.display_name,
+    ]
+    await upload(lines.join('\n'))
+    const issues = view.findAll(by('issue'))
+    expect(issues.map((row) => row.attributes('data-reason'))).toEqual([
+      'invalid',
+      'manual_conflict',
+      'conflict',
+      'conflict',
+      'duplicate',
+      'duplicate',
+    ])
+    for (const [i, number] of [4, 3, 2, 2, 1, 1].entries()) {
+      const row = issues[i]
+      expect(row.text()).toContain('Line ' + (i + 2))
+      expect(row.html()).not.toMatch(/Demo_R|\.fq|not-a-digest|synthetic\/private|[a-f0-9]{64}/i)
+      await roundTrip(view, row.get<HTMLButtonElement>(by('issue-jump')).element, number)
+    }
+    await issues[0].get(by('issue-jump')).trigger('click')
+    await flushPromises()
+    expect(view.find(by('return')).exists()).toBe(true)
+    await upload(list)
+    expect(view.find(by('return')).exists()).toBe(false)
+    expect(view.get<HTMLInputElement>('#delivery-file-3 .hash').element.value).toBe(a)
+    expect(mock.request).not.toHaveBeenCalled()
+    expect(mock.post).not.toHaveBeenCalled()
+  })
+
+  it('returns to a conflict on the second page, preserving physical line numbers across blank lines', async () => {
+    const { view, upload } = await inspect([one, two])
+    view.get<HTMLDetailsElement>('details.manifest').element.open = true
+    const first = a + '  ' + one.display_name
+    const second = b + '  ' + two.display_name
+    await upload(
+      [first, '', ...Array(7).fill('private-bad'), '', second, '', 'bad', second.replace(b, a)].join('\n'),
+    )
+    mock.request.mockClear()
+    expect(view.findAll(by('issue'))[7].text()).toContain('Line 11')
+    await view.get('[aria-label="Next issues"]').trigger('click')
+    const issue = view.findAll(by('issue'))[1]
+    expect(issue.text()).toContain('Line 14')
+    await roundTrip(view, issue.get<HTMLButtonElement>(by('issue-jump')).element, 2)
+    expect(view.get('#delivery-file-2 ' + by('source')).text()).toContain('Line 11, 14')
+    expect(view.findAll(by('issue'))[1].text()).toContain('Line 14')
+    await issue.get(by('issue-jump')).trigger('click')
+    await view.get('[aria-label="Previous issues"]').trigger('click')
+    expect(view.find(by('return')).exists()).toBe(false)
+    expect(mock.request).not.toHaveBeenCalled()
+    expect(mock.post).not.toHaveBeenCalled()
+  })
+
+  it('never assigns the lines of an unsafe or ambiguous conflict to a file in the detail view', async () => {
+    const { view, upload, start } = await inspect([
+      one,
+      two,
+      file('copy', two.display_name),
+      file('unsafe', 'private:canary.fq'),
+    ])
+    await upload([list, a + '  ' + two.display_name, b + '  private:canary.fq'].join('\n'))
+    expect(view.find(by('issue-jump')).exists()).toBe(false)
+    const source = (n: number) => view.get('#delivery-file-' + n + ' ' + by('source')).text()
+    expect(source(1)).toContain('Line 1')
+    for (const n of [2, 3]) {
+      expect(source(n)).toContain('Check separately')
+      expect(source(n)).not.toContain('Line')
+    }
+    expect(source(4)).not.toContain('Line')
+    await start()
+    await view.get(by('report')).trigger('click')
+    await view.get(filter('review')).trigger('click')
+    expect(visibleNumbers(view)).toEqual([2, 3, 4])
+    expect(view.get(preview).get('ul').text()).not.toMatch(/Line |canary|Demo_R/)
+    expect(view.get(preview).get('details').text()).toContain('Lines 2, 3')
+    expect(mock.post).toHaveBeenCalledOnce()
+  })
+
+  it('keeps keyboard focus on the file when an update invalidates the return destination', async () => {
+    const view = await measured()
+    const live = useLive()
+    await view.get(by('report')).trigger('click')
+    await view.get(by('report-jump')).trigger('click')
+    await flushPromises()
+    const back = view.get<HTMLButtonElement>(by('return')).element
+    back.focus()
+    expect(document.activeElement).toBe(back)
+    vi.useFakeTimers()
+    live.filesTick++
+    await vi.advanceTimersByTimeAsync(0)
+    expect(view.find(by('return')).exists()).toBe(false)
+    expect(view.find(preview).exists()).toBe(false)
+    expect(document.activeElement).toBe(view.get('#delivery-file-1').element)
+    expect(mock.request).not.toHaveBeenCalled()
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('never guesses a destination for ambiguous, unsafe or unmapped manifest lines', async () => {
+    const { view, upload } = await inspect([
+      one,
+      file('other', one.display_name, { path: '/alternate/' + one.display_name }),
+      file('unsafe', 'private:canary.fq'),
+    ])
+    mock.request.mockClear()
+    const lines = [
+      a + '  ' + one.display_name,
+      b + '  private:canary.fq',
+      b + '  ../' + one.display_name,
+      b + '  Unselected.fq',
+      'unknown-line',
+    ]
+    await upload(lines.join('\n'))
+    const rows = view.findAll(by('issue'))
+    expect(rows.map((row) => row.attributes('data-reason'))).toEqual([
+      'ambiguous',
+      'unsafe',
+      'unsafe',
+      'unselected',
+      'invalid',
+    ])
+    expect(view.find(by('issue-jump')).exists()).toBe(false)
+    for (const row of rows)
+      expect(row.html()).not.toMatch(/Demo_R|canary|Unselected\.fq|unknown-line|[a-f0-9]{64}/i)
+    expect(mock.request).not.toHaveBeenCalled()
+    expect(mock.post).not.toHaveBeenCalled()
+  })
+
   it('does not export cached digests, quick checks or a measurement blocked by conflicting entries', async () => {
     const bam = file('q', 'Local.bam', { format: 'bam' })
     const { view, upload } = await inspect([bam])

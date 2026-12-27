@@ -2,7 +2,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Download, FileCheck2, Printer, ShieldCheck } from 'lucide-vue-next'
+import {
+  ArrowRight,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  FileCheck2,
+  Printer,
+  ShieldCheck,
+} from 'lucide-vue-next'
 import { useLive } from '../../stores/live'
 import { deliveryHtml, deliveryLabels, deliverySummary } from './deliveryReport'
 import type { ManifestReport } from './deliveryManifest'
@@ -17,13 +25,52 @@ const props = defineProps<{
   disabled: boolean
   revision: number
 }>()
-const emit = defineEmits<{ stale: [id: string] }>()
+const emit = defineEmits<{
+  stale: [id: string]
+  jump: [number: number, from: EventTarget | null]
+  leave: []
+}>()
 const { locale } = useI18n()
 const live = useLive()
 const en = computed(() => locale.value === 'en')
 const l = (zh: string, english: string) => (en.value ? english : zh)
 const summary = computed(() => deliverySummary(props.rows, props.manifest))
 const labels = computed(() => deliveryLabels(summary.value, en.value))
+// A filter only changes the visible list, never the snapshot or its rechecks.
+const filters = ['all', 'mismatch', 'pending', 'review', 'match'] as const
+type Filter = (typeof filters)[number]
+const filter = ref<Filter>('all')
+const options = computed(() =>
+  filters.map((key) => ({
+    key,
+    label: key === 'all' ? l('全部', 'All') : labels.value.status[key],
+    count: key === 'all' ? summary.value.entries.length : summary.value.counts[key],
+  })),
+)
+const filtered = computed(() =>
+  filter.value === 'all'
+    ? summary.value.entries
+    : summary.value.entries.filter((entry) => entry.state === filter.value),
+)
+const list = ref<HTMLUListElement>()
+const pageSize = 8
+const page = ref(0)
+const pageCount = computed(() => Math.ceil(filtered.value.length / pageSize))
+const visible = computed(() => filtered.value.slice(page.value * pageSize, (page.value + 1) * pageSize))
+async function turnPage(by: number) {
+  const next = page.value + by
+  if (checking.value || next < 0 || next >= pageCount.value) return
+  emit('leave')
+  page.value = next
+  await nextTick()
+  list.value?.querySelector('button')?.focus()
+}
+function selectFilter(key: Filter) {
+  if (checking.value || key === filter.value) return
+  emit('leave')
+  page.value = 0
+  filter.value = key
+}
 const compared = computed(() =>
   props.rows.filter((row) => row.status === 'match' || row.status === 'mismatch'),
 )
@@ -42,11 +89,14 @@ const message = ref<HTMLElement>()
 let active: AbortController | undefined
 
 function close() {
+  if (open.value) emit('leave')
   active?.abort()
   active = undefined
   checking.value = false
   progress.value = 0
   open.value = false
+  filter.value = 'all'
+  page.value = 0
 }
 function cancel() {
   close()
@@ -83,6 +133,7 @@ onDeactivated(close)
 
 function preview() {
   if (!available.value || open.value) return
+  emit('leave')
   notice.value = 'idle'
   open.value = true
   nextTick(() => panel.value?.focus())
@@ -93,6 +144,7 @@ async function confirm() {
   const snapshot = summary.value
   const items = compared.value
   active = owner
+  emit('leave')
   if (panel.value?.contains(document.activeElement)) cancelButton.value?.focus()
   checking.value = true
   const current = () => active === owner && available.value && open.value && snapshot === summary.value
@@ -163,14 +215,75 @@ async function confirm() {
         <span class="badge">{{ l('已核对', 'Compared') }} {{ compared.length }} / {{ rows.length }}</span>
       </div>
       <strong class="advice" :class="{ warn: labels.warning }">{{ labels.advice }}</strong>
-      <ul :aria-label="l('所选文件预览', 'Selected files preview')" tabindex="0">
-        <li v-for="entry in summary.entries" :key="entry.number">
-          <span class="num">#{{ entry.number }}</span>
-          <strong :class="entry.state">{{ labels.status[entry.state] }}</strong>
-          <span class="origin"
-            >{{ labels.source[entry.reason] }}
-            <template v-if="entry.line"> · {{ l('行', 'Line') }} {{ entry.line }}</template></span
+      <div class="filters" role="group" :aria-label="l('按核对状态筛选预览', 'Filter preview by result')">
+        <button
+          v-for="option in options"
+          :key="option.key"
+          type="button"
+          class="filter"
+          :data-test="'delivery-report-filter-' + option.key"
+          :disabled="checking || !option.count"
+          :aria-pressed="filter === option.key"
+          @click="selectFilter(option.key)"
+        >
+          {{ option.label }} <span>{{ option.count }}</span>
+        </button>
+      </div>
+      <div class="row wrap">
+        <p class="scope" role="status" data-test="delivery-report-scope">
+          {{
+            l(
+              '本页 ' + visible.length + ' 项，下载包含全部 ' + rows.length + ' 项。',
+              'This page shows ' +
+                visible.length +
+                ' of ' +
+                rows.length +
+                '. Download includes the full list.',
+            )
+          }}
+        </p>
+        <div v-if="pageCount > 1" class="row pager">
+          <button
+            class="btn sm"
+            type="button"
+            :aria-label="l('上一页文件', 'Previous files')"
+            data-test="delivery-report-prev"
+            :disabled="checking || !page"
+            @click="turnPage(-1)"
           >
+            <ChevronLeft :size="16" aria-hidden="true" />
+          </button>
+          <span aria-live="polite">{{ page + 1 }} / {{ pageCount }}</span>
+          <button
+            class="btn sm"
+            type="button"
+            :aria-label="l('下一页文件', 'Next files')"
+            data-test="delivery-report-next"
+            :disabled="checking || page + 1 >= pageCount"
+            @click="turnPage(1)"
+          >
+            <ChevronRight :size="16" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+      <ul ref="list" :key="filter + page" :aria-label="l('所选文件预览', 'Selected files preview')">
+        <li v-for="entry in visible" :key="entry.number">
+          <button
+            type="button"
+            class="locate"
+            data-test="delivery-report-jump"
+            :data-number="entry.number"
+            :disabled="checking"
+            @click="emit('jump', entry.number, $event.currentTarget)"
+          >
+            <span class="num">#{{ entry.number }}</span>
+            <strong :class="entry.state">{{ labels.status[entry.state] }}</strong>
+            <span class="origin"
+              >{{ labels.source[entry.reason] }}
+              <template v-if="entry.line"> · {{ l('行', 'Line') }} {{ entry.line }}</template>
+            </span>
+            <span class="link">{{ l('查看', 'View') }} <ArrowRight :size="14" aria-hidden="true" /></span>
+          </button>
         </li>
       </ul>
       <details v-if="summary.flagged" class="issues">
@@ -318,22 +431,106 @@ h4 {
   font-size: 0.8rem;
   font-weight: 600;
 }
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.filter,
+.locate {
+  font: inherit;
+  cursor: pointer;
+  color: inherit;
+}
+.filter {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 5px 11px;
+  min-height: 34px;
+  border-radius: 10px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  font-weight: 600;
+  font-size: 0.82rem;
+}
+.filter span {
+  flex: none;
+  white-space: nowrap;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  min-width: 1.4em;
+  border-radius: 8px;
+  padding: 0 4px;
+  background: var(--card-2);
+}
+.filter:disabled,
+.locate:disabled {
+  cursor: default;
+  color: var(--text-2);
+}
+.filter:disabled {
+  border-style: dashed;
+  background: transparent;
+}
+.filter:enabled:hover {
+  border-color: var(--primary);
+}
+.filter[aria-pressed='true'] {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-ink);
+}
+.filter[aria-pressed='true'] span {
+  background: var(--card);
+  color: var(--primary);
+}
+.scope {
+  font-size: 0.82rem;
+  color: var(--text-2);
+}
+.pager {
+  margin-left: auto;
+  font-weight: 600;
+}
+.pager .btn {
+  padding: 6px 9px;
+}
 ul {
   list-style: none;
   gap: 0;
-  max-height: 220px;
-  overflow: auto;
+  overflow: hidden;
   padding: 0;
   border: 1px solid var(--border);
   border-radius: 11px;
   background: var(--card);
 }
-li {
+.locate {
   display: grid;
-  grid-template-columns: minmax(35px, auto) minmax(104px, auto) 1fr;
-  align-items: baseline;
+  background: transparent;
+  width: 100%;
+  border: none;
+  text-align: left;
+  grid-template-columns: minmax(35px, auto) minmax(104px, auto) 1fr auto;
+  align-items: center;
   gap: 6px 12px;
   padding: 9px 12px;
+}
+.locate:enabled:hover,
+.locate:focus-visible {
+  background: var(--primary-soft);
+}
+.locate:focus-visible {
+  outline-offset: -2px;
+}
+.link {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  gap: 4px;
+  font-weight: 600;
+  color: var(--primary);
 }
 li + li {
   border-top: 1px solid var(--border);
@@ -402,13 +599,30 @@ li + li {
   .icon {
     display: none;
   }
-  li {
-    grid-template-columns: auto 1fr;
-    gap: 2px 10px;
+  .filters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .filter {
+    justify-content: space-between;
+    padding: 5px 8px;
+    text-align: left;
+  }
+  .filter:first-child {
+    grid-column: 1 / -1;
+  }
+  .locate {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 2px 8px;
     padding: 8px 10px;
   }
   .origin {
-    grid-column: 2;
+    grid-column: 2 / -1;
+    grid-row: 2;
+  }
+  .link {
+    grid-column: 3;
+    grid-row: 1;
   }
   .privacy svg {
     display: none;

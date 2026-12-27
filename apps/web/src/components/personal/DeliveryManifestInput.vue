@@ -2,7 +2,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ChevronLeft, ChevronRight, FileUp, X } from 'lucide-vue-next'
+import { ArrowRight, ChevronLeft, ChevronRight, FileUp, X } from 'lucide-vue-next'
 import {
   MANIFEST_MAX_BYTES,
   MANIFEST_MAX_LINES,
@@ -15,10 +15,12 @@ import { manifestReasons } from './deliveryReview'
 const props = defineProps<{
   report: ManifestReport
   locked: boolean
-  numbers: ReadonlyMap<string, number>
+  filesByLine: ReadonlyMap<number, number>
 }>()
 const emit = defineEmits<{
   update: [text: string, problem: ManifestError | null, reading: boolean]
+  jump: [number: number, from: EventTarget | null]
+  leave: []
 }>()
 const { locale } = useI18n()
 const l = (zh: string, en: string) => (locale.value === 'en' ? en : zh)
@@ -41,7 +43,16 @@ const issues = computed(() =>
 const pageSize = 8
 const page = ref(0)
 const pages = computed(() => Math.ceil(issues.value.length / pageSize))
-const slice = computed(() => issues.value.slice(page.value * pageSize, (page.value + 1) * pageSize))
+const slice = computed(() =>
+  issues.value.slice(page.value * pageSize, (page.value + 1) * pageSize).map((issue) => ({
+    ...issue,
+    number: props.filesByLine.get(issue.line),
+  })),
+)
+watch(page, () => emit('leave'))
+function toggle(event: Event) {
+  if (!(event.currentTarget as HTMLDetailsElement).open) emit('leave')
+}
 watch(pages, (count) => {
   page.value = Math.max(0, Math.min(page.value, count - 1))
 })
@@ -91,7 +102,7 @@ async function pick(event: Event) {
 </script>
 
 <template>
-  <details class="manifest">
+  <details class="manifest" @toggle="toggle">
     <summary>{{ l('导入或粘贴 SHA-256 清单', 'Load or paste a SHA-256 manifest') }}</summary>
     <div class="fields">
       <p>
@@ -177,7 +188,23 @@ async function pick(event: Event) {
         >
           <span>{{ l('行', 'Line') }} {{ issue.line }}</span>
           <span>{{ reasons[issue.reason] }}</span>
-          <span v-if="issue.id">#{{ numbers.get(issue.id) }}</span>
+          <button
+            v-if="issue.number"
+            type="button"
+            class="btn sm locate"
+            data-test="delivery-issue-jump"
+            :data-number="issue.number"
+            :aria-label="
+              l(
+                '行 ' + issue.line + '，查看文件 #' + issue.number,
+                'Line ' + issue.line + ', view file #' + issue.number,
+              )
+            "
+            :disabled="locked || importing"
+            @click="emit('jump', issue.number, $event.currentTarget)"
+          >
+            #{{ issue.number }} <ArrowRight :size="14" aria-hidden="true" />
+          </button>
         </div>
         <div v-if="pages > 1" class="row wrap pager">
           <button
@@ -271,14 +298,40 @@ textarea {
 }
 .issue {
   display: grid;
-  grid-template-columns: minmax(50px, auto) 1fr auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 12px;
-  align-items: baseline;
+  align-items: center;
   padding: 8px 12px;
   background: var(--card);
 }
 .issue + .issue {
   border-top: 1px solid var(--border);
+}
+.issue span:nth-child(2):last-child {
+  grid-column: 2 / -1;
+}
+.locate {
+  min-height: 34px;
+  color: var(--primary);
+  border-color: transparent;
+  background: var(--primary-soft);
+  font-variant-numeric: tabular-nums;
+}
+@container (max-width:480px) {
+  .issue {
+    gap: 6px 8px;
+    padding: 8px 10px;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .issue span:nth-child(2),
+  .issue span:nth-child(2):last-child {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .locate {
+    grid-column: 2;
+    grid-row: 1;
+  }
 }
 .issue span:first-child,
 .tally strong {

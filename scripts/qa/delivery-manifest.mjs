@@ -319,6 +319,105 @@ async function scenario(session, language, width) {
     assert(!(await report.isVisible()) || (await report.isDisabled()))
     assert(!(await by('report-confirm').isVisible()))
   }
+  // Observe only the browser, after synchronization and before the separate
+  // export confirmation. No lookups or navigation are needed to focus a row.
+  async function localNavigation(test) {
+    const url = page.url()
+    const before = posted.length
+    const count = reports
+    let requests = 0
+    let navigations = 0
+    const request = () => requests++
+    const navigate = () => navigations++
+    page.on('request', request)
+    page.on('framenavigated', navigate)
+    try {
+      await test()
+      await fit()
+      await privacy()
+      assert.equal(requests, 0)
+      assert.equal(navigations, 0)
+      assert.equal(page.url(), url)
+      assert.equal(posted.length, before)
+      assert.equal(reports, count)
+    } finally {
+      page.off('request', request)
+      page.off('framenavigated', navigate)
+    }
+  }
+  async function jumpBack(button, number, keyboard = false) {
+    assert.equal(await button.getAttribute('data-number'), String(number))
+    assert(await button.evaluate((el) => el instanceof HTMLButtonElement))
+    if (keyboard) await button.press('Enter')
+    else await button.click()
+    const file = panel.locator('#delivery-file-' + number)
+    await file.and(page.locator(':focus')).waitFor()
+    const back = panel.locator('button[data-test=delivery-return]:visible')
+    await back.waitFor()
+    assert.equal(await back.count(), 1)
+    await fit()
+    if (keyboard) {
+      await page.keyboard.press('Tab')
+      assert(await back.evaluate((el) => el === document.activeElement))
+      await page.keyboard.press('Enter')
+    } else await back.click()
+    await button.and(page.locator(':focus')).waitFor()
+  }
+  const filter = (key) => by('report-filter-' + key)
+  const reportJump = preview.locator('button[data-test=delivery-report-jump]:visible')
+  async function verifyFilter(key, numbers) {
+    for (const state of ['all', 'mismatch', 'pending', 'review']) {
+      const control = filter(state)
+      assert(await control.evaluate((el) => el instanceof HTMLButtonElement))
+      assert.equal(await control.getAttribute('aria-pressed'), String(key === state))
+      assert(
+        await control.locator('span').evaluate((count) => {
+          const range = document.createRange()
+          range.selectNodeContents(count)
+          return range.getClientRects().length === 1 && count.scrollWidth <= count.clientWidth + 1
+        }),
+      )
+    }
+    assert.deepEqual(
+      await reportJump.evaluateAll((rows) => rows.map((row) => Number(row.dataset.number))),
+      numbers,
+    )
+    await fit()
+  }
+  async function browseReport(mismatch, privateValue) {
+    step('local report filters, file focus and return')
+    await localNavigation(async () => {
+      await verifyFilter('all', [1, 2, 3])
+      assert(await filter('review').isDisabled())
+      if (!mismatch) {
+        assert(await filter('mismatch').isDisabled())
+        assert(await filter('pending').isDisabled())
+        return
+      }
+      for (const [state, number] of [
+        ['pending', 3],
+        ['mismatch', 2],
+      ]) {
+        await filter(state).click()
+        await verifyFilter(state, [number])
+        await jumpBack(reportJump, number, state === 'pending')
+        await verifyFilter(state, [number])
+        assert(!privateValue(await preview.innerText()))
+        if (state === 'pending') {
+          await filter('all').click()
+          await verifyFilter('all', [1, 2, 3])
+        }
+      }
+      // Keep the single mismatching row selected during download. The existing
+      // HTML checks below must still find all three original numbered entries.
+      if (shots) {
+        await stable(width, 'light')
+        assert(!privateValue(await preview.innerText()))
+        const file = 'delivery-filter-' + language + '-' + width + '.png'
+        writeFileSync(join(shots, file), await capture(preview), { flag: 'wx' })
+      }
+    })
+  }
   async function exportReport(mismatch) {
     const measured = mismatch ? [a, b] : group
     const snapshot = await jobs()
@@ -355,6 +454,8 @@ async function scenario(session, language, width) {
     await report.click()
     await by('report-confirm').waitFor()
     assert.equal(reports, before)
+    await browseReport(mismatch, privateValue)
+    step('download every entry regardless of preview filter')
     const reads = []
     const responses = []
     const detailsURL = base + '/api/v1/files/'
@@ -417,6 +518,19 @@ async function scenario(session, language, width) {
   assert.equal(posted.length, 0)
   await privacy()
   await shot('issues')
+  step('only unambiguous issue lines can jump back and forth')
+  await localNavigation(async () => {
+    const selected = order.filter((id) => records.get(id).display_name !== unselected)
+    const targets = [null, null, a, a, b, null, c, c]
+    for (const [index, target] of targets.entries()) {
+      const line = by('issue').nth(index)
+      const button = line.locator('[data-test=delivery-issue-jump]')
+      assert.equal(await button.count(), target ? 1 : 0)
+      if (target) await jumpBack(button, selected.indexOf(target.id) + 1, index === 3)
+    }
+  })
+  await summary(5, 0)
+  assert.equal((await jobs()).total, 0)
   await by('manifest-clear').click()
   assert.equal(await text.inputValue(), '')
   assert.equal(await by('issue').count(), 0)
@@ -770,7 +884,7 @@ async function scenario(session, language, width) {
       language +
       ' ' +
       width +
-      'px, stop / mismatch / retry / private HTML reports / pair / task / ZIP / stale link',
+      'px, stop / mismatch / retry / file focus / filtered preview / full HTML / pair / task / ZIP / stale link',
   )
 }
 

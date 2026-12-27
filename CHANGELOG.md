@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- 在交付验收页预览并下载可离线打印的中英文核对单。按编号区分一致、不一致、待核对和需补充的项目，保留问题行号，省略文件名、路径、任务 ID 和摘要值。
-- Preview and print a local delivery summary after comparing checksums. The report includes pending files and list issues. Confirmation rechecks the measured files’ registrations without reading their contents again.
+- 在交付验收页预览并下载可离线打印的中英文核对单。按编号区分一致、不一致、待核对和需补充的项目，可筛选、翻页并从问题行定位到对应文件。下载包含全部所选记录，省略文件名、路径、任务 ID 和摘要值。
+- Preview and print a local delivery summary after comparing checksums. Filter the preview, locate a file and return to the same row. The download includes the entire selection and unresolved list entries. Confirmation rechecks the measured files’ registrations without reading their contents again.
 
 ## 0.1.5 — 2026-12-28
 

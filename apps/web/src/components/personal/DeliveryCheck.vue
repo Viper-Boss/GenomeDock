@@ -1,9 +1,10 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   ArrowRight,
+  CornerUpLeft,
   FolderArchive,
   Files,
   ClipboardCheck,
@@ -23,7 +24,7 @@ import { deliveryGaps, digestState, indexState, isAlignment, referenceState, ver
 import DeliveryLedger from './DeliveryLedger.vue'
 import DeliveryReport from './DeliveryReport.vue'
 import DeliveryManifestInput from './DeliveryManifestInput.vue'
-import { reconcileManifest, type ManifestError } from './deliveryManifest'
+import { reconcileManifest, type ManifestDecision, type ManifestError } from './deliveryManifest'
 import { useDeliveryRecheck, type Outcome } from './deliveryRecheck'
 import { useDeliveryQueue } from './deliveryQueue'
 import { checkable, sameSource, manifestReasons, type DeliveryRow } from './deliveryReview'
@@ -106,10 +107,28 @@ const batch = computed(() =>
 const manifestError = computed(() => readError.value ?? batch.value.error)
 const reasons = computed(() => manifestReasons(l))
 const covered = computed(() => batch.value.rows.length > 0)
+// A rejected path can match a display name literally. A group of duplicate
+// lines may also have several possible owners. Only the parser's unambiguous
+// safe associations can be used in either direction.
+const filesByLine = computed(() => {
+  const links = new Map<number, number>()
+  for (const { id, reason, line } of batch.value.rows) {
+    if (!id || reason === 'unsafe') continue
+    const number = numbers.value.get(id)
+    if (number) links.set(line, number)
+  }
+  return links
+})
+function reviewDecision(id: string, number: number): ManifestDecision {
+  const decision = batch.value.decisions.get(id)!
+  // All lines in a group share one exact display name and the same owner.
+  if (!decision.lines.length || filesByLine.value.get(decision.lines[0]) === number) return decision
+  return { reason: decision.reason === 'unsafe' ? 'unsafe' : 'ambiguous', blocked: true, lines: [] }
+}
 const rows = computed<DeliveryRow[]>(() =>
   selected.value.map((entry, i) => {
     const file = detailsById.value.get(entry.id) ?? entry
-    const decision = batch.value.decisions.get(entry.id)!
+    const decision = reviewDecision(entry.id, i + 1)
     const expected = batch.value.values.get(entry.id) ?? manual.value[entry.id] ?? ''
     const status =
       manifestError.value || decision.blocked || importing.value
@@ -165,8 +184,36 @@ function invalidateMeasurement(id: string) {
   // own failure notice intact when it detects a change mid-batch.
   revision.value++
 }
-function jump(number: number) {
-  document.getElementById('delivery-file-' + number)?.focus()
+// Keep navigation local to this review. A line number or a filtered row index
+// is never a file number. Keep the actual button so two issues for the same
+// file have distinct return positions, without putting anything in the URL.
+const workspace = ref<HTMLElement>()
+const origin = shallowRef<{ number: number; button: HTMLButtonElement; target: HTMLElement } | null>(null)
+function forgetOrigin() {
+  const focus = document.activeElement
+  if (focus?.matches('button.back') && origin.value?.target.contains(focus))
+    origin.value.target.focus({ preventScroll: true })
+  origin.value = null
+}
+async function jump(number: number, from: EventTarget | null) {
+  if (!(from instanceof HTMLButtonElement) || from.disabled || !workspace.value?.contains(from)) return
+  if (rows.value[number - 1]?.number !== number) return
+  const target = workspace.value.querySelector<HTMLElement>('#delivery-file-' + number)
+  if (!target) return
+  const point = { number, button: from, target }
+  origin.value = point
+  await nextTick()
+  if (origin.value !== point || !target.isConnected) return
+  target.focus({ preventScroll: true })
+  target.scrollIntoView?.({ block: 'start' })
+}
+async function back() {
+  const button = origin.value?.button
+  origin.value = null
+  await nextTick()
+  if (!button?.isConnected || button.disabled || !workspace.value?.contains(button)) return
+  button.focus()
+  button.scrollIntoView?.({ block: 'nearest' })
 }
 const controller = new AbortController()
 const get = <T,>(url: string) => request<T>('GET', url, undefined, controller.signal)
@@ -267,7 +314,13 @@ const jobError = computed(() => !['idle', 'running', 'completed', 'stopping'].in
 const uncertain = computed(() => singleState.value === 'uncertain')
 const singleBusy = computed(() => checking.value || pending.value !== null || uncertain.value)
 const busy = computed(() => singleBusy.value || importing.value || ledgerLock.value)
-const { pending: refreshing, connected } = useDeliveryRecheck(outcomes, detailsById, busy, invalidateMeasurement)
+const { pending: refreshing, connected } = useDeliveryRecheck(
+  outcomes,
+  detailsById,
+  busy,
+  invalidateMeasurement,
+)
+watch([rows, revision, busy, refreshing, connected, locale], forgetOrigin)
 function lockLedger(locked: boolean) {
   ledgerLock.value = locked
   if (locked && !singleBusy.value) resetSingle()
@@ -322,7 +375,7 @@ const refs = computed(() => ({
 </script>
 
 <template>
-  <section class="delivery stack">
+  <section ref="workspace" class="delivery stack">
     <div class="card stack">
       <div class="row wrap">
         <span class="seal"><ClipboardCheck :size="23" /></span>
@@ -477,10 +530,19 @@ const refs = computed(() => ({
         }}</strong
       >
       <ul v-if="missed" class="missed" data-test="delivery-missed">
-        <li v-for="f in missedRows" :key="f.id">
+        <li v-for="f in missedRows" :key="f.id" :id="'delivery-file-' + numbers.get(f.id)" tabindex="-1">
           <span class="num ordinal">#{{ numbers.get(f.id) }}</span>
           <bdi>{{ f.display_name }}</bdi>
           <small v-if="duplicates.has(f.id)">{{ duplicates.get(f.id) }}</small>
+          <button
+            v-if="origin && origin.number === numbers.get(f.id)"
+            type="button"
+            class="btn sm back"
+            data-test="delivery-return"
+            @click="back"
+          >
+            <CornerUpLeft :size="15" aria-hidden="true" />{{ l('返回原位置', 'Back to list') }}
+          </button>
         </li>
       </ul>
       <p v-if="jobError && singleState !== 'changed' && singleState !== 'conflict'" class="warn" role="alert">
@@ -559,8 +621,10 @@ const refs = computed(() => ({
       <DeliveryManifestInput
         :locked="singleBusy || ledgerLock"
         :report="batch"
-        :numbers="numbers"
+        :files-by-line="filesByLine"
         @update="updateManifest"
+        @jump="jump"
+        @leave="forgetOrigin"
       />
       <template #report>
         <DeliveryReport
@@ -570,6 +634,8 @@ const refs = computed(() => ({
           :revision="revision"
           :disabled="busy || !connected || refreshing || !!manifestError"
           @stale="invalidateMeasurement"
+          @jump="jump"
+          @leave="forgetOrigin"
         />
       </template>
     </DeliveryLedger>
@@ -580,6 +646,15 @@ const refs = computed(() => ({
       :id="'delivery-file-' + numbers.get(d.file.id)"
       tabindex="-1"
     >
+      <button
+        v-if="origin && origin.number === numbers.get(d.file.id)"
+        type="button"
+        class="btn sm back"
+        data-test="delivery-return"
+        @click="back"
+      >
+        <CornerUpLeft :size="15" aria-hidden="true" />{{ l('返回原位置', 'Back to list') }}
+      </button>
       <div class="row wrap">
         <span class="num ordinal">#{{ numbers.get(d.file.id) }}</span
         ><FormatTag :format="d.file.format" /><strong class="name"
@@ -704,12 +779,13 @@ const refs = computed(() => ({
         </div>
         <small
           v-if="covered && !manifestError && !importing"
-          :class="{ warn: batch.decisions.get(d.file.id)?.blocked }"
+          :class="{ warn: rowsById.get(d.file.id)?.decision.blocked }"
+          data-test="delivery-source"
         >
-          {{ reasons[batch.decisions.get(d.file.id)!.reason] }}
-          <template v-if="batch.decisions.get(d.file.id)?.lines.length">
-            · {{ l('行', 'Line') }} {{ batch.decisions.get(d.file.id)!.lines.slice(0, 3).join(', ')
-            }}<span v-if="batch.decisions.get(d.file.id)!.lines.length > 3">…</span>
+          {{ reasons[rowsById.get(d.file.id)!.decision.reason] }}
+          <template v-if="rowsById.get(d.file.id)?.decision.lines.length">
+            · {{ l('行', 'Line') }} {{ rowsById.get(d.file.id)!.decision.lines.slice(0, 3).join(', ')
+            }}<span v-if="rowsById.get(d.file.id)!.decision.lines.length > 3">…</span>
           </template>
         </small>
         <div v-if="!busy && connected && !refreshing && mates.has(d.file.id)" class="verified-pair">
@@ -897,6 +973,17 @@ const refs = computed(() => ({
   font-weight: 600;
   color: var(--primary);
 }
+.back {
+  align-self: flex-start;
+  color: var(--primary);
+  background: var(--primary-soft);
+  border-color: transparent;
+}
+.missed li,
+article {
+  scroll-margin-block-start: 12px;
+}
+.missed li:focus,
 article:focus {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
