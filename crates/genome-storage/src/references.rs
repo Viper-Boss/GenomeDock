@@ -119,11 +119,14 @@ pub fn set_status(conn: &Connection, id: &str, status: ValidationStatus) -> AppR
 }
 
 /// Store contig digests and mark the reference verified, atomically.
+/// The registered source may be compressed. Keep the measured size of the
+/// indexed FASTA so consumers can budget for a local working copy.
 pub fn store_contigs(
     conn: &mut Connection,
     id: &str,
     contigs: &[ContigDigest],
     fai_path: Option<&str>,
+    fasta_bytes: u64,
 ) -> AppResult<()> {
     let tx = conn.transaction().map_err(db_err)?;
     tx.execute("DELETE FROM reference_contigs WHERE reference_id = ?1", [id])
@@ -143,8 +146,8 @@ pub fn store_contigs(
     let total: u64 = contigs.iter().map(|c| c.length).sum();
     tx.execute(
         "UPDATE reference_genomes SET seq_count = ?2, total_length = ?3, fai_path = ?4,
-            validation_status = 'verified' WHERE id = ?1",
-        params![id, contigs.len() as i64, total as i64, fai_path],
+            total_bytes = ?5, validation_status = 'verified' WHERE id = ?1",
+        params![id, contigs.len() as i64, total as i64, fai_path, fasta_bytes],
     )
     .map_err(db_err)?;
     tx.commit().map_err(db_err)
@@ -266,10 +269,14 @@ mod tests {
                 length: 10,
                 md5: "aa".into(),
             }];
-            store_contigs(c, &r.id, &contigs, Some("/r/a.fa.fai"))?;
+            store_contigs(c, &r.id, &contigs, Some("/r/a.fa.fai"), 19)?;
             let r2 = get(c, &r.id)?.unwrap();
             assert_eq!(r2.validation_status, ValidationStatus::Verified);
             assert_eq!(r2.total_length, 10);
+            assert_eq!(r2.total_bytes, 19);
+            // A failed re-verification leaves both the old size and contigs intact.
+            assert!(store_contigs(c, &r.id, &[], None, u64::MAX).is_err());
+            assert_eq!(get(c, &r.id)?.unwrap().total_bytes, 19);
             assert_eq!(super::contigs(c, &r.id)?, contigs);
             assert_eq!(count_verified(c)?, 1);
             // linked file blocks delete

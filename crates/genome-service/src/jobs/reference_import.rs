@@ -524,7 +524,7 @@ async fn import(ctx: &Ctx, id: String) -> FResult<Value> {
     let index_path = fai.to_string_lossy().to_string();
     if let Err(e) = app
         .db
-        .call(move |db| refs::store_contigs(db, &id, &rows, Some(&index_path)))
+        .call(move |db| refs::store_contigs(db, &id, &rows, Some(&index_path), size))
         .await
     {
         for ((_, dest), handle) in outputs.iter().zip(&handles) {

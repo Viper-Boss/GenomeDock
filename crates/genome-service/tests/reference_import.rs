@@ -160,6 +160,11 @@ async fn rollback_only_our_new_files_on_db_error_and_reject_stale_retry() {
     let (r, job) = references::import(&a, src).await.unwrap();
     let done = wait(&a, &job, JobState::Failed).await;
     assert_eq!(done.error_code.as_deref(), Some("INTERNAL"));
+    assert_ne!(bytes.len(), contents.len());
+    assert_eq!(
+        references::get(&a, &r.id).await.unwrap().total_bytes,
+        bytes.len() as u64
+    );
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
     a.db.with(|c| {
         c.execute_batch("DROP TRIGGER refuse").unwrap();
@@ -173,6 +178,10 @@ async fn rollback_only_our_new_files_on_db_error_and_reject_stale_retry() {
     assert_eq!(
         references::get(&a, &r.id).await.unwrap().validation_status,
         ValidationStatus::Verified
+    );
+    assert_eq!(
+        references::get(&a, &r.id).await.unwrap().total_bytes,
+        contents.len() as u64
     );
     assert_eq!(fs::read(dir.join("合成 参考.fa")).unwrap(), contents);
     assert!(dir.join("合成 参考.fa.fai").is_file());
