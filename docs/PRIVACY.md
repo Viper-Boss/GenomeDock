@@ -36,7 +36,9 @@ Batch drafts stay in the current page. Registration and submitted jobs persist. 
 
 导出收藏复查摘要时，应用重新核对授权及结果，仅导出当前筛选的全部页。授权失效或结果变化时需重新复查。打印前请检查筛选范围。
 
-文件检索和目录浏览在新界面中使用请求体传参。API 响应禁止缓存。NAS 注销成功后，支持同源跨标签通信的浏览器只发送固定的退出信号。收到信号的旧页面会清空工作区、停止待处理的请求和事件流，需在该页主动登录。该保护只在当前页面内存中生效，刷新或新开标签时仍按当前 Cookie 验证。不支持跨标签通知时依赖服务端会话失效检查。已下载文件、浏览器记录、打印件和截图无法远程撤回。
+文件检索和目录浏览在新界面中使用请求体传参。快捷搜索把文件搜索词放在发往本机或自管 NAS 的请求体中，任务匹配在当前页面完成。请勿将请求体或响应内容写入服务和反向代理日志。升级不会删除旧版产生的访问日志。API 响应禁止缓存。NAS 注销成功后，支持同源跨标签通信的浏览器只发送固定的退出信号。收到信号的旧页面会清空工作区、停止待处理的请求和事件流，需在该页主动登录。该保护只在当前页面内存中生效，刷新或新开标签时仍按当前 Cookie 验证。不支持跨标签通知时依赖服务端会话失效检查。已下载文件、浏览器记录、打印件和截图无法远程撤回。
+
+Quick search sends file queries in the request body to the local service or your NAS. Tasks are filtered locally in the page. Keep request and response bodies out of service and proxy logs. Upgrading leaves existing access logs intact.
 
 My genome uses the local service and local ClinVar snapshots. Supplier checksums stay in the panel. Jobs can continue after navigation. Explicit JSON exports include sensitive locus information in plain text. Protect the download and any synchronized copies. BED exports and printable HTML may include sensitive coordinates, alleles and annotations. Local process lists may show paths and intervals.
 
@@ -172,4 +174,8 @@ Profiles, consent timestamps, file and reference IDs, metadata fingerprints, boo
 
 GD110 内置分相表仅含公开汇总，浏览与计算只需本机或自管 NAS。大规模身高评分与九项报告的授权分开，模型文件保存在本地。运行时仅读取选定档案，结果不写入档案、九项报告或统计服务。关闭页面会丢弃显示结果，已经开始的本地计算可能仍在运行。
 
-工作台插图完全在设备绘制。快捷搜索用请求体向本机或自管 NAS 的文件接口发送搜索词，任务匹配在当前页面完成。请勿将请求体或响应内容写入服务和反向代理日志。零计数研究与原始联合分析共用本地接口，敏感性设置、汇总和推算值随导出的 PDF 一并受保护。成年身高校准表、输入年龄、性别分组与厘米估计只在当前浏览器页面处理，撤回、关闭或更换档案会清空，不写入九项报告。
+## v0.1.4 工作台与旧版日志
+
+以下是已发布 v0.1.4 的行为。开发预览中的文件搜索已改用请求体，详见上方「我的基因组」一节。
+
+工作台插图完全在设备绘制。快捷搜索仅向本机或自管 NAS 的文件与任务接口请求，搜索词可能出现在本地服务或反向代理访问日志中，请避免在日志中保存查询串。零计数研究与原始联合分析共用本地接口，敏感性设置、汇总和推算值随导出的 PDF 一并受保护。成年身高校准表、输入年龄、性别分组与厘米估计只在当前浏览器页面处理，撤回、关闭或更换档案会清空，不写入九项报告。
