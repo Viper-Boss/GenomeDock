@@ -4,7 +4,7 @@ use genome_core::{model::JobState, ErrorCode};
 use genome_service::{
     config::{AppConfig, Mode},
     files,
-    genome::personal::{handle, Request},
+    genome::personal::{handle, Request, Target},
     jobs, references, vcf, App,
 };
 use md5::{Digest, Md5};
@@ -140,6 +140,66 @@ async fn offline_locus_evidence() {
         assert_eq!(handle(&app, query(3)).await.unwrap()["reference_only"], 1);
         assert_eq!(handle(&app, query(4)).await.unwrap()["missing"], 1);
         assert_eq!(handle(&app, query(5)).await.unwrap()["records"], 0);
+
+        // The tiny custom reference matches this VCF, but its chr1 is not a human assembly.
+        // Count exact favorited alleles, excluding gene, journal and non-favorite notes.
+        let variant = |pos, reference: &str, alt: &str| Target::Variant {
+            chr: "chr1".into(),
+            pos,
+            reference: reference.into(),
+            alt: alt.into(),
+        };
+        for (target, favorite) in [
+            (variant(1, "A", "G"), true),
+            (variant(1, "A", "T"), true),
+            (variant(2, "C", "A"), false),
+            (Target::Journal, true),
+            (
+                Target::Gene {
+                    index: "synthetic".into(),
+                    chr: "chr1".into(),
+                    gid: "mock".into(),
+                    symbol: "EXAMPLE".into(),
+                    lo: 1,
+                    hi: 8,
+                },
+                true,
+            ),
+        ] {
+            handle(
+                &app,
+                Request::Save {
+                    id: id.into(),
+                    target,
+                    favorite,
+                    body: "PRIVATE_NOTE".into(),
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let picker = || Request::LocusInfo { id: id.into() };
+        assert_eq!(
+            handle(&app, picker()).await.unwrap(),
+            json!({
+                "assembly":null, "sequences":[{"chr":"chr1","length":8,"clinical":false}],
+                "saved":[{"chr":"chr1","pos":1}]
+            })
+        );
+        let info = || Request::ReviewInfo { id: id.into() };
+        let review = || Request::ReviewFavorites {
+            id: id.into(),
+            from: "a".repeat(64),
+            to: "b".repeat(64),
+        };
+        assert_eq!(
+            handle(&app, info()).await.unwrap(),
+            json!({"assembly":null,"favorite_count":2})
+        );
+        assert_eq!(
+            handle(&app, review()).await.unwrap_err().code,
+            ErrorCode::ReferenceMismatch
+        );
         handle(
             &app,
             Request::Consent {
@@ -150,6 +210,9 @@ async fn offline_locus_evidence() {
         .await
         .unwrap();
         assert_eq!(handle(&app, query(1)).await.unwrap_err().code, ErrorCode::Forbidden);
+        for req in [info(), review(), picker()] {
+            assert_eq!(handle(&app, req).await.unwrap_err().code, ErrorCode::Forbidden);
+        }
         assert_eq!(fs::read(&gz).unwrap(), before);
         assert_eq!(fs::read_to_string(&input).unwrap(), text);
     }

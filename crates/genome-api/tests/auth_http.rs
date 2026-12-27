@@ -97,6 +97,17 @@ async fn auth_and_csrf() {
         .unwrap();
     assert_eq!(send(&r, req).await.0, StatusCode::CONFLICT);
 
+    // A mistyped current password must not look like session expiry to
+    // the web client. The protected request below also checks the cookie.
+    let req = post("/api/v1/account/password")
+        .header("x-genomedock", "1")
+        .header(header::COOKIE, &session)
+        .body(Body::from(
+            r#"{"old_password":"mistyped","new_password":"not applied"}"#,
+        ))
+        .unwrap();
+    assert_eq!(send(&r, req).await.0, StatusCode::FORBIDDEN);
+
     // the session works
     let req = Request::get("/api/v1/dashboard")
         .header(header::COOKIE, &session)
@@ -105,6 +116,51 @@ async fn auth_and_csrf() {
     let (s, b, _) = send(&r, req).await;
     assert_eq!(s, StatusCode::OK, "{b}");
     assert!(b.contains("\"file_count\":0"));
+
+    // Searches and folder listing have fixed private URLs, and are still
+    // guarded by the same session, CSRF and path policy as the rest of the API.
+    for (path, body) in [
+        (
+            "/api/v1/files/search",
+            r#"{"search":"mock_A% + &","page_size":9,"page":2}"#,
+        ),
+        ("/api/v1/fs/browse", "{}"),
+    ] {
+        let make = || post(path).header("x-genomedock", "1").body(Body::from(body)).unwrap();
+        let denied = r.clone().oneshot(make()).await.unwrap();
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(denied.headers()[header::CACHE_CONTROL], "private, no-store");
+        let req = post(path)
+            .header(header::COOKIE, &session)
+            .body(Body::from(body))
+            .unwrap();
+        assert_eq!(send(&r, req).await.0, StatusCode::FORBIDDEN);
+        let mut req = make();
+        req.headers_mut().insert(header::COOKIE, session.parse().unwrap());
+        let res = r.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-store");
+        let result: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 1 << 20).await.unwrap()).unwrap();
+        if path.ends_with("search") {
+            assert_eq!(result["page_size"], 9);
+            assert_eq!(result["page"], 2);
+            assert!(!result.to_string().contains("mock_A"));
+        }
+    }
+    for (path, body) in [
+        ("/api/v1/fs/browse", serde_json::json!({"path":_tmp.path()})),
+        ("/api/v1/files/search", serde_json::json!({"search":"X".repeat(4097)})),
+    ] {
+        let req = post(path)
+            .header("x-genomedock", "1")
+            .header(header::COOKIE, &session)
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let res = r.clone().oneshot(req).await.unwrap();
+        assert!(res.status().is_client_error());
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-store");
+    }
 
     // wrong passwords are rate limited per IP
     let bad = r#"{"username":"admin","password":"nope-nope"}"#;

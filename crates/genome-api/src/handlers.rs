@@ -180,7 +180,7 @@ pub async fn change_password(
         return Err(AppError::new(ErrorCode::Conflict).into());
     };
     if !auth::verify_password(&p.old_password, &hash) {
-        return Err(AppError::new(ErrorCode::Unauthorized)
+        return Err(AppError::new(ErrorCode::Forbidden)
             .with_messages("原密码错误", "Current password is wrong")
             .into());
     }
@@ -208,7 +208,9 @@ pub async fn revoke_session(State(s): State<ApiState>, Path(prefix): Path<String
 // ----------------------------------------------------------------- files
 
 pub async fn dashboard(State(s): State<ApiState>) -> ApiResult<dashboard::Dashboard> {
-    Ok(Json(dashboard::get(&s.app).await?))
+    let mut snapshot = dashboard::get(&s.app).await?;
+    snapshot.recent_jobs.iter_mut().for_each(jobs::public_job);
+    Ok(Json(snapshot))
 }
 
 #[derive(Deserialize)]
@@ -221,7 +223,16 @@ pub struct FileListQuery {
     page_size: Option<u32>,
 }
 
+// Keep GET compatible for older clients. The UI sends names in the body
+// so that request URIs in browser and reverse-proxy logs contain no search.
+pub async fn search_files(s: State<ApiState>, Json(q): Json<FileListQuery>) -> ApiResult<files::FilePage> {
+    list_files(s, Query(q)).await
+}
+
 pub async fn list_files(State(s): State<ApiState>, Query(q): Query<FileListQuery>) -> ApiResult<files::FilePage> {
+    if q.search.as_ref().is_some_and(|v| v.len() > 4096 || v.contains('\0')) {
+        return Err(AppError::invalid("请检查搜索词", "Check the search text").into());
+    }
     let q = genome_storage::files::FileQuery {
         search: q.search,
         format: q.format,
@@ -280,6 +291,31 @@ pub async fn remove_file(State(s): State<ApiState>, Path(id): Path<String>) -> A
     ))
 }
 
+pub async fn coverage_options(State(s): State<ApiState>) -> ApiResult<Value> {
+    Ok(Json(genome_service::genome::coverage::options(&s.app).await?))
+}
+
+pub async fn coverage_contigs(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<Value> {
+    Ok(Json(genome_service::genome::coverage::contigs(&s.app, &id).await?))
+}
+
+pub async fn coverage_gaps(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+    Json(req): Json<genome_service::genome::coverage::Region>,
+) -> Result<Response, ApiError> {
+    let data = genome_service::genome::coverage::inspect(&s.app, &id, req).await?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
+}
+
+pub async fn year_review(
+    State(s): State<ApiState>,
+    Json(req): Json<dashboard::year::Request>,
+) -> Result<Response, ApiError> {
+    let data = dashboard::year::get(&s.app, req).await?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
+}
+
 pub async fn genome_window(
     State(s): State<ApiState>,
     Path(id): Path<String>,
@@ -321,6 +357,10 @@ pub async fn bind_reference(
 #[derive(Deserialize)]
 pub struct BrowseQuery {
     path: Option<String>,
+}
+
+pub async fn browse_private(s: State<ApiState>, Json(q): Json<BrowseQuery>) -> ApiResult<files::DirListing> {
+    browse(s, Query(q)).await
 }
 
 pub async fn browse(State(s): State<ApiState>, Query(q): Query<BrowseQuery>) -> ApiResult<files::DirListing> {
@@ -557,11 +597,30 @@ pub async fn delete_reference(State(s): State<ApiState>, Path(id): Path<String>)
 
 // ------------------------------------------------------------------- jobs
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstrumentPreview {
+    directory: String,
+}
+
+pub async fn preview_instrument(State(s): State<ApiState>, Json(r): Json<InstrumentPreview>) -> ApiResult<Value> {
+    Ok(Json(jobs::preview_instrument(&s.app, r.directory).await?))
+}
+
+fn job_response(mut job: genome_core::model::Job) -> Json<genome_core::model::Job> {
+    jobs::public_job(&mut job);
+    Json(job)
+}
+
+pub async fn archive_path(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<Value> {
+    Ok(Json(json!({"path":jobs::archive_path(&s.app,&id).await?})))
+}
+
 pub async fn create_job(
     State(s): State<ApiState>,
     Json(r): Json<jobs::CreateJobRequest>,
 ) -> ApiResult<genome_core::model::Job> {
-    Ok(Json(jobs::create(&s.app, r).await?))
+    Ok(job_response(jobs::create(&s.app, r).await?))
 }
 
 #[derive(Deserialize)]
@@ -572,18 +631,19 @@ pub struct JobListQuery {
 }
 
 pub async fn list_jobs(State(s): State<ApiState>, Query(q): Query<JobListQuery>) -> ApiResult<Value> {
-    let (items, total) = jobs::list(
+    let (mut items, total) = jobs::list(
         &s.app,
         q.group.as_deref().unwrap_or("all"),
         q.page.unwrap_or(1),
         q.page_size.unwrap_or(50),
     )
     .await?;
+    items.iter_mut().for_each(jobs::public_job);
     Ok(Json(json!({"items": items, "total": total})))
 }
 
 pub async fn get_job(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<genome_core::model::Job> {
-    Ok(Json(jobs::get(&s.app, &id).await?))
+    Ok(job_response(jobs::get(&s.app, &id).await?))
 }
 
 pub async fn job_events(
@@ -594,7 +654,7 @@ pub async fn job_events(
 }
 
 pub async fn cancel_job(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<genome_core::model::Job> {
-    Ok(Json(jobs::cancel(&s.app, &id).await?))
+    Ok(job_response(jobs::cancel(&s.app, &id).await?))
 }
 
 pub async fn discard_checkpoint(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<Value> {
@@ -603,7 +663,7 @@ pub async fn discard_checkpoint(State(s): State<ApiState>, Path(id): Path<String
 }
 
 pub async fn retry_job(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<genome_core::model::Job> {
-    Ok(Json(jobs::retry(&s.app, &id).await?))
+    Ok(job_response(jobs::retry(&s.app, &id).await?))
 }
 
 // -------------------------------------------------------------- downloads
@@ -897,13 +957,60 @@ pub async fn onboarding_complete(State(s): State<ApiState>, Json(d): Json<Onboar
 
 // ------------------------------------------------------------------- SSE
 
-pub async fn events(State(s): State<ApiState>) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
-    let rx = s.app.subscribe();
-    let stream = BroadcastStream::new(rx).filter_map(|r| {
-        let e = r.ok()?;
-        SseEvent::default().event(e.name()).json_data(&e).ok().map(Ok)
-    });
-    Sse::new(stream).keep_alive(KeepAlive::default())
+// Validate each NAS session again before sending an event. An idle stream
+// also closes promptly after logout, expiry or revocation in another tab.
+// No session identifier is sent to the browser. The regular reconnect must
+// pass the HTTP guard again. Desktop bearer sessions have no cookie row.
+fn event_stream(
+    rx: BroadcastStream<genome_service::events::Event>,
+    session: Option<(genome_storage::Db, String)>,
+    idle: std::time::Duration,
+) -> impl Stream<Item = Result<SseEvent, Infallible>> {
+    futures_util::stream::unfold((rx, session), move |(mut rx, session)| async move {
+        loop {
+            let next = if session.is_some() {
+                tokio::time::timeout(idle, rx.next()).await.ok()
+            } else {
+                Some(rx.next().await)
+            };
+            if let Some((db, h)) = &session {
+                let h = h.clone();
+                if !db
+                    .call(move |c| genome_storage::auth::session_active(c, &h))
+                    .await
+                    .unwrap_or(false)
+                {
+                    return None;
+                }
+            }
+            let Some(item) = next else { continue };
+            // A lagged client needs an authoritative snapshot. End the
+            // stream and let its normal reconnect trigger a refresh.
+            let mut e = item?.ok()?;
+            if let genome_service::events::Event::JobUpdated(job) = &mut e {
+                jobs::public_job(job);
+            }
+            if let Ok(event) = SseEvent::default().event(e.name()).json_data(&e) {
+                return Some((Ok(event), (rx, session)));
+            }
+        }
+    })
+}
+
+pub async fn events(State(s): State<ApiState>, req: Request) -> Result<Response, ApiError> {
+    let session = match &s.auth {
+        AuthMode::Token(_) => None,
+        AuthMode::Session => {
+            let token = session_token(&req).ok_or_else(|| AppError::new(ErrorCode::Unauthorized))?;
+            Some((s.app.db.clone(), auth::token_hash(&token)))
+        }
+    };
+    let stream = event_stream(
+        BroadcastStream::new(s.app.subscribe()),
+        session,
+        std::time::Duration::from_secs(10),
+    );
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()).into_response())
 }
 
 // ------------------------------------------------------------ tools & store
@@ -998,4 +1105,53 @@ pub async fn report_content(State(s): State<ApiState>, Path(id): Path<String>) -
         bytes,
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod event_tests {
+    use super::*;
+    use genome_service::events::Event;
+    use genome_storage::auth::{create_session, delete_session};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn session_revocation_stops_queued_events_and_idle_streams() {
+        let db = genome_storage::Db::open_in_memory().unwrap();
+        db.with(|c| create_session(c, "synthetic", "2999-01-01T00:00:00Z", None))
+            .unwrap();
+        let (tx, _) = tokio::sync::broadcast::channel(8);
+        let subscribe = || {
+            Box::pin(event_stream(
+                BroadcastStream::new(tx.subscribe()),
+                Some((db.clone(), "synthetic".into())),
+                Duration::from_millis(10),
+            ))
+        };
+        let mut lagged = subscribe();
+        for _ in 0..12 {
+            tx.send(Event::FilesChanged).unwrap();
+        }
+        assert!(lagged.next().await.is_none());
+        let mut active = subscribe();
+        let mut desktop = Box::pin(event_stream(
+            BroadcastStream::new(tx.subscribe()),
+            None,
+            Duration::from_secs(1),
+        ));
+        tx.send(Event::FilesChanged).unwrap();
+        assert!(active.next().await.is_some());
+        assert!(desktop.next().await.is_some());
+        tx.send(Event::ReferencesChanged).unwrap();
+        let mut idle = subscribe();
+        db.with(|c| delete_session(c, "synthetic")).unwrap();
+        assert!(tokio::time::timeout(Duration::from_secs(2), active.next())
+            .await
+            .unwrap()
+            .is_none());
+        assert!(tokio::time::timeout(Duration::from_secs(2), idle.next())
+            .await
+            .unwrap()
+            .is_none());
+        assert!(desktop.next().await.is_some());
+    }
 }

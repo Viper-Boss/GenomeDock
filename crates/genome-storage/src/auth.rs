@@ -52,11 +52,26 @@ pub fn create_session(conn: &Connection, token_hash: &str, expires_at: &str, ua:
     Ok(())
 }
 
+/// A long-lived subscriber must not itself count as a new user visit.
+pub fn session_active(conn: &Connection, token_hash: &str) -> AppResult<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sessions WHERE token_hash=?1 AND julianday(expires_at) > julianday('now'))",
+        [token_hash],
+        |r| r.get(0),
+    )
+    .map_err(db_err)
+}
+
 /// Returns true when the session exists and has not expired; refreshes last_seen.
 pub fn touch_session(conn: &Connection, token_hash: &str) -> AppResult<bool> {
     let t = now();
-    conn.execute("DELETE FROM sessions WHERE expires_at < ?1", [&t])
-        .map_err(db_err)?;
+    // Compare instants rather than RFC3339 strings with different fractional
+    // precision or UTC suffixes. Invalid timestamps cannot authorize access.
+    conn.execute(
+        "DELETE FROM sessions WHERE julianday(expires_at) IS NULL OR julianday(expires_at) <= julianday('now')",
+        [],
+    )
+    .map_err(db_err)?;
     let n = conn
         .execute(
             "UPDATE sessions SET last_seen = ?2 WHERE token_hash = ?1",
@@ -127,8 +142,13 @@ mod tests {
             set_admin(c, "admin", "hash1")?;
             assert!(admin_exists(c)?);
             create_session(c, "abcdef0123", "2999-01-01T00:00:00Z", Some("ua"))?;
+            assert!(session_active(c, "abcdef0123")?);
             assert!(touch_session(c, "abcdef0123")?);
+            create_session(c, "malformed", "unreadable", None)?;
+            assert!(!session_active(c, "malformed")?);
+            assert!(!touch_session(c, "malformed")?);
             create_session(c, "old", "2000-01-01T00:00:00Z", None)?;
+            assert!(!session_active(c, "old")?);
             assert!(!touch_session(c, "old")?);
             assert_eq!(list_sessions(c)?.len(), 1);
             set_admin(c, "admin", "hash2")?;

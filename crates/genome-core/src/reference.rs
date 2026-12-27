@@ -114,7 +114,13 @@ pub fn match_contigs(file: &[SequenceLine], reference: &[ContigDigest]) -> Match
     let mut rows = Vec::with_capacity(file.len());
     for sq in file {
         let (kind, r) = match &sq.md5 {
-            Some(m5) => match by_md5.get(m5.as_str()) {
+            // Several contigs may have identical sequence. Prefer an exact
+            // named match before falling back to digest-only aliases.
+            Some(m5) => match by_name
+                .get(sq.name.as_str())
+                .filter(|r| r.length == sq.length && r.md5 == *m5)
+                .or_else(|| by_md5.get(m5.as_str()))
+            {
                 Some(r) if r.length == sq.length || sq.length == 0 => (ContigMatchKind::Md5, Some(*r)),
                 Some(r) => (ContigMatchKind::Conflict, Some(*r)),
                 None => match find_name(&sq.name) {
@@ -227,6 +233,18 @@ mod tests {
             name: name.into(),
             length: len,
             md5: md5.into(),
+        }
+    }
+
+    #[test]
+    fn identical_sequences_prefer_the_exact_contig_without_relaxing_m5() {
+        let file = [sq("a", 5, Some("aa")), sq("b", 5, Some("aa"))];
+        let refs = [rc("a", 5, "aa"), rc("b", 5, "aa")];
+        let report = match_contigs(&file, &refs);
+        assert!(report.allows_cram_decode());
+        assert!(report.rows.iter().all(|s| s.reference_name.as_ref() == Some(&s.name)));
+        for changed in [sq("a", 4, Some("aa")), sq("a", 5, Some("bb")), sq("a", 5, None)] {
+            assert!(!match_contigs(&[changed], &refs).allows_cram_decode());
         }
     }
 

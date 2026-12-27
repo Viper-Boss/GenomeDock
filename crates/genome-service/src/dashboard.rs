@@ -4,6 +4,8 @@
 //! Home page aggregate. Every number here is real (zero when empty); no demo
 //! values are ever mixed in.
 
+pub mod year;
+
 use crate::App;
 use genome_core::model::{FileRecord, Job, JobState, ReferenceRecord};
 use genome_core::AppResult;

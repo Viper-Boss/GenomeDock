@@ -14,6 +14,7 @@ use genome_storage::{
 use genome_tools::ToolCommand;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+mod review;
 const PAGE: usize = 50;
 
 #[derive(Deserialize)]
@@ -74,6 +75,17 @@ pub enum Request {
         polygenic: bool,
         #[serde(default)]
         predict: bool,
+    },
+    LocusInfo {
+        id: String,
+    },
+    ReviewInfo {
+        id: String,
+    },
+    ReviewFavorites {
+        id: String,
+        from: String,
+        to: String,
     },
     Browse {
         id: String,
@@ -163,6 +175,7 @@ fn key(t: &Target) -> AppResult<String> {
     }
     serde_json::to_string(t).map_err(AppError::internal)
 }
+#[derive(PartialEq, Eq)]
 struct Binding {
     vcf: String,
     rid: String,
@@ -334,7 +347,7 @@ pub(super) struct Source {
     pub(super) sequences: Vec<genome_core::fasta::ContigDigest>,
     pub(super) assembly: Option<&'static str>,
 }
-async fn source(app: &App, id: &str, rid: &str) -> AppResult<Source> {
+async fn source(app: &App, id: &str, rid: &str) -> AppResult<(Source, HtsSnapshot)> {
     let r = references::get(app, rid).await?;
     if r.validation_status != ValidationStatus::Verified {
         return Err(mismatch());
@@ -347,6 +360,10 @@ async fn source(app: &App, id: &str, rid: &str) -> AppResult<Source> {
             "Use single-sample VCF. gVCF is unsupported.",
         ));
     }
+    if f.format != FileFormat::VcfGz || !f.bgzf {
+        return Err(AppError::invalid("需要已建索引的 BGZF VCF", "Use an indexed BGZF VCF"));
+    }
+    let snapshot = HtsSnapshot::vcf(app, Path::new(&f.path), &fasta)?;
     let (engine, path, header) = vcf_source(app, id).await?;
     single_sample(&header)?;
     let h = VcfHeader::parse(&header)?;
@@ -364,16 +381,33 @@ async fn source(app: &App, id: &str, rid: &str) -> AppResult<Source> {
             .chain_update(f.mtime.unwrap_or_default())
             .finalize()
     );
-    Ok(Source {
-        locus_format: locus_format(&header),
-        engine,
-        path,
-        fasta,
-        fingerprint,
-        sequences: seq,
-        assembly,
-    })
+    if snapshot != HtsSnapshot::vcf(app, &path, &fasta)? {
+        return Err(conflict());
+    }
+    Ok((
+        Source {
+            locus_format: locus_format(&header),
+            engine,
+            path,
+            fasta,
+            fingerprint,
+            sequences: seq,
+            assembly,
+        },
+        snapshot,
+    ))
 }
+
+// A profile fingerprint is durable, but cannot detect a changed index or a
+// same-size write within a coarse file timestamp during an active query.
+async fn revalidate(app: &App, b: &Binding, before: &HtsSnapshot) -> AppResult<Source> {
+    let (after, current) = source(app, &b.vcf, &b.rid).await?;
+    if after.fingerprint != b.fingerprint || current != *before {
+        return Err(conflict());
+    }
+    Ok(after)
+}
+
 pub async fn handle(app: &App, q: Request) -> AppResult<Value> {
     use Request::*;
     match q {
@@ -388,15 +422,29 @@ pub async fn handle(app: &App, q: Request) -> AppResult<Value> {
             }
             alias(&a)?;
             let _guard = SLOTS.try_acquire().map_err(|_| AppError::new(ErrorCode::Conflict))?;
-            let src = source(app, &vcf, &reference_id).await?;
+            let (src, _) = source(app, &vcf, &reference_id).await?;
             app.db
                 .call(move |db| {
                     let id = new_id();
                     let n = db
                         .execute(
                             "INSERT OR IGNORE INTO personal_profiles
-                     (id,alias,vcf,reference_id,fingerprint,consent_at,created_at) VALUES (?,?,?,?,?,?6,?6)",
-                            params![id, a.trim(), vcf, reference_id, src.fingerprint, now()],
+                     (id,alias,vcf,reference_id,fingerprint,consent_at,created_at)
+                     SELECT ?1,?2,?3,?4,?5,?6,?6
+                      WHERE EXISTS(SELECT 1 FROM files WHERE id=?3 AND canonical_path=?7)
+                        AND EXISTS(SELECT 1 FROM reference_genomes WHERE id=?4 AND fasta_path=?8
+                                   AND validation_status=?9)",
+                            params![
+                                id,
+                                a.trim(),
+                                vcf,
+                                reference_id,
+                                src.fingerprint,
+                                now(),
+                                src.path.to_string_lossy(),
+                                src.fasta.to_string_lossy(),
+                                ValidationStatus::Verified.as_str()
+                            ],
                         )
                         .map_err(AppError::internal)?;
                     if n != 1 {
@@ -426,22 +474,29 @@ pub async fn handle(app: &App, q: Request) -> AppResult<Value> {
         HeightPgs { ref id, .. }
         | TraitReport { ref id, .. }
         | Traits { ref id, .. }
+        | LocusInfo { ref id }
+        | ReviewInfo { ref id }
+        | ReviewFavorites { ref id, .. }
         | Open { ref id }
         | Browse { ref id, .. } => {
             let _guard = SLOTS.try_acquire().map_err(|_| AppError::new(ErrorCode::Conflict))?;
             let profile = id.clone();
             let b = app.db.call(move |db| binding(db, &profile)).await?;
-            let src = source(app, &b.vcf, &b.rid).await?;
+            let (src, snapshot) = source(app, &b.vcf, &b.rid).await?;
             if src.fingerprint != b.fingerprint {
                 return Err(conflict());
             }
             let profile = id.clone();
+            if let ReviewFavorites { from, to, .. } = q {
+                return review::handle(app, profile, b, src, snapshot, Some((from, to))).await;
+            }
+            if matches!(q, ReviewInfo { .. }) {
+                return review::handle(app, profile, b, src, snapshot, None).await;
+            }
+            let long_query = !matches!(q, LocusInfo { .. } | Open { .. });
             let result = if let HeightPgs { ref model, .. } = q {
                 let path = super::height_models::height_model_path(app, model)?;
                 let report = super::traits::height_pgs::inspect(app, &src, model, path).await?;
-                if source(app, &b.vcf, &b.rid).await?.fingerprint != b.fingerprint {
-                    return Err(conflict());
-                }
                 report
             } else if let Traits {
                 ref topic,
@@ -450,9 +505,6 @@ pub async fn handle(app: &App, q: Request) -> AppResult<Value> {
             } = q
             {
                 let report = super::traits::inspect_polygenic(app, &src, topic).await?;
-                if source(app, &b.vcf, &b.rid).await?.fingerprint != b.fingerprint {
-                    return Err(conflict());
-                }
                 report
             } else if let Traits { topic, predict, .. } = q {
                 super::traits::inspect(app, &src, &topic, predict).await?
@@ -471,17 +523,9 @@ pub async fn handle(app: &App, q: Request) -> AppResult<Value> {
                     };
                     reports.push(report);
                 }
-                if source(app, &b.vcf, &b.rid).await?.fingerprint != b.fingerprint {
-                    return Err(conflict());
-                }
                 Value::Array(reports)
             } else if let Browse { query, .. } = q {
-                let result = browse(app, src, query).await?;
-                // Revalidate the registered VCF, its index and header after the external query.
-                if source(app, &b.vcf, &b.rid).await?.fingerprint != b.fingerprint {
-                    return Err(conflict());
-                }
-                result
+                browse(app, src, query).await?
             } else {
                 let sequences = src
                     .sequences
@@ -493,19 +537,21 @@ pub async fn handle(app: &App, q: Request) -> AppResult<Value> {
                         })
                     })
                     .collect::<Vec<_>>();
-                let mut out = json!({"sequences":sequences,"reference_id":b.rid,"assembly":src.assembly});
-                out["notes"] = app
-                    .db
-                    .call({
-                        let id = profile.clone();
-                        move |db| notes(db, &id)
-                    })
-                    .await?;
-                out
+                let id = profile.clone();
+                if matches!(q, LocusInfo { .. }) {
+                    let saved = app.db.call(move |db| review::coordinates(db, &id)).await?;
+                    json!({"sequences":sequences,"assembly":src.assembly,"saved":saved})
+                } else {
+                    let notes = app.db.call(move |db| notes(db, &id)).await?;
+                    json!({"sequences":sequences,"reference_id":b.rid,"assembly":src.assembly,"notes":notes})
+                }
             };
+            if long_query {
+                revalidate(app, &b, &snapshot).await?;
+            }
             app.db
                 .call(move |db| {
-                    if binding(db, &profile)?.consent != b.consent {
+                    if binding(db, &profile)? != b {
                         return Err(conflict());
                     }
                     Ok(result)
