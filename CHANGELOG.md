@@ -1,29 +1,40 @@
 # Changelog
-## 未发布 · 个人工作台、测序归档和对话模式
+
+## 0.1.5 — 2026-12-28
+
+### AI 接管模式 / Local task chat
 
 - Keep the manual workspace as the default. Use a reversible, reduced-motion-aware transition to open a separate Chinese and English task chat. Review archive jobs and whole-genome QC, inspect the same report and explicitly save a PDF.
 - Add optional OpenAI, DeepSeek, Ollama and user-specified Chat Completions configurations. No API key is bundled or persisted. Test the connection on demand, preview fixed action labels and ask for suggested next steps without sending prompts or genome data. Full offline mode blocks all model calls.
 
-- Protect active archive jobs and offline settings by checking exclusive access to the data directory before restart recovery. Close older versions before upgrading.
+### 测序归档与副本核验 / Sequencing archives and verification
+
 - Add byte-preserving ZIP archives for FASTQ and selected instrument files, optional reference fingerprints, and short-read CRAM with a required verified FASTA and CRAI index. Check original outputs or moved copies against saved SHA-256 values.
 - Preview skipped instrument entries by reason and check space on each output volume. Review the actual single-job destination, or group up to 24 FASTQ files into 12 separate ZIP jobs.
-- Offer a first-run shortcut to packing, desktop path entry alongside the system picker and a dedicated reconnect screen that never resubmits a job.
+- Import and check local FASTA files directly during packing. Validate existing index offsets, avoid overwriting verified references and redact import task paths.
 - Review a local SHA-256 manifest, confirm up to 24 full reads at a time and stop on the first discrepancy. Open a checked FASTQ pair together for ZIP or reference-based CRAM packing.
 - Protect previous checksums on file changes, commit check results with task status, and distinguish quick check failures from completed calculations. Hide check filenames by default.
-- Inspect local coverage gaps, review individual calls and favorite variants across local ClinVar snapshots, and export an annual workspace summary.
-- Import and check local FASTA files directly during packing. Validate existing index offsets, avoid overwriting verified references and redact import task paths.
 - Export a checksum list and optional reference record. Verify ZIP or CRAM with its index in a fresh workspace, with an optional byte-for-byte check of the original FASTA.
 - Check manually extracted files against the original ZIP job or an independent record bound to a ZIP verified on the new device. Ignore extracted manifests and show the scope of each check.
 - Inspect expected output locations after an interrupted archive and recheck volume space during ZIP writes. Hide private input in JSON rejection messages.
+
+### 个人工作台与任务 / Personal workspace and jobs
+
+- Inspect local coverage gaps, review individual calls and favorite variants across local ClinVar snapshots, and export an annual workspace summary.
+- Offer a first-run shortcut to packing, desktop path entry alongside the system picker and a dedicated reconnect screen that never resubmits a job.
 - Page through task history, protect in-use files and references, recover queued work on restart, and stop live updates after session revocation.
+- Protect active archive jobs and offline settings by checking exclusive access to the data directory before restart recovery. Close older versions before upgrading.
 
-## Unreleased
-
-- Compare two QC reports on the same verified reference. Explore weighted depth or breadth changes, jump to a chromosome and export the selected metric as CSV after confirmation.
-- Scrub, undo, redo and reopen local JSON artwork drafts. Keep manual artwork settings when switching studio tabs and exclude statistics presets from drafts.
+### 基因组影室 / Genome studio
 
 - Add a local genome studio with rotatable schematic chromosomes, depth and VCF record density, gene search, favorites, regional coverage, IGV navigation and PNG/SVG export.
+- Compare two QC reports on the same verified reference. Explore weighted depth or breadth changes, jump to a chromosome and export the selected metric as CSV after confirmation.
 - Add six synthetic DNA art themes with 4K/8K PNG and looping WebP export. Optional local statistics only set a coarse visual density.
+- Scrub, undo, redo and reopen local JSON artwork drafts. Keep manual artwork settings when switching studio tabs and exclude statistics presets from drafts.
+
+### 构建 / Build
+
+- Update the desktop packaging CLI, the separate promo project and GitHub Actions for checkout, Node, pnpm and artifact transfers.
 
 ## 0.1.4 — 2026-12-27
 
