@@ -288,7 +288,8 @@ async fn offline_archive_and_cram_round_trip() {
                 Value::Null
             };
             let job = jobs::create(&f.app, req.clone()).await.unwrap();
-            let result = wait(&f.app, job, JobState::Completed).await.result.unwrap();
+            let completed = wait(&f.app, job, JobState::Completed).await;
+            let result = completed.result.unwrap();
             let hash = sha(&fs::read(&path).unwrap());
             assert_eq!(result["sha256"], hash);
             assert_eq!(result["paired"], paired);
@@ -312,6 +313,28 @@ async fn offline_archive_and_cram_round_trip() {
                     sha(&fs::read(path.with_extension("cram.crai")).unwrap())
                 );
                 check_cram(&sam, &f, &name, paired);
+                let copy = f.output.join(format!("copy-{name}"));
+                fs::copy(&path, &copy).unwrap();
+                let idx = copy.with_extension("cram.crai");
+                fs::hard_link(path.with_extension("cram.crai"), &idx).unwrap();
+                let verify = CreateJobRequest {
+                    kind: JobKind::PackVerify,
+                    verification: Some(jobs::PackVerification {
+                        source_job_id: completed.id,
+                        copy_path: Some(copy.to_string_lossy().into_owned()),
+                    }),
+                    ..Default::default()
+                };
+                assert_eq!(
+                    jobs::create(&f.app, verify.clone()).await.unwrap_err().code,
+                    ErrorCode::SameFile
+                );
+                fs::remove_file(&idx).unwrap();
+                fs::copy(path.with_extension("cram.crai"), &idx).unwrap();
+                let job = jobs::create(&f.app, verify).await.unwrap();
+                wait(&f.app, job, JobState::Completed).await;
+                fs::remove_file(copy).unwrap();
+                fs::remove_file(idx).unwrap();
             }
             assert_eq!(
                 jobs::create(&f.app, req).await.unwrap_err().code,

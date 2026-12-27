@@ -8,7 +8,7 @@
 
 use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
-use std::io::{self, BufRead};
+use std::io::{self, BufRead, Read};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ContigDigest {
@@ -17,32 +17,49 @@ pub struct ContigDigest {
     pub md5: String,
 }
 
-/// Stream a FASTA file and return one digest per sequence.
+const MAX_HEADER_BYTES: usize = 64 * 1024;
+// A valid header always fits in one chunk, including '>' and CRLF. A longer
+// header must be rejected before its tail can be mistaken for sequence data.
+const CHUNK: usize = MAX_HEADER_BYTES + 3;
+const REPORT_BYTES: u64 = 1 << 20;
+
+/// Stream a FASTA file and return one digest per sequence. Header text is
+/// limited to 64 KiB. Sequence lines may be arbitrarily long.
 ///
 /// `progress` is called periodically with the number of input bytes consumed
 /// so far; returning `false` aborts with `io::ErrorKind::Interrupted`.
 pub fn digest_fasta<R: BufRead>(mut reader: R, mut progress: impl FnMut(u64) -> bool) -> io::Result<Vec<ContigDigest>> {
     let mut out = Vec::new();
     let mut current: Option<(String, u64, Md5)> = None;
-    let mut line = Vec::with_capacity(256);
+    let mut chunk = Vec::with_capacity(CHUNK);
+    let mut line_start = true;
     let mut consumed: u64 = 0;
-    let mut next_report: u64 = 8 << 20;
-    let mut norm = Vec::with_capacity(256);
+    let mut next_report = REPORT_BYTES;
 
     loop {
-        line.clear();
-        let n = reader.read_until(b'\n', &mut line)?;
+        chunk.clear();
+        let n = reader.by_ref().take(CHUNK as u64).read_until(b'\n', &mut chunk)?;
         if n == 0 {
             break;
         }
         consumed += n as u64;
         if consumed >= next_report {
-            next_report = consumed + (8 << 20);
+            next_report = consumed + REPORT_BYTES;
             if !progress(consumed) {
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
             }
         }
-        if line.first() == Some(&b'>') {
+        let is_header = line_start && chunk.first() == Some(&b'>');
+        line_start = chunk.last() == Some(&b'\n');
+        if is_header {
+            let text = chunk[1..].strip_suffix(b"\n").unwrap_or(&chunk[1..]);
+            let text = text.strip_suffix(b"\r").unwrap_or(text);
+            if text.len() > MAX_HEADER_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "FASTA header exceeds 64 KiB",
+                ));
+            }
             if let Some((name, len, h)) = current.take() {
                 out.push(ContigDigest {
                     name,
@@ -50,7 +67,7 @@ pub fn digest_fasta<R: BufRead>(mut reader: R, mut progress: impl FnMut(u64) -> 
                     md5: hex::encode(h.finalize()),
                 });
             }
-            let header = String::from_utf8_lossy(&line[1..]);
+            let header = String::from_utf8_lossy(text);
             let name = header
                 .split(|c: char| c.is_whitespace())
                 .next()
@@ -63,7 +80,7 @@ pub fn digest_fasta<R: BufRead>(mut reader: R, mut progress: impl FnMut(u64) -> 
             continue;
         }
         let Some((_, len, h)) = current.as_mut() else {
-            if line.iter().all(|b| b.is_ascii_whitespace()) {
+            if chunk.iter().all(|b| b.is_ascii_whitespace()) {
                 continue;
             }
             return Err(io::Error::new(
@@ -71,14 +88,10 @@ pub fn digest_fasta<R: BufRead>(mut reader: R, mut progress: impl FnMut(u64) -> 
                 "sequence data before first '>' header",
             ));
         };
-        norm.clear();
-        norm.extend(
-            line.iter()
-                .filter(|&&b| (33..=126).contains(&b))
-                .map(|b| b.to_ascii_uppercase()),
-        );
-        *len += norm.len() as u64;
-        h.update(&norm);
+        chunk.retain(u8::is_ascii_graphic);
+        chunk.make_ascii_uppercase();
+        *len += chunk.len() as u64;
+        h.update(&chunk);
     }
     if let Some((name, len, h)) = current.take() {
         out.push(ContigDigest {
@@ -87,7 +100,9 @@ pub fn digest_fasta<R: BufRead>(mut reader: R, mut progress: impl FnMut(u64) -> 
             md5: hex::encode(h.finalize()),
         });
     }
-    progress(consumed);
+    if !progress(consumed) {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+    }
     Ok(out)
 }
 
@@ -130,6 +145,82 @@ mod tests {
     fn rejects_garbage() {
         assert!(digest_fasta(&b"ACGT\n>x\nA\n"[..], |_| true).is_err());
         assert!(digest_fasta(&b">\nA\n"[..], |_| true).is_err());
+    }
+
+    #[test]
+    fn unwrapped_sequence_streams_without_buffering_a_whole_contig() {
+        use std::io::BufReader;
+        let blocks = 2049;
+        let block = [b'A'; 4096];
+        let size = block.len() as u64 * blocks;
+        let source = b">chrX\n".as_slice().chain(io::repeat(b'a').take(size));
+        let mut expected = Md5::new();
+        for _ in 0..blocks {
+            expected.update(block);
+        }
+        let mut reports = Vec::new();
+        let rows = digest_fasta(BufReader::new(source), |n| {
+            reports.push(n);
+            true
+        })
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].length, size);
+        assert_eq!(rows[0].md5, hex::encode(expected.finalize()));
+        assert_eq!(reports.last(), Some(&(size + 6)));
+        assert!(reports[0] <= REPORT_BYTES + CHUNK as u64);
+        assert!(reports.windows(2).all(|w| w[1] - w[0] <= REPORT_BYTES + CHUNK as u64));
+    }
+
+    #[test]
+    fn chunk_boundaries_preserve_line_starts_and_normalisation() {
+        use std::io::BufReader;
+        let mut fa = b" \r\n>first\tinfo\r\n".to_vec();
+        fa.extend(std::iter::repeat_n(b'a', CHUNK));
+        // A '>' at a chunk boundary inside a sequence is a printable byte.
+        fa.extend_from_slice(b">c\x00\x7f\xff g\tT!~\n");
+        fa.extend(std::iter::repeat_n(b' ', CHUNK - 1));
+        fa.extend_from_slice(b"\r\n>second\n>third");
+        let mut bases = vec![b'A'; CHUNK];
+        bases.extend_from_slice(b">CGT!~");
+        for capacity in [1, 17, CHUNK, CHUNK + 1] {
+            let rows = digest_fasta(BufReader::with_capacity(capacity, fa.as_slice()), |_| true).unwrap();
+            assert_eq!(rows.len(), 3);
+            assert_eq!(rows[0].name, "first");
+            assert_eq!(rows[0].length, bases.len() as u64);
+            assert_eq!(rows[0].md5, hex::encode(Md5::digest(&bases)));
+            assert_eq!(rows[1].name, "second");
+            assert_eq!(rows[2].name, "third");
+            assert_eq!((rows[1].length, rows[2].length), (0, 0));
+        }
+    }
+
+    #[test]
+    fn bounded_header_accepts_crlf_at_limit_and_never_truncates() {
+        let header = format!(">id {}", "x".repeat(MAX_HEADER_BYTES - 3));
+        for ending in ["\r\n", "\n", ""] {
+            let valid = format!("{header}{ending}");
+            assert_eq!(digest_fasta(valid.as_bytes(), |_| true).unwrap()[0].name, "id");
+            let invalid = format!("{header}x{ending}");
+            let err = digest_fasta(invalid.as_bytes(), |_| true).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        }
+        let mut source = std::io::BufReader::new(b">id ".as_slice().chain(io::repeat(b'x').take(1 << 24)));
+        assert_eq!(
+            digest_fasta(&mut source, |_| true).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert!(!source.fill_buf().unwrap().is_empty());
+    }
+
+    #[test]
+    fn cancellation_does_not_wait_for_newline_and_applies_to_short_files() {
+        let mut source = std::io::BufReader::new(b">s\n".as_slice().chain(io::repeat(b'n').take(1 << 24)));
+        let err = digest_fasta(&mut source, |_| false).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert!(!source.fill_buf().unwrap().is_empty());
+        let err = digest_fasta(b">s\nAC".as_slice(), |_| false).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
     }
 
     #[test]

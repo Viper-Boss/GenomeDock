@@ -111,6 +111,41 @@ fn select(app: &App, path: &Path, extension: &str, bytes: &Value, digest: &Value
     })
 }
 
+/// When the original is still accessible, selecting it (or a second name
+/// pointing at the same file) does not constitute checking another copy.
+/// The digest remains usable when the original was moved or is unavailable.
+fn distinct_copy(app: &App, source: &Job, files: &[Expected]) -> AppResult<()> {
+    let main = source.output_path.as_deref().ok_or_else(invalid)?;
+    let result = source.result.as_ref().ok_or_else(invalid)?;
+    for (i, file) in files.iter().enumerate() {
+        let (original, suffix, len, hash) = if i == 0 {
+            (
+                main.to_owned(),
+                if source.kind == JobKind::ReadsCram {
+                    "cram"
+                } else {
+                    "zip"
+                },
+                "bytes",
+                "sha256",
+            )
+        } else {
+            (format!("{main}.crai"), "crai", "index_bytes", "index_sha256")
+        };
+        let original = Path::new(&original);
+        if file.stamp.path == original
+            || select(app, original, suffix, &result[len], &result[hash])
+                .is_ok_and(|other| other.stamp.handle == file.stamp.handle)
+        {
+            return Err(AppError::new(ErrorCode::SameFile).with_messages(
+                "所选文件或索引指向原输出，请选择另一份副本或复查原输出",
+                "This file or index points to the original. Choose a separate copy or check the original output.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn select_all(app: &App, source: &Job, copy: Option<&str>) -> AppResult<Vec<Expected>> {
     let path = copy.or(source.output_path.as_deref()).ok_or_else(invalid)?;
     let result = source.result.as_ref().ok_or_else(invalid)?;
@@ -135,6 +170,9 @@ fn select_all(app: &App, source: &Job, copy: Option<&str>) -> AppResult<Vec<Expe
             return Err(invalid());
         }
         all.push(idx);
+    }
+    if copy.is_some() {
+        distinct_copy(app, source, &all)?;
     }
     Ok(all)
 }
@@ -165,7 +203,10 @@ pub(crate) async fn execute(ctx: &Ctx) -> FResult<Value> {
     let id = ctx.param_str("source_job_id").ok_or_else(invalid)?;
     let source = recorded(&ctx.app, &id).await?;
     let selected = folder::source(&ctx.app, &ctx.job.id).await?;
-    let files = select_all(&ctx.app, &source, Some(&selected))?;
+    let files = select_all(&ctx.app, &source, ctx.flag("copy").then_some(selected.as_str()))?;
+    if files[0].stamp.path != Path::new(&selected) {
+        return Err(changed().into());
+    }
     ctx.set_state(JobState::Verifying, "verifying").await?;
     for (i, expected) in files.iter().enumerate() {
         ctx.check_cancel()?;
@@ -186,6 +227,9 @@ pub(crate) async fn execute(ctx: &Ctx) -> FResult<Value> {
     }
     for expected in &files {
         expected.stamp.validate(&ctx.app).map_err(clean_error)?;
+    }
+    if ctx.flag("copy") {
+        distinct_copy(&ctx.app, &source, &files)?;
     }
     ctx.check_cancel()?;
     Ok(json!({

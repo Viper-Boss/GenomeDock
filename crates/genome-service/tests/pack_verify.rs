@@ -192,6 +192,24 @@ async fn explicit_backup_in_hidden_folder_and_missing_parent() {
 }
 
 #[tokio::test]
+async fn manually_selecting_original_or_hardlink_never_counts_as_a_separate_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(tmp.path(), 2).await;
+    f.rejected(verify(&f.source_id, Some(&f.archive)), ErrorCode::SameFile)
+        .await;
+    fs::hard_link(&f.archive, &f.copy).unwrap();
+    f.rejected(verify(&f.source_id, Some(&f.copy)), ErrorCode::SameFile)
+        .await;
+    let original = jobs::create(&f.app, verify(&f.source_id, None)).await.unwrap();
+    f.checked(original, JobState::Completed, false).await;
+    fs::remove_file(&f.copy).unwrap();
+    fs::copy(&f.archive, &f.copy).unwrap();
+    let valid = jobs::create(&f.app, verify(&f.source_id, Some(&f.copy))).await.unwrap();
+    f.checked(valid, JobState::Completed, true).await;
+    f.app.stop().await;
+}
+
+#[tokio::test]
 async fn reject_unauthorized_missing_truncated_and_recursive_verification() {
     let tmp = tempfile::tempdir().unwrap();
     let f = Fixture::new(tmp.path(), 1).await;

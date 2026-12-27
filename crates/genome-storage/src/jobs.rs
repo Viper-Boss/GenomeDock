@@ -74,6 +74,46 @@ pub fn enqueue(conn: &mut Connection, n: &NewJob) -> AppResult<(Job, bool)> {
     insert_job(conn, n, true)
 }
 
+// Runs inside the same immediate transaction as the insert. A second tab
+// has its own request ID, so idempotency alone cannot reserve a large output.
+// Use canonical parents (resolved during planning) and compare names without
+// probing the filesystem or blocking on NAS I/O while the write lock is held.
+fn reserve_archive_output(tx: &Connection, n: &NewJob) -> AppResult<()> {
+    let Some(dest) = n.output_path.as_deref() else {
+        return Ok(());
+    };
+    if dest.is_empty() {
+        return Ok(());
+    }
+    let mut query = tx
+        .prepare(
+            "SELECT type, output_path FROM jobs
+          WHERE state IN ('created','validating','waiting_reference','waiting_space',
+                          'queued','running','verifying','cancel_requested','cancelling')
+          AND output_path IS NOT NULL",
+        )
+        .map_err(db_err)?;
+    let mut active = query.query([]).map_err(db_err)?;
+    while let Some(row) = active.next().map_err(db_err)? {
+        let kind: String = row.get(0).map_err(db_err)?;
+        if !n.kind.is_archive_job() && !JobKind::parse(&kind).is_some_and(JobKind::is_archive_job) {
+            continue;
+        }
+        let existing: String = row.get(1).map_err(db_err)?;
+        #[cfg(windows)]
+        let same = existing.to_lowercase() == dest.to_lowercase();
+        #[cfg(not(windows))]
+        let same = existing == dest;
+        if same {
+            return Err(AppError::new(ErrorCode::InUse).with_messages(
+                "已有任务正在处理同一输出，请查看任务中心或更换文件名",
+                "Another task is using this output. Check Jobs or choose another file name.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn insert_job(conn: &mut Connection, n: &NewJob, queue: bool) -> AppResult<(Job, bool)> {
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -91,6 +131,7 @@ fn insert_job(conn: &mut Connection, n: &NewJob, queue: bool) -> AppResult<(Job,
             return Ok((existing, false));
         }
     }
+    reserve_archive_output(&tx, n)?;
     crate::files::check_inputs(&tx, n.input_file_id.as_deref(), &n.params)?;
     if let Some(id) = n.params["checkpoint_id"].as_str() {
         // A retry can be planned before discard and reach the queue after it.
@@ -833,6 +874,73 @@ mod tests {
     }
 
     #[test]
+    fn two_connections_only_start_one_writer_and_a_terminal_job_releases_the_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("archives.db");
+        let a = Db::open(&path).unwrap();
+        let b = Db::open(&path).unwrap();
+        let mut one = nj(Some("window-1"));
+        one.kind = JobKind::InstrumentZip;
+        one.output_path = Some("/data/x/pack.zip".into());
+        let mut two = one.clone();
+        two.kind = JobKind::ReadsZip;
+        two.client_request_id = Some("window-2".into());
+        #[cfg(windows)]
+        {
+            two.output_path = Some("/data/x/PACK.zip".into());
+        }
+        let gate = std::sync::Barrier::new(2);
+        let (left, right) = std::thread::scope(|scope| {
+            let t = scope.spawn(|| {
+                gate.wait();
+                a.with(|c| enqueue(c, &one))
+            });
+            gate.wait();
+            let job = b.with(|c| enqueue(c, &two));
+            (t.join().unwrap(), job)
+        });
+        let (active, duplicate, first, other) = match (left, right) {
+            (Ok((j, true)), Err(e)) => (j, e, &one, &two),
+            (Err(e), Ok((j, true))) => (j, e, &two, &one),
+            _ => panic!("expected exactly one new archive"),
+        };
+        assert_eq!(duplicate.code, ErrorCode::InUse);
+        assert!(duplicate.detail.is_none());
+        a.with(|c| {
+            assert_eq!(list(c, "archive", 1, 10)?.1, 1);
+            let (repeat, fresh) = enqueue(c, first)?;
+            assert!(!fresh);
+            assert_eq!(repeat.id, active.id);
+            transition(c, &active.id, JobState::CancelRequested, "cancel_requested", None)?;
+            assert_eq!(enqueue(c, other).unwrap_err().code, ErrorCode::InUse);
+            transition(c, &active.id, JobState::Cancelled, "cancelled", None)?;
+            assert!(enqueue(c, other)?.1);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn cram_archive_reserves_the_destination_against_regular_conversions_in_both_orders() {
+        Db::open_in_memory()
+            .unwrap()
+            .with(|c| {
+                let mut cram = nj(None);
+                cram.output_path = Some("/data/x/out.cram".into());
+                cram.kind = JobKind::ReadsCram;
+                let mut regular = cram.clone();
+                regular.kind = JobKind::BamToCram;
+                let j = enqueue(c, &cram)?.0;
+                assert_eq!(enqueue(c, &regular).unwrap_err().code, ErrorCode::InUse);
+                transition(c, &j.id, JobState::Failed, "publish_failed", None)?;
+                enqueue(c, &regular)?;
+                assert_eq!(enqueue(c, &cram).unwrap_err().code, ErrorCode::InUse);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
     fn archive_pages_include_checks_and_are_stable_with_tied_timestamps() {
         let db = Db::open_in_memory().unwrap();
         db.with(|c| {
@@ -845,6 +953,7 @@ mod tests {
                     JobKind::InstrumentZip,
                     JobKind::PackVerify,
                 ][i % 4];
+                n.output_path = (n.kind != JobKind::PackVerify).then(|| format!("/data/x/job-{i}"));
                 ids.push(insert(c, &n)?.0.id);
                 insert(c, &nj(None))?;
             }

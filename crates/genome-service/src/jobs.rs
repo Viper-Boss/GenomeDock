@@ -983,7 +983,12 @@ pub fn kind_title(k: JobKind) -> &'static str {
 // --------------------------------------------------------------- public API
 
 pub async fn create(app: &Arc<App>, req: CreateJobRequest) -> AppResult<Job> {
-    let p = plan(app, &req).await?;
+    let p = plan(app, &req).await.map_err(|mut e| {
+        if req.kind.is_pack_task() {
+            e.detail = None;
+        }
+        e
+    })?;
     let new = NewJob {
         kind: req.kind,
         title: p.title,
@@ -2533,7 +2538,7 @@ mod tests {
         // Hold the database so the handler drops its response future
         // deterministically between handing off the insert and committing.
         app.db.with(|_| {
-            let mut submission = Box::pin(enqueue(&app, new));
+            let mut submission = std::pin::pin!(enqueue(&app, new));
             assert!(submission
                 .as_mut()
                 .poll(&mut Context::from_waker(Waker::noop()))
