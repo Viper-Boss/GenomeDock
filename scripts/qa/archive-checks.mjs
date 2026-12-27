@@ -92,7 +92,7 @@ export function archiveChecks({ page, base, api, pub, root, step }) {
     await toggle.click()
     assertHidden(await card.innerHTML(), privateNames)
     assert.equal(pathRequests, approved)
-    await exportCheck(job, output)
+    return exportCheck(job, output)
   }
   async function exportCheck(job, output) {
     step(job.kind + ' explicit sha256sum list')
@@ -100,6 +100,7 @@ export function archiveChecks({ page, base, api, pub, root, step }) {
     const tab = await page.context().newPage()
     tab.setDefaultTimeout(15000)
     const path = '/api/v1/jobs/' + job.id
+    let checksum, reference
     let paths = 0,
       downloads = 0,
       reads = 0,
@@ -137,11 +138,43 @@ export function archiveChecks({ page, base, api, pub, root, step }) {
       assert.equal(downloads, 1)
       assert.equal(errors, 0)
       assert(!(await tab.locator('#read-pack-result').innerText()).includes(basename(output)))
+      checksum = data
       await download.delete()
+      const show = tab.locator('#reference-export')
+      if (job.result.reference) {
+        step(job.kind + ' confirmed reference receipt')
+        await show.click()
+        await tab.locator('#reference-export-cancel').click()
+        assert.equal(downloads, 1)
+        assert.equal(reads, before + 1)
+        await show.click()
+        const [receipt] = await Promise.all([
+          tab.waitForEvent('download'),
+          tab.locator('#reference-export-confirm').click(),
+        ])
+        assert.equal(receipt.suggestedFilename(), 'GenomeDock-reference.json')
+        assert(receipt.url().startsWith('blob:'))
+        reference = readFileSync(await receipt.path())
+        assert(reference.length <= 2048)
+        assert.deepEqual(JSON.parse(reference.toString('utf8')), {
+          schema: 1,
+          kind: job.kind,
+          sha256: digest(output),
+          index_sha256: job.kind === 'reads_cram' ? digest(output + '.crai') : null,
+          reference: job.result.reference,
+        })
+        assertHidden(reference.toString('utf8'), privateNames)
+        assert.equal(paths, 1)
+        assert.equal(reads, before + 2)
+        assert.equal(downloads, 2)
+        assert.equal(errors, 0)
+        await receipt.delete()
+      } else assert.equal(await show.count(), 0)
     } finally {
       await tab.close()
     }
     console.log('PASS ' + job.kind + ' confirmed SHA256SUMS.txt matches output bytes and names only')
+    return { checksum, reference }
   }
   async function verify(job, output, withCopy = false) {
     const cram = job.kind === 'reads_cram'

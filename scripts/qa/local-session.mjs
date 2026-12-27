@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// One local QA session per Node process. No external services or persistent browser profile.
+// One active local QA session per Node process. No external services or persistent browser profile.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
@@ -178,6 +178,16 @@ function cleanup() {
     }
   })())
 }
+// Simulate a new device. Close the first service and browser, remove that
+// disposable workspace, then create a fresh account, database and profile.
+// The caller can transfer synthetic fixtures in memory, never a live session.
+export async function freshWorkspace() {
+  assert(root && server && browser)
+  await cleanup()
+  root = server = browser = closing = undefined
+  return workspace()
+}
+
 export async function run(label, main, stage) {
   for (const sig of ['SIGINT', 'SIGTERM'])
     process.once(sig, () => {

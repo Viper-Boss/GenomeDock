@@ -2,10 +2,9 @@
 // Node 22+. See README.md for GD_QA_* executable paths. Synthetic files only.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
-import { gzipSync } from 'node:zlib'
+import { fixtures, length } from './read-fixtures.mjs'
 import { zipEntries } from './zip-entries.mjs'
 import { archiveChecks, capture } from './archive-checks.mjs'
 import { connect, digest, required, run, workspace } from './local-session.mjs'
@@ -14,66 +13,12 @@ let stage = 'environment'
 const step = (label) => {
   stage = label
 }
-const length = 150
 function sameFile(actual, expected) {
   const a = statSync(actual, { bigint: true }),
     b = statSync(expected, { bigint: true })
   assert.equal(a.dev, b.dev)
   assert.equal(a.ino, b.ino)
 }
-const rc = (bases) =>
-  [...bases]
-    .reverse()
-    .map((c) => 'TGCA'['ACGT'.indexOf(c)])
-    .join('')
-
-function fixtures(pub) {
-  // Two unique artificial strings with the same sequence name and length.
-  // Matching by label or length alone would select the wrong digest.
-  const refs = ['Alpha', 'Beta'].map((name) => {
-    const path = join(pub, 'demo-' + name + '.fa')
-    const bases = Array.from({ length: 128 }, (_, i) =>
-      [
-        ...createHash('sha256')
-          .update(name + '-' + i)
-          .digest(),
-      ]
-        .map((n) => 'ACGT'[n % 4])
-        .join(''),
-    ).join('')
-    writeFileSync(path, '>chrDemo\n' + bases.match(/.{1,64}/g).join('\n') + '\n')
-    return {
-      name,
-      path,
-      bases,
-      m5: createHash('md5').update(bases).digest('hex'),
-      summary: { sha256: digest(path), sequence_count: 1, bases: bases.length, assembly: null },
-    }
-  })
-  const groups = refs.map((ref, i) => {
-    const paired = i === 1
-    const inputs = (paired ? [100, 400] : [100]).map((offset, j) => {
-      const seq = ref.bases.slice(offset, offset + length)
-      const qual = (j ? 'ABC' : 'IHG').repeat(50)
-      const name = paired ? 'Demo-R' + (j + 1) + '.fq.gz' : 'Demo-Single.fastq'
-      const path = join(pub, name)
-      const header = '@demo-read' + (paired ? '/' + (j + 1) : '') + ' synthetic-comment'
-      const data = [header, j ? rc(seq) : seq, '+', j ? [...qual].reverse().join('') : qual, ''].join('\n')
-      writeFileSync(path, paired ? gzipSync(data) : data)
-      const entry = 'R' + (j + 1) + '.fastq' + (paired ? '.gz' : '')
-      return {
-        path,
-        seq,
-        qual,
-        offset,
-        manifest: { entry, bytes: statSync(path).size, sha256: digest(path), reads: 1, bases: length },
-      }
-    })
-    return { ref, paired, inputs }
-  })
-  return { refs, groups }
-}
-
 function verifyZip(path, group, reference) {
   const files = group.inputs.map((item) => item.manifest)
   const expected = { schema: 1, layout: group.paired ? 'paired' : 'single', files, reference }
@@ -188,6 +133,25 @@ async function main() {
     assert(await start.isDisabled())
     assert(await get('[value=reads_zip]').isChecked())
   }
+  const keyboardPicker = async (opener) => {
+    const r1 = get('[data-test=read-first]')
+    const selected = await r1.inputValue()
+    await opener.focus()
+    await page.keyboard.press('Enter')
+    const picker = get('dialog[open]')
+    await picker.waitFor()
+    const focused = () => picker.evaluate((el) => el.contains(document.activeElement))
+    assert(await focused())
+    for (const key of ['Shift+Tab', ...Array(12).fill('Tab')]) {
+      await page.keyboard.press(key)
+      assert(await focused())
+    }
+    await get('#picker-path').focus()
+    await page.keyboard.press('Escape')
+    await picker.waitFor({ state: 'detached' })
+    await page.waitForFunction((node) => document.activeElement === node, await opener.elementHandle())
+    assert.equal(await r1.inputValue(), selected)
+  }
   step('register FASTQ from the empty library')
   await packPage()
   for (const group of groups)
@@ -210,6 +174,8 @@ async function main() {
   await get('[value=paired]').check()
   await get('[data-test=read-first]').selectOption(groups[1].inputs[0].id)
   await get('[data-test=read-second]').selectOption(groups[1].inputs[1].id)
+  step('FASTQ dialog keyboard focus and preserved selection')
+  await keyboardPicker(get('[data-test=import-reads]'))
   await get('[value=reads_cram]').check()
   await get('#pack-name').fill('Demo-Selection.cram')
   for (const [i, ref] of refs.entries()) {
@@ -217,6 +183,11 @@ async function main() {
     await get('[data-test=fasta-import]').click()
     assert(await get('[data-test=pack-reference]').isDisabled())
     assert(await start.isDisabled())
+    if (!i) {
+      step('reference dialog keyboard focus and restored trigger')
+      await keyboardPicker(get('[data-test=fasta-pick]'))
+      console.log('PASS keyboard focus inside the picker and return to the FASTQ and reference triggers')
+    }
     await get('[data-test=fasta-pick]').click()
     await get('#picker-path').fill(ref.path)
     await get('.modal .mf .primary').click()
@@ -439,6 +410,32 @@ async function main() {
   for (const name of [basename(root), 'demo-read', ...paths.map((p) => basename(p))])
     assert(!warning.includes(name))
   console.log('PASS swapped R1/R2 rejected without a success panel')
+  step('failed archive manual read-only inspection')
+  const inspection = get('#archive-inspection')
+  const look = get('#archive-inspect')
+  const show = get('#archive-show-location')
+  const planned = join(pub, 'Rejected.zip')
+  const inspectResponse = () => waitResponse('jobs/' + failedId + '/archive-inspection')
+  await inspection.waitFor()
+  assert.equal(await get('#archive-observation').count(), 0)
+  const [report] = await Promise.all([inspectResponse(), look.click()])
+  assert.equal(report.status(), 200)
+  assert.deepEqual(report.request().postDataJSON(), {})
+  const details = await report.json()
+  assert.equal(details.output_name, 'Rejected.zip')
+  sameFile(details.directory, pub)
+  assert.equal(details.output_status, 'absent')
+  assert.equal(details.index_status, null)
+  await get('#archive-observation [data-file=output][data-status=absent]').waitFor()
+  assert(!(await inspection.innerText()).includes('Rejected.zip'))
+  await show.click()
+  assert((await inspection.innerText()).includes('Rejected.zip'))
+  await get('#archive-inspect-close').click()
+  assert(!(await inspection.innerText()).includes(basename(root)))
+  assert(!readdirSync(pub).includes(basename(planned)))
+  console.log(
+    'PASS failed archive location hidden until requested and absence checked without touching the output',
+  )
   step('read-only inputs, outputs, local browser')
   assert.deepEqual(paths.map(digest), originals)
   assert(!readdirSync(pub).some((name) => name.startsWith('.reads-part-')))
