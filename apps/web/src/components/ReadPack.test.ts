@@ -636,3 +636,133 @@ it('preserves mode-specific names and selection within Convert but invalidates c
   expect(w.get<HTMLSelectElement>(pick1).element.value).toBe('f1')
   expect(w.get<HTMLInputElement>(agree).element.checked).toBe(false)
 })
+
+it('keeps a replacement import under a per-mode file limit and never guesses pairs in the ZIP list', async () => {
+  const w = render()
+  await flushPromises()
+  const open = async () => {
+    await w.get('[data-test=import-reads]').trigger('click')
+    const picker = w.getComponent(PathPicker)
+    expect(picker.props('allowedSuffixes')).toEqual(['.fq', '.fastq', '.fq.gz', '.fastq.gz'])
+    return picker
+  }
+  const one = await open()
+  expect(one.props('maxFiles')).toBe(2)
+  one.vm.$emit('close')
+  await flushPromises()
+  await w.get('#batch-mode').setValue(true)
+  expect(w.find(action).exists()).toBe(false)
+  const many = await open()
+  expect(many.props('maxFiles')).toBe(24)
+  const third = { ...raw, id: 'f3', display_name: 'late.fq', path: '/private/late.fq' }
+  const fourth = { ...gzip, id: 'f4', display_name: 'later.FASTQ.GZ', path: '/private/later.FASTQ.GZ' }
+  mocks.post.mockResolvedValueOnce({ registered: [raw, gzip, third, fourth], errors: [] })
+  many.vm.$emit('pick', ['a.fq', 'b.fq.gz', 'c.fq', 'd.FASTQ.GZ'])
+  many.vm.$emit('close')
+  await flushPromises()
+  expect(w.text()).toContain('4 files available')
+  expect(w.get<HTMLSelectElement>(pick1).element.value).toBe('')
+  expect(w.get<HTMLButtonElement>('#batch-add').element.disabled).toBe(true)
+  await w.get('[value=paired]').setValue(true)
+  expect(w.get<HTMLSelectElement>(pick2).element.value).toBe('')
+  await w.get(pick1).setValue('f3')
+  await w.get(pick2).setValue('f4')
+  await w.get(reference).setValue('r1')
+  await w.get('#pack-name').setValue('Test-one.zip')
+  await w.get('#batch-add').trigger('click')
+  await flushPromises()
+  const group = w.get('[data-test=batch-row]')
+  expect(group.text()).toContain('late.fq')
+  expect(group.text()).toContain('later.FASTQ.GZ')
+  expect(group.text()).toContain('Test-one.zip')
+  expect(group.text()).toContain('Reference')
+  expect(group.text()).not.toContain('/private/')
+  expect(w.get<HTMLSelectElement>(pick1).element.value).toBe('')
+  expect(w.get<HTMLSelectElement>(pick2).element.value).toBe('')
+  expect(w.get<HTMLSelectElement>(reference).element.value).toBe('r1')
+  expect(w.get<HTMLInputElement>('#pack-name').element.value).toBe('')
+  expect(w.get<HTMLOptionElement>(pick1 + ' option[value=f4]').element.disabled).toBe(true)
+  expect(w.get<HTMLOptionElement>(pick2 + ' option[value=f3]').element.disabled).toBe(true)
+  expect(w.get<HTMLInputElement>('[value=reads_cram]').element.disabled).toBe(true)
+  expect(w.get<HTMLInputElement>('#batch-mode').element.disabled).toBe(true)
+  await w.get('#batch-confirm').setValue(true)
+  await w.get(pick1).setValue('f1')
+  expect(w.find('#batch-editing').exists()).toBe(true)
+  expect(w.get<HTMLInputElement>('#batch-confirm').element.checked).toBe(false)
+  expect(w.get<HTMLButtonElement>('#batch-submit').element.disabled).toBe(true)
+  await w.get('[data-test=batch-remove]').trigger('click')
+  await flushPromises()
+  expect(w.get<HTMLOptionElement>(pick2 + ' option[value=f3]').element.disabled).toBe(false)
+  expect(w.get<HTMLInputElement>('#batch-mode').element.disabled).toBe(false)
+  expect(mocks.jobs).not.toHaveBeenCalled()
+  expect(mocks.push).not.toHaveBeenCalled()
+})
+
+it('rejects oversized batch payloads without sending registration or reusing a prior selection', async () => {
+  const w = render()
+  await flushPromises()
+  await w.get('#batch-mode').setValue(true)
+  await w.get('[value=single]').setValue(true)
+  await w.get(pick1).setValue('f1')
+  await w.get('[data-test=import-reads]').trigger('click')
+  const p = w.getComponent(PathPicker)
+  p.vm.$emit(
+    'pick',
+    Array.from({ length: 25 }, (_, i) => '/private/' + i + '.fq'),
+  )
+  p.vm.$emit('close')
+  await flushPromises()
+  expect(w.get<HTMLSelectElement>(pick1).element.value).toBe('')
+  expect(w.get<HTMLButtonElement>('#batch-add').element.disabled).toBe(true)
+  expect(w.text()).toContain('up to 24')
+  expect(mocks.post.mock.calls.some(([url]) => url.endsWith('/register'))).toBe(false)
+  expect(mocks.jobs).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['reads_zip', 'demo #1.zip', 'GenomeDock-archive.zip'],
+  ['reads_cram', 'demo #1.cram', 'GenomeDock-reads.cram'],
+])(
+  'warns about portable file names before creating %s and only renames on request',
+  async (mode, name, suggestion) => {
+    const w = render()
+    await flushPromises()
+    if (mode === 'reads_cram') await w.get('[value=reads_cram]').setValue(true)
+    await w.get('[value=single]').setValue(true)
+    await w.get(pick1).setValue('f1')
+    await w.get('#pack-name').setValue(name)
+    expect(w.get('[data-archive-hint]').text()).toContain('SHA256SUMS.txt')
+    expect(w.get<HTMLInputElement>('#pack-name').element.value).toBe(name)
+    await w.get('[data-archive-rename]').trigger('click')
+    expect(w.get<HTMLInputElement>('#pack-name').element.value).toBe(suggestion)
+    expect(w.find('[data-archive-hint]').exists()).toBe(false)
+    expect(mocks.jobs).not.toHaveBeenCalled()
+  },
+)
+
+it.each([
+  ['reads_zip', 'x'.repeat(196) + '.zip', 200],
+  ['reads_cram', 'x'.repeat(190) + '.cram', 195],
+  ['reads_cram', '测'.repeat(63) + 'z.cram', 195],
+] as const)('counts the index suffix at the %s UTF-8 boundary', async (mode, valid, limit) => {
+  const w = render()
+  await flushPromises()
+  if (mode === 'reads_cram') await w.get('[value=reads_cram]').setValue(true)
+  await w.get('#pack-name').setValue(valid)
+  expect(w.get('#pack-name').attributes('aria-invalid')).toBe('false')
+  await w.get('#pack-name').setValue('x' + valid)
+  expect(w.get('#pack-name').attributes('aria-invalid')).toBe('true')
+  expect(w.get('[data-test=pack-length]').text()).toContain(limit + ' UTF-8')
+  expect(w.get('[data-test=pack-length]').text().includes('.crai')).toBe(mode === 'reads_cram')
+})
+it('explains a server-side path limit without displaying a local path', async () => {
+  const w = render()
+  await flushPromises()
+  await w.get('[value=single]').setValue(true)
+  await w.get(pick1).setValue('f1')
+  mocks.jobs.mockRejectedValueOnce({ body: { code: 'PATH_TOO_LONG', detail: '/private/hidden' } })
+  await w.get(action).trigger('click')
+  await flushPromises()
+  expect(w.text()).toContain('shorter local output')
+  expect(w.text()).not.toContain('/private')
+})

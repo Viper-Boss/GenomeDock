@@ -78,6 +78,8 @@ it('previews the seven known types only on demand, accepts explicit consent and 
   await flushPromises()
   expect(mock.post).toHaveBeenCalledExactlyOnceWith(previewURL, { directory: input }, expect.any(AbortSignal))
   expect(w.get(preview).findAll('li')).toHaveLength(7)
+  expect(w.get(preview).text()).toContain('hidden entries')
+  expect(w.get(preview).text()).toContain('All names of a hard-linked file are skipped')
   expect(
     w
       .get(preview)
@@ -108,6 +110,32 @@ it('previews the seven known types only on demand, accepts explicit consent and 
     client_request_id: 'ticket',
   })
   expect(mock.push).toHaveBeenCalledExactlyOnceWith('/jobs?id=job')
+})
+it('keeps nonportable but valid archive names available, with explicit opt-in for renaming', async () => {
+  i18n.global.locale.value = 'zh-CN'
+  const w = await setup()
+  expect(w.get(preview).text()).toContain('硬链接')
+  expect(w.find('[data-archive-hint]').exists()).toBe(false)
+  const original = '合成 #1.zip'
+  await w.get(name).setValue(original)
+  expect(w.get('[data-archive-hint]').text()).toContain('SHA256SUMS.txt')
+  expect(w.text()).not.toContain(original)
+  expect(w.get<HTMLInputElement>(name).element.value).toBe(original)
+  await w.get(confirm).setValue(true)
+  expect(w.get<HTMLButtonElement>(start).element.disabled).toBe(false)
+  await w.get('[data-archive-rename]').trigger('click')
+  expect(w.get<HTMLInputElement>(name).element.value).toBe('GenomeDock-archive.zip')
+  expect(w.get<HTMLInputElement>(destination).element.value).toBe(output)
+  expect(w.get<HTMLInputElement>(confirm).element.checked).toBe(false)
+  expect(w.find('[data-archive-hint]').exists()).toBe(false)
+  expect(mock.post).toHaveBeenCalledTimes(1)
+  await w.get(name).setValue(original)
+  await w.get(confirm).setValue(true)
+  await w.get(start).trigger('click')
+  expect(mock.post).toHaveBeenLastCalledWith(
+    '/api/v1/jobs',
+    expect.objectContaining({ output_name: original, output_dir: output }),
+  )
 })
 it('drops late results after cancellation, edits and unmount', async () => {
   const w = render()
@@ -286,4 +314,16 @@ it('retains the preview after a filename collision, blocks double submit and rej
   expect(w.get<HTMLInputElement>(confirm).element.checked).toBe(false)
   expect(w.get<HTMLInputElement>(confirm).element.disabled).toBe(true)
   expect(w.get<HTMLButtonElement>(start).element.disabled).toBe(true)
+})
+
+it('requests a shorter output when Windows rejects a very deep folder', async () => {
+  const w = await setup()
+  mock.post.mockRejectedValueOnce({ body: { code: 'PATH_TOO_LONG', detail: 'secret-path' } })
+  await w.get(confirm).setValue(true)
+  await w.get(start).trigger('click')
+  await flushPromises()
+  expect(w.text()).toContain('shorter local output')
+  expect(w.text()).not.toContain('secret-path')
+  expect(w.find(preview).exists()).toBe(true)
+  expect(w.get<HTMLInputElement>(confirm).element.checked).toBe(false)
 })

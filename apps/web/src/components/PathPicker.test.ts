@@ -138,3 +138,236 @@ it('keeps native single file filters and folder cancellation separate from NAS b
   expect(folder.emitted('close')).toHaveLength(1)
   expect(mocks.post).not.toHaveBeenCalled()
 })
+
+const reads = {
+  maxFiles: 2,
+  filterExt: ['fq', 'fastq', 'gz'],
+  allowedSuffixes: ['.fastq', '.fastq.gz', 'fq', 'fq.gz'],
+}
+const good = [entry('Read 1.FASTQ.GZ'), entry('Read 2.fq.gz'), entry('Third.fastq')]
+const bad = [entry('other.bam.gz'), entry('hidden.vcf.gz'), entry('fastq.gz.txt')]
+const clear = '[data-picker-clear]'
+const retry = '[data-picker-retry]'
+const warning = '[data-picker-limit]'
+
+it('never silently picks a partial discovery, and allows choosing a subset after a clear', async () => {
+  const entries = [...good, ...bad]
+  mocks.post.mockResolvedValueOnce({ ...listing, entries }).mockResolvedValueOnce(entries)
+  const w = mountPicker(reads)
+  await flushPromises()
+  const rows = w.findAll('.entry')
+  expect(rows[0].attributes('aria-disabled')).toBe('false')
+  expect(rows[3].attributes('aria-disabled')).toBe('true')
+  await rows[3].trigger('keydown.enter')
+  expect(w.get(confirm).attributes('disabled')).toBeDefined()
+  await w.get(discover).trigger('click')
+  await flushPromises()
+  const boxes = w.findAll('input[type=checkbox]')
+  expect(boxes).toHaveLength(3)
+  expect(w.findAll('input:checked')).toHaveLength(0)
+  expect(w.get('.mf ' + warning).text()).toContain('未自动勾选')
+  await w.get(manual).trigger('keydown.enter')
+  expect(w.emitted('pick')).toBeUndefined()
+  for (const box of boxes) await box.setValue(true)
+  expect(w.get(warning).text()).toContain('最多选择 2')
+  expect(w.get(confirm).attributes('disabled')).toBeDefined()
+  await w.get(clear).trigger('click')
+  expect(w.findAll('input:checked')).toHaveLength(0)
+  expect(w.find(warning).exists()).toBe(false)
+  await boxes[0].setValue(true)
+  await boxes[2].setValue(true)
+  await w.get(confirm).trigger('click')
+  expect(w.emitted('pick')).toEqual([[[good[0].path, good[2].path]]])
+})
+
+it.each(['/', '\\'])(
+  'displays discoverable names and their distinct relative directories using %s',
+  async (sep) => {
+    const root = sep === '/' ? '/test/long folder/' : 'D:\\test\\long folder'
+    const name = 'sample.subset.01.Read.001.FASTQ.gz'
+    const entries = ['A', 'B', ''].map((folder) => ({
+      ...entry(name),
+      path: [root.replace(/[\\/]$/, ''), folder, name].filter(Boolean).join(sep),
+    }))
+    mocks.post
+      .mockResolvedValueOnce({ ...listing, path: root, entries: [entries[2]] })
+      .mockResolvedValueOnce(entries)
+    const w = mount(PathPicker, { props: reads, global: { plugins: [i18n] }, attachTo: document.body })
+    await flushPromises()
+    expect(w.get('.entry .identity').text()).toBe(name)
+    await w.get(discover).trigger('click')
+    await flushPromises()
+    const rows = w.findAll('.entry .identity')
+    expect(rows.map((row) => row.get('bdi').text())).toEqual([name, name, name])
+    expect(rows.map((row) => (row.find('.muted').exists() ? row.get('.muted').text() : ''))).toEqual([
+      'A',
+      'B',
+      '',
+    ])
+    expect(w.get('.list').text()).not.toContain(root)
+    await w.get(clear).trigger('click')
+    expect(document.activeElement).toBe(w.get('.entry input').element)
+    await w.findAll('.entry input')[1].setValue(true)
+    await w.get(confirm).trigger('click')
+    expect(w.emitted('pick')).toEqual([[[entries[1].path]]])
+  },
+)
+
+it('shows resolved destinations for aliases and never selects an incompatible target automatically', async () => {
+  const alias = { ...good[0], path: dir + '/actual.fq.gz' }
+  mocks.post.mockResolvedValueOnce(listing).mockResolvedValueOnce([alias, { ...good[1], path: bad[0].path }])
+  const w = mountPicker(reads)
+  await flushPromises()
+  await w.get(discover).trigger('click')
+  await flushPromises()
+  expect(w.findAll('.entry')).toHaveLength(1)
+  expect(w.get('.entry .identity').text()).toContain(alias.path)
+  await w.get(confirm).trigger('click')
+  expect(w.emitted('pick')).toEqual([[[alias.path]]])
+})
+
+it('guards mixed manual, keyboard and cross-folder selections even after a limit change', async () => {
+  const folder = { ...entry('next'), is_dir: true }
+  mocks.post.mockResolvedValueOnce({ ...listing, entries: [good[0], folder] })
+  mocks.post.mockResolvedValueOnce({ ...listing, path: folder.path, entries: [good[1], good[2]] })
+  const w = mountPicker(reads)
+  await flushPromises()
+  await w.get('.entry').trigger('keydown.space')
+  await w.findAll('.entry')[1].trigger('keydown.enter')
+  await flushPromises()
+  await w.get('.entry').trigger('keydown.enter')
+  await w.findAll('.entry')[1].trigger('click')
+  expect(w.get(warning).text()).toContain('超限')
+  await w.get(manual).trigger('keydown.enter')
+  expect(w.emitted('pick')).toBeUndefined()
+  await w.findAll('.entry')[1].trigger('click')
+  await w.get(manual).setValue('/private/extra.fq.gz')
+  expect(w.get(confirm).attributes('disabled')).toBeDefined()
+  await w.get(manual).trigger('keydown.enter')
+  expect(w.emitted('pick')).toBeUndefined()
+  await w.get(clear).trigger('click')
+  expect(w.get<HTMLInputElement>(manual).element.value).toBe('')
+  await w.get(manual).setValue('/private/other.vcf.gz')
+  expect(w.get('[role=alert]').text()).toContain('.fastq.gz')
+  expect(w.get('[role=alert]').text()).not.toContain('private')
+  await w.get(manual).trigger('keydown.enter')
+  expect(w.emitted('pick')).toBeUndefined()
+  await w.get(manual).setValue('/new.fq')
+  await w.get('.entry').trigger('click')
+  await w.setProps({ maxFiles: 1 })
+  await w.get(manual).trigger('keydown.enter')
+  expect(w.emitted('pick')).toBeUndefined()
+  await w.get('.entry').trigger('click')
+  await w.get(manual).trigger('keydown.enter', { isComposing: true })
+  expect(w.emitted('pick')).toBeUndefined()
+  await w.get(manual).trigger('keydown.enter')
+  expect(w.emitted('pick')).toEqual([[['/new.fq']]])
+  expect(w.emitted('close')).toHaveLength(1)
+})
+
+it('applies precise discovery filters before deciding whether to select automatically', async () => {
+  mocks.post.mockResolvedValueOnce(listing).mockResolvedValueOnce([...bad, ...good.slice(0, 2)])
+  const w = mountPicker(reads)
+  await flushPromises()
+  await w.get(discover).trigger('click')
+  await flushPromises()
+  expect(w.find(warning).exists()).toBe(false)
+  expect(w.findAll('input:checked')).toHaveLength(2)
+  await w.get(confirm).trigger('click')
+  expect(w.emitted('pick')).toEqual([[[good[0].path, good[1].path]]])
+})
+
+it('keeps directory mode independent of file restrictions and never submits after cancellation', async () => {
+  mocks.post.mockResolvedValueOnce(listing)
+  const folder = mountPicker({ ...reads, mode: 'dir' })
+  await flushPromises()
+  await folder.get(manual).setValue('/chosen/folder')
+  await folder.get(confirm).trigger('click')
+  expect(folder.emitted('pick')).toEqual([[['/chosen/folder']]])
+  mocks.post.mockResolvedValueOnce({ ...listing, entries: good })
+  const files = mountPicker(reads)
+  await flushPromises()
+  for (const item of files.findAll('.entry')) await item.trigger('keydown.enter')
+  await files.get('dialog').trigger('keydown', { key: 'Escape' })
+  expect(files.emitted('close')).toHaveLength(1)
+  expect(files.emitted('pick')).toBeUndefined()
+})
+
+it('rejects over-limit checks on desktop even if the limit changed while choosing', async () => {
+  mocks.isTauri.mockReturnValue(true)
+  let resolve!: (paths: string[]) => void
+  mocks.pickFiles.mockReturnValueOnce(new Promise((done) => (resolve = done)))
+  const w = mountPicker(reads)
+  await w.setProps({ maxFiles: 1 })
+  resolve(good.slice(0, 2).map((e) => e.path))
+  await flushPromises()
+  expect(w.get(warning).text()).toContain('1 个文件')
+  expect(w.emitted('pick')).toBeUndefined()
+  await w.setProps({ maxFiles: 0 })
+  expect(w.get(warning).text()).not.toContain('null')
+  mocks.pickFiles.mockResolvedValueOnce([])
+  await w.get(retry).trigger('click')
+  await flushPromises()
+  expect(w.emitted('pick')).toEqual([[[]]])
+  expect(w.emitted('close')).toHaveLength(1)
+})
+
+it('explains desktop rejection and retries the entire native selection without NAS calls', async () => {
+  mocks.isTauri.mockReturnValue(true)
+  i18n.global.locale.value = 'en'
+  mocks.pickFiles
+    .mockResolvedValueOnce(good.map((e) => e.path))
+    .mockResolvedValueOnce([good[0].path, bad[0].path])
+    .mockRejectedValueOnce(new Error('/private/failed'))
+    .mockResolvedValueOnce([good[1].path])
+  const w = mountPicker(reads)
+  await flushPromises()
+  expect(w.get(warning).text()).toContain('at most 2')
+  expect(w.text()).not.toContain('private')
+  expect(w.emitted('pick')).toBeUndefined()
+  expect(w.emitted('close')).toBeUndefined()
+  await w.get(retry).trigger('click')
+  await flushPromises()
+  expect(w.get('[role=alert]').text()).toContain('.fq.gz')
+  await w.get(retry).trigger('click')
+  await flushPromises()
+  expect(w.get('[role=alert]').text()).toContain('Try again')
+  expect(w.text()).not.toContain('private')
+  expect(w.emitted('pick')).toBeUndefined()
+  await w.get(retry).trigger('click')
+  await flushPromises()
+  expect(mocks.pickFiles).toHaveBeenLastCalledWith(true, [{ name: 'Genome', extensions: reads.filterExt }])
+  expect(w.emitted('pick')).toEqual([[[good[1].path]]])
+  expect(w.emitted('close')).toHaveLength(1)
+  expect(mocks.post).not.toHaveBeenCalled()
+})
+
+it('keeps cancel accessible after an over-limit desktop choice and ignores late native responses', async () => {
+  mocks.isTauri.mockReturnValue(true)
+  mocks.pickFiles.mockResolvedValueOnce(good.map((e) => e.path))
+  const w = mountPicker(reads)
+  await flushPromises()
+  expect(w.get(warning).text()).toContain('超限')
+  await w.get('.mf button').trigger('click')
+  expect(w.emitted('pick')).toBeUndefined()
+  expect(w.emitted('close')).toHaveLength(1)
+  let resolve!: (paths: string[]) => void
+  mocks.pickFiles.mockReturnValueOnce(new Promise((done) => (resolve = done)))
+  const late = mountPicker(reads)
+  late.unmount()
+  resolve([good[0].path])
+  await flushPromises()
+  expect(late.emitted('pick')).toBeUndefined()
+  expect(late.emitted('close')).toBeUndefined()
+})
+
+it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+  'ignores non-positive or invalid limits %s',
+  async (maxFiles) => {
+    mocks.isTauri.mockReturnValue(true)
+    mocks.pickFiles.mockResolvedValueOnce(good.map((e) => e.path))
+    const w = mountPicker({ maxFiles })
+    await flushPromises()
+    expect(w.emitted('pick')).toEqual([[good.map((e) => e.path)]])
+  },
+)

@@ -21,6 +21,7 @@ import { bytes, num } from '../utils/format'
 import PathPicker from './PathPicker.vue'
 import PackPaths from './PackPaths.vue'
 import PackReference from './PackReference.vue'
+import ArchiveNameHint from './ArchiveNameHint.vue'
 
 type Preview = {
   files: number
@@ -234,6 +235,9 @@ async function submit() {
       case 'DISK_SPACE_LOW':
         problem.value = 'space'
         break
+      case 'PATH_TOO_LONG':
+        problem.value = 'length'
+        break
       case 'PATH_FORBIDDEN':
         problem.value = 'denied'
         break
@@ -260,6 +264,10 @@ const message = computed(() => {
       return en.value
         ? 'Another task is using this output. Check Jobs or choose a different output name.'
         : '同一输出已有任务在处理。请到任务中心查看进度，或更换输出文件名。'
+    case 'length':
+      return en.value
+        ? 'Choose a shorter local output path or file name.'
+        : '请缩短本地输出目录路径或文件名。'
     case 'denied':
       return en.value ? 'Choose authorized folders and check access.' : '请选择已授权的目录，检查读写权限。'
     case 'space':
@@ -376,6 +384,13 @@ const message = computed(() => {
                 <dd>{{ bytes(preview.bytes) }}</dd>
               </div>
             </dl>
+            <p class="small muted">
+              {{
+                en
+                  ? 'The scan skips hidden entries, links and unsupported formats. All names of a hard-linked file are skipped. Each skipped folder counts once.'
+                  : '来源目录中的隐藏项、链接和不支持的格式会跳过。存在硬链接的文件，其所有名称都会跳过。每个跳过的目录只计 1 项。'
+              }}
+            </p>
             <ul v-if="preview.files" class="formats">
               <li v-for="row in counts" :key="row.format">
                 <b>.{{ row.format }}</b>
@@ -470,6 +485,12 @@ const message = computed(() => {
           <small v-if="invalidName" role="alert" class="bad">{{
             en ? 'Use a file name ending in .zip without a directory.' : '仅填写文件名，使用小写 .zip 后缀。'
           }}</small>
+          <ArchiveNameHint
+            :name="name.trim() || 'instrument.zip'"
+            :directory="output"
+            :cram="false"
+            @choose="name = $event"
+          />
         </div>
         <div class="field">
           <div class="row wrap">

@@ -6,6 +6,8 @@ import { useRouter } from 'vue-router'
 import {
   ArrowRight,
   Check,
+  ListPlus,
+  Layers,
   Dna,
   FileArchive,
   FileText,
@@ -25,6 +27,10 @@ import { useApp } from '../stores/app'
 import { useLive } from '../stores/live'
 import { bytes, num } from '../utils/format'
 import PathPicker from './PathPicker.vue'
+import ReadBatch from './ReadBatch.vue'
+import ReadBatchGuard from './ReadBatchGuard.vue'
+import { MAX_READ_BATCH, type ReadBatchDraft } from './readBatch'
+import ArchiveNameHint from './ArchiveNameHint.vue'
 import PackPaths from './PackPaths.vue'
 import PackReference from './PackReference.vue'
 
@@ -75,6 +81,48 @@ const consent = ref(false)
 const pairChecked = ref(false)
 const busy = ref(false)
 const errorCode = ref('')
+// The ordinary single archive and CRAM forms keep their own submit path.
+// No background pairing, no queue requests until the list is confirmed.
+const batchMode = ref(false)
+const batch = ref<InstanceType<typeof ReadBatch>>()
+const batchHeading = ref<HTMLElement>()
+const batchSending = ref(false)
+const batchPending = ref(false)
+const batchCandidates = ref<FileRecord[]>([])
+const maxInputs = MAX_READ_BATCH * 2
+const added = ref(false)
+const inList = (file: FileRecord) => !!batchMode.value && !!batch.value?.usedIds.has(file.id)
+function leaveList() {
+  batchMode.value = false
+  batchSending.value = false
+  batchPending.value = false
+  batchCandidates.value = []
+  added.value = false
+  names.value.reads_zip = ''
+  clearInputs()
+}
+function afterAdd() {
+  clearInputs()
+  names.value.reads_zip = ''
+  consent.value = false
+  added.value = true
+}
+function openList() {
+  batchHeading.value?.focus({ preventScroll: true })
+  batchHeading.value?.scrollIntoView?.({ block: 'start', inline: 'nearest' })
+}
+function switchList() {
+  if (batchPending.value || batchSending.value || busy.value || registering.value) return
+  if (batchMode.value) leaveList()
+  else batchMode.value = true
+}
+watch([first, second], () => {
+  if (first.value || second.value) added.value = false
+})
+watch(cram, (value) => {
+  if (value && batchMode.value) leaveList()
+})
+
 let requestKey = ''
 let alive = true
 let visible = true
@@ -125,7 +173,8 @@ const cramCompatible = (r: ReferenceRecord) =>
 const invalidReference = computed(() => cram.value && !!reference.value && !cramCompatible(reference.value))
 const options = computed(() => {
   const selected = [first.value, second.value].filter((f): f is FileRecord => !!f)
-  return [...new Map([...matches.value, ...selected].map((f) => [f.id, f])).values()]
+  const latest = batchMode.value && !term.value.trim() ? batchCandidates.value : []
+  return [...new Map([...latest, ...matches.value, ...selected].map((f) => [f.id, f])).values()]
 })
 // Distinguish identical file names without exposing paths by default. Include only
 // enough parent directories to disambiguate when explicitly requested.
@@ -167,6 +216,7 @@ function fileLabel(f: FileRecord) {
 function choose(e: Event, slot: 'first' | 'second') {
   if (registering.value) return
   const file = options.value.find((f) => f.id === (e.target as HTMLSelectElement).value) ?? null
+  if (file && inList(file)) return
   if (slot === 'first') first.value = file
   else second.value = file
   stale.value = false
@@ -219,7 +269,19 @@ async function register(paths: string[]) {
   clearInputs()
   consent.value = false
   const cleared = en.value ? 'Previous file selection cleared. ' : '已清空原文件选择。'
-  if (paths.length > 2 || paths.some((path) => !/\.(?:fastq|fq)(?:\.gz)?$/i.test(path))) {
+  const multi = batchMode.value && !cram.value
+  if (
+    paths.length > (multi ? maxInputs : 2) ||
+    paths.some((path) => !/\.(?:fastq|fq)(?:\.gz)?$/i.test(path))
+  ) {
+    if (multi) {
+      importNote.value =
+        cleared +
+        (en.value
+          ? 'Choose up to 24 FASTQ/FQ files, optionally gzipped.'
+          : '每次最多选择 24 份 FASTQ、FQ 或其 .gz 文件。')
+      return
+    }
     importNote.value =
       cleared +
       (en.value
@@ -237,7 +299,14 @@ async function register(paths: string[]) {
     const available = [...new Map(data.registered.filter(usable).map((file) => [file.id, file])).values()]
     const count = available.length
     const skipped = paths.length - count
-    if (count === 1 && paths.length === 1 && !data.errors.length) {
+    if (multi) {
+      // A selection in batch mode never infers layout, sample, mate or order.
+      batchCandidates.value = available
+      added.value = false
+      importNote.value = en.value
+        ? `${count} files available. ${skipped} unavailable or repeated. Assign each group manually.`
+        : `可用 ${count} 份，重复或不可用 ${skipped} 份。请手动选择每组的文件。`
+    } else if (count === 1 && paths.length === 1 && !data.errors.length) {
       first.value = available[0]
       importNote.value = en.value
         ? 'New file selected. Check the layout below.'
@@ -360,7 +429,7 @@ const complete = computed(
 const total = computed(() => selected.value.reduce((sum, f) => sum + f.byte_size, 0))
 const estimate = computed(() => {
   if (!complete.value) return null
-  if (!cram.value) return Math.ceil(total.value * 1.02) + 16 * 1024 ** 2
+  if (!cram.value) return total.value + Math.ceil(total.value / 50) + 16 * 1024 ** 2
   if (!reference.value || invalidReference.value) return null
   return (
     selected.value.reduce((sum, f) => sum + f.byte_size * (f.format === 'fastq_gz' ? 16 : 4), 0) +
@@ -377,13 +446,16 @@ const defaultName = computed(
 )
 const name = computed(() => names.value[mode.value].trim())
 const outputName = computed(() => name.value || defaultName.value)
+// The backend caps each leaf at 200 UTF-8 bytes, including the index suffix.
+const nameLimit = computed(() => (cram.value ? 195 : 200))
+const tooLong = computed(() => new TextEncoder().encode(outputName.value).length > nameLimit.value)
 const invalidName = computed(() => {
   const v = outputName.value
   return (
     !v.endsWith(suffix.value) ||
     v.includes('##idx##') ||
     v.length <= suffix.value.length ||
-    new TextEncoder().encode(v).length > 200 ||
+    tooLong.value ||
     /^-|[\\/:*?"<>|\x00-\x1f\x7f-\x9f]|^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(v)
   )
 })
@@ -410,6 +482,17 @@ watch(
     errorCode.value = ''
   },
 )
+const rowDraft = computed<ReadBatchDraft | null>(() => {
+  if (!batchMode.value || cram.value || !ready.value || !first.value || estimate.value === null) return null
+  return {
+    first: first.value,
+    second: paired.value ? second.value : null,
+    directory: directory.value.trim(),
+    reference: reference.value ?? null,
+    outputName: outputName.value,
+    estimate: estimate.value,
+  }
+})
 const failure = computed(() => {
   switch (errorCode.value) {
     case 'IN_USE':
@@ -423,6 +506,10 @@ const failure = computed(() => {
         : '输入文件或参考已变动，请核对文件库后重新选择。'
     case 'OUTPUT_EXISTS':
       return en.value ? 'That output exists. Choose a new name.' : '输出文件已存在，请换一个名称。'
+    case 'PATH_TOO_LONG':
+      return en.value
+        ? 'Choose a shorter local output path or file name.'
+        : '请缩短本地输出目录路径或文件名。'
     case 'PATH_FORBIDDEN':
       return en.value ? 'Choose an authorized output folder.' : '请选择已授权的输出目录。'
     case 'DISK_SPACE_LOW':
@@ -448,7 +535,7 @@ const failure = computed(() => {
   }
 })
 async function start() {
-  if (!ready.value || !first.value) return
+  if (batchMode.value || !ready.value || !first.value) return
   busy.value = true
   errorCode.value = ''
   requestKey ||= requestId()
@@ -492,7 +579,13 @@ async function start() {
         </span>
       </label>
       <label class="card choice" :class="{ chosen: cram }">
-        <input v-model="mode" name="read-mode" type="radio" value="reads_cram" />
+        <input
+          v-model="mode"
+          name="read-mode"
+          type="radio"
+          value="reads_cram"
+          :disabled="batchPending || batchSending || (batchMode && registering)"
+        />
         <Dna :size="24" aria-hidden="true" />
         <span>
           <b>{{ en ? 'Align & compress · CRAM' : '参考压缩 · CRAM' }}</b>
@@ -504,7 +597,8 @@ async function start() {
         </span>
       </label>
     </div>
-    <div class="pack-grid">
+    <fieldset class="pack-grid" :disabled="batchSending">
+      <legend class="sr">{{ en ? 'Choose inputs and output' : '选择输入和输出' }}</legend>
       <section class="card stack inputs">
         <div class="row wrap">
           <h2><span>1</span>{{ en ? 'Your sequencing files' : '选择测序文件' }}</h2>
@@ -517,6 +611,35 @@ async function start() {
             @click="importing = true"
           >
             <FolderOpen :size="15" />{{ en ? 'Import FASTQ' : '导入 FASTQ' }}
+          </button>
+        </div>
+        <div v-if="!cram" class="batch-entry" :class="{ enabled: batchMode }">
+          <label>
+            <Layers :size="17" aria-hidden="true" />
+            <span>{{ en ? 'Multiple groups · one ZIP each' : '多组归档 · 每组一个 ZIP' }}</span>
+            <input
+              type="checkbox"
+              id="batch-mode"
+              :checked="batchMode"
+              :disabled="batchPending || batchSending || registering"
+              @change="switchList"
+            />
+          </label>
+          <p v-if="batchMode" class="small">
+            {{
+              en
+                ? 'Register up to 24 files at once. Add each group below. Confirm the list to queue jobs.'
+                : '一次可登记 24 份文件。逐组选择单端或双端，加入清单后统一确认。'
+            }}
+          </p>
+          <button
+            v-if="batchMode && batchPending"
+            id="batch-next"
+            type="button"
+            class="btn sm"
+            @click="openList"
+          >
+            {{ en ? 'Review or clear list' : '查看或清空清单' }} <ArrowRight :size="14" aria-hidden="true" />
           </button>
         </div>
         <p v-if="importNote || registering" class="notice small" role="status">
@@ -560,15 +683,19 @@ async function start() {
               : '没有找到可用文件，请检查名称或先导入文件。'
           }}
         </p>
-        <p v-else-if="!matches.length && !first && !second" class="notice small" role="status">
+        <p v-else-if="!options.length && !first && !second" class="notice small" role="status">
           {{
             app.auth?.mode === 'server'
               ? en
                 ? 'No FASTQ registered here. Use Import FASTQ to select files in an authorized folder on the server. This does not upload files from your device.'
                 : '暂无可用的 FASTQ。点击“导入 FASTQ”选择 NAS 或服务器的已授权目录中的文件，不会从当前设备上传。'
               : en
-                ? 'Use Import FASTQ to register one file or a pair. Originals stay in place.'
-                : '点击“导入 FASTQ”登记一份文件或一对文件，原件会留在原位置。'
+                ? batchMode
+                  ? 'Import FASTQ files, then select the files for each ZIP.'
+                  : 'Use Import FASTQ to register one file or a pair. Originals stay in place.'
+                : batchMode
+                  ? '点击“导入 FASTQ”登记文件，再逐组选择。'
+                  : '点击“导入 FASTQ”登记一份文件或一对文件，原件会留在原位置。'
           }}
         </p>
         <p v-if="limited" class="small muted">
@@ -608,8 +735,13 @@ async function start() {
               @change="choose($event, 'first')"
             >
               <option value="">{{ t('convert.chooseFile') }}</option>
-              <option v-for="item in options" :key="item.id" :value="item.id" :disabled="same(item, second)">
-                {{ fileLabel(item) }}
+              <option
+                v-for="item in options"
+                :key="item.id"
+                :value="item.id"
+                :disabled="same(item, second) || inList(item)"
+              >
+                {{ inList(item) ? (en ? 'In list · ' : '已加入 · ') : '' }}{{ fileLabel(item) }}
               </option>
             </select>
             <small v-if="first && (duplicates.has(first.id) || first.display_name.length > 28)">{{
@@ -626,8 +758,13 @@ async function start() {
               @change="choose($event, 'second')"
             >
               <option value="">{{ t('convert.chooseFile') }}</option>
-              <option v-for="item in options" :key="item.id" :value="item.id" :disabled="same(item, first)">
-                {{ fileLabel(item) }}
+              <option
+                v-for="item in options"
+                :key="item.id"
+                :value="item.id"
+                :disabled="same(item, first) || inList(item)"
+              >
+                {{ inList(item) ? (en ? 'In list · ' : '已加入 · ') : '' }}{{ fileLabel(item) }}
               </option>
             </select>
             <small v-if="second && (duplicates.has(second.id) || second.display_name.length > 28)">{{
@@ -825,7 +962,15 @@ async function start() {
               class="input grow"
               autocomplete="off"
               spellcheck="false"
-              :placeholder="en ? 'Default folder or input folder' : '默认目录或输入目录'"
+              :placeholder="
+                batchMode
+                  ? en
+                    ? 'R1 folder for each group'
+                    : '每组的首份文件所在目录'
+                  : en
+                    ? 'Default folder or input folder'
+                    : '默认目录或输入目录'
+              "
             />
             <button
               type="button"
@@ -837,6 +982,11 @@ async function start() {
             </button>
           </div>
         </div>
+        <small v-if="batchMode && !directory.trim()" class="muted">{{
+          en
+            ? 'For a list, an empty folder uses each first input’s folder, even when a global output folder is set.'
+            : '多组模式留空时，分别保存到每组首份文件的目录，不使用全局输出目录。'
+        }}</small>
         <label class="field"
           >{{ t('convert.outName') }}
           <input
@@ -848,7 +998,16 @@ async function start() {
             :placeholder="defaultName"
             :aria-invalid="invalidName"
           />
-          <small v-if="invalidName" class="bad" role="alert"
+          <small v-if="tooLong" class="bad" data-test="pack-length" role="alert"
+            >{{
+              en
+                ? `Use at most ${nameLimit} UTF-8 bytes including the extension.`
+                : `文件名连同后缀最多 ${nameLimit} 个 UTF-8 字节。`
+            }}<template v-if="cram">{{
+              en ? ' Allow 5 more bytes for .crai.' : '需为索引后缀 .crai 另留 5 个字节。'
+            }}</template></small
+          >
+          <small v-else-if="invalidName" class="bad" role="alert"
             >{{
               en ? 'Use a valid file name without a path, ending in' : '请输入合法文件名，不含路径，后缀使用'
             }}
@@ -864,6 +1023,13 @@ async function start() {
                 : '使用 .zip 后缀，留空自动命名。'
           }}</small>
         </label>
+        <ArchiveNameHint
+          v-if="!invalidName"
+          :name="outputName"
+          :directory="directory.trim() || (batchMode && first ? folder(first) : '')"
+          :cram="cram"
+          @choose="names[mode] = $event"
+        />
         <label v-if="cram" class="row"
           >{{ t('convert.threads') }} <span class="spacer" /><select
             class="select"
@@ -906,6 +1072,24 @@ async function start() {
           {{ failure }} <router-link to="/jobs">{{ en ? 'Jobs' : '任务中心' }}</router-link>
         </p>
         <button
+          v-if="batchMode"
+          class="btn primary block start"
+          type="button"
+          id="batch-add"
+          :disabled="!batch?.canAdd"
+          @click="batch?.add()"
+        >
+          <ListPlus :size="16" aria-hidden="true" />{{ en ? 'Add group to list' : '将这组加入清单' }}
+        </button>
+        <p v-if="batchMode && added && batchPending" class="small" role="status">
+          {{
+            en
+              ? 'Group added. Choose more reads or review the list below.'
+              : '已加入清单。可继续选文件，或在下方核对并提交。'
+          }}
+        </p>
+        <button
+          v-if="!batchMode"
           type="button"
           class="btn primary block start"
           data-test="pack-start"
@@ -932,14 +1116,43 @@ async function start() {
           }}</small
         >
       </section>
+    </fieldset>
+    <div v-if="batchMode" ref="batchHeading" tabindex="-1" class="batch-area">
+      <ReadBatch
+        ref="batch"
+        :draft="rowDraft"
+        :disabled="
+          busy ||
+          importing ||
+          registering ||
+          picking ||
+          choosingReference ||
+          checking ||
+          loadingRefs ||
+          initialLoading
+        "
+        :editing="!!(first || second)"
+        @added="afterAdd"
+        @pending="batchPending = $event"
+        @submitting="batchSending = $event"
+      />
+      <ReadBatchGuard :pending="batchPending" :sending="batchSending" @discard="leaveList" />
     </div>
     <PathPicker
       v-if="importing"
       mode="files"
       :multiple="true"
+      :max-files="batchMode ? maxInputs : 2"
+      :allowed-suffixes="['.fq', '.fastq', '.fq.gz', '.fastq.gz']"
       :filter-ext="['fq', 'fastq', 'gz']"
       :title="
-        en ? 'Choose 1 or 2 FASTQ / FQ files (.gz supported)' : '请选择 1 或 2 份 FASTQ / FQ 文件（支持 .gz）'
+        batchMode
+          ? en
+            ? 'Register up to 24 FASTQ / FQ files (.gz supported)'
+            : '最多登记 24 份 FASTQ / FQ 文件（支持 .gz）'
+          : en
+            ? 'Choose 1 or 2 FASTQ / FQ files (.gz supported)'
+            : '请选择 1 或 2 份 FASTQ / FQ 文件（支持 .gz）'
       "
       @pick="register"
       @close="importing = false"
@@ -971,6 +1184,51 @@ fieldset {
   display: grid;
   gap: 16px;
   overflow-wrap: anywhere;
+}
+.batch-entry {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 8px;
+  background: var(--surface-2);
+}
+.batch-entry.enabled {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+.batch-entry label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  cursor: pointer;
+  font-size: 13px;
+}
+.batch-entry svg {
+  color: var(--primary);
+}
+.batch-entry input {
+  flex: 0 0 17px;
+  height: 17px;
+  margin-left: auto;
+}
+.batch-entry p {
+  line-height: 1.6;
+  margin: 0;
+  color: var(--text-2);
+}
+.batch-entry .btn {
+  justify-self: start;
+}
+.batch-entry:focus-within,
+.batch-area:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
+}
+.batch-area {
+  min-width: 0;
+  scroll-margin-top: 84px;
 }
 .packing svg {
   flex-shrink: 0;
