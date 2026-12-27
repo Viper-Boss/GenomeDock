@@ -42,12 +42,12 @@ pub(super) fn list(parent: &File, _: &Path, mut push: impl FnMut(OsString) -> Ap
     Ok(())
 }
 
-pub(super) fn kind(parent: &File, _: &Path, name: &str) -> AppResult<Option<bool>> {
+pub(super) fn kind(parent: &File, _: &Path, name: &str) -> AppResult<EntryKind> {
     let info = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| changed())?;
     match FileType::from_raw_mode(info.st_mode) {
-        FileType::Directory => Ok(Some(true)),
-        FileType::RegularFile if info.st_nlink == 1 => Ok(Some(false)),
-        _ => Ok(None),
+        FileType::Directory => Ok(EntryKind::Directory),
+        FileType::RegularFile if info.st_nlink == 1 => Ok(EntryKind::File),
+        _ => Ok(EntryKind::LinkOrSpecial),
     }
 }
 

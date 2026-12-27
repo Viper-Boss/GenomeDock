@@ -80,6 +80,7 @@ it('previews the seven known types only on demand, accepts explicit consent and 
   expect(w.get(preview).findAll('li')).toHaveLength(7)
   expect(w.get(preview).text()).toContain('hidden entries')
   expect(w.get(preview).text()).toContain('All names of a hard-linked file are skipped')
+  expect(w.find('.omissions').exists()).toBe(false)
   expect(
     w
       .get(preview)
@@ -249,13 +250,53 @@ it('identifies an active target and requires another confirmation without rescan
   expect(w.find(preview).exists()).toBe(true)
   expect(w.get<HTMLInputElement>(confirm).element.checked).toBe(false)
 })
+const skipped = { hidden: 2, links_or_special: 0, unsupported: 1, excluded: 0 }
+it('shows only nonzero fixed labels in both languages and clears the breakdown on rescan', async () => {
+  mock.post.mockResolvedValueOnce({ ...summary, skip_reasons: skipped })
+  const w = await setup()
+  expect(w.findAll('.reasons dt').map(el => el.text())).toEqual(['Hidden or system', 'Unsupported formats'])
+  expect(w.findAll('.reasons dd').map(el => el.text())).toEqual(['2', '1'])
+  expect(w.get('.omissions').text()).toContain('Skipped folders were not opened')
+  expect(w.get('.omissions').text()).toContain('not a full inventory')
+  expect(w.text()).not.toContain(input)
+  expect(w.html()).not.toContain(fingerprint)
+  await w.get(confirm).setValue(true)
+  i18n.global.locale.value = 'zh-CN'
+  mock.post.mockResolvedValueOnce({
+    ...summary,
+    skip_reasons: { hidden: 0, links_or_special: 1, unsupported: 0, excluded: 2 },
+  })
+  await w.get(scan).trigger('submit')
+  await flushPromises()
+  expect(w.findAll('.reasons dt').map(el => el.text())).toEqual(['链接或特殊项', '授权策略排除'])
+  expect(w.get('.omissions').text()).toContain('不是完整清单')
+  expect(w.get<HTMLInputElement>(confirm).element.checked).toBe(false)
+  await w.get(source).setValue(input + '2')
+  expect(w.find('.omissions').exists()).toBe(false)
+})
+it('hides a zero-count breakdown without claiming a complete backup', async () => {
+  mock.post.mockResolvedValueOnce({
+    ...summary, skipped: 0, skip_reasons: { ...skipped, hidden: 0, unsupported: 0 },
+  })
+  const w = await setup()
+  expect(w.get(preview).text()).toContain('Skipped')
+  expect(w.find('.omissions').exists()).toBe(false)
+  expect(w.text()).toContain('not a complete run backup')
+})
 it('does not archive an empty preview', async () => {
   mock.post.mockResolvedValueOnce({ ...summary, files: 0, bytes: 0, formats: {} })
   const w = await setup()
   expect(w.get(preview).text()).toContain('No supported files')
   expect(w.get<HTMLInputElement>(confirm).element.disabled).toBe(true)
 })
-it.each([{ fingerprint: 'missing' }, { formats: { 'secret.bam': 8 } }, { files: 20 }, { skipped: -1 }])(
+it.each([
+  { fingerprint: 'missing' }, { formats: { 'secret.bam': 8 } }, { files: 20 }, { skipped: -1 },
+  { skip_reasons: null }, { skip_reasons: [] }, { skip_reasons: { hidden: 3 } },
+  { skip_reasons: { ...skipped, hidden: 4 } },
+  { skip_reasons: { ...skipped, hidden: 4, unsupported: -1 } },
+  { skip_reasons: { ...skipped, hidden: 1.5, unsupported: 1.5 } },
+  { skip_reasons: { ...skipped, 'secret.bam': 0 } },
+])(
   'fails closed for malformed summaries %#',
   async (bad) => {
     mock.post.mockResolvedValueOnce({ ...summary, ...bad })

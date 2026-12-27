@@ -163,12 +163,17 @@ async function main() {
       files: inputs.size,
       bytes: size,
       skipped: 3,
+      skip_reasons: { hidden: 2, links_or_special: 0, unsupported: 1, excluded: 0 },
       formats,
       fingerprint: data.fingerprint,
       estimated_output_bytes: size + Math.ceil(size / 50) + 1024 * inputs.size + 16 * 1024 ** 2,
     })
     await summary.waitFor()
     assert.deepEqual((await summary.locator('dd').allTextContents()).slice(0, 2), [String(inputs.size), '3'])
+    assert.deepEqual(await summary.locator('.reasons dt').allTextContents(), ['隐藏或系统项', '不支持的格式'])
+    assert.deepEqual(await summary.locator('.reasons dd').allTextContents(), ['2', '1'])
+    assert((await summary.innerText()).includes('内部文件未计数'))
+    assert(!privateText(await summary.innerText()))
     assert.equal(await summary.locator('.formats li').count(), Object.keys(formats).length)
     assert(!(await form.innerText()).includes(data.fingerprint))
     assert(!(await confirm.isChecked()) && (await start.isDisabled()))

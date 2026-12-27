@@ -87,12 +87,16 @@ pub(super) fn list(_: &File, path: &Path, mut push: impl FnMut(OsString) -> AppR
     Ok(())
 }
 
-pub(super) fn kind(_: &File, path: &Path, _: &str) -> AppResult<Option<bool>> {
+pub(super) fn kind(_: &File, path: &Path, _: &str) -> AppResult<EntryKind> {
     let meta = fs::symlink_metadata(path).map_err(|_| changed())?;
-    if meta.file_attributes() & (HIDDEN_OR_SYSTEM | REPARSE_POINT) != 0 || !(meta.is_dir() || meta.is_file()) {
-        Ok(None)
+    if meta.file_attributes() & HIDDEN_OR_SYSTEM != 0 {
+        Ok(EntryKind::Hidden)
+    } else if meta.file_attributes() & REPARSE_POINT != 0 || !(meta.is_dir() || meta.is_file()) {
+        Ok(EntryKind::LinkOrSpecial)
+    } else if meta.is_dir() {
+        Ok(EntryKind::Directory)
     } else {
-        Ok(Some(meta.is_dir()))
+        Ok(EntryKind::File)
     }
 }
 

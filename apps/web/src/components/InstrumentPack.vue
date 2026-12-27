@@ -25,10 +25,19 @@ import ArchiveNameHint from './ArchiveNameHint.vue'
 import ArchiveSpace from './ArchiveSpace.vue'
 import { recordedFastaBytes, type ArchiveSpaceItem } from './archiveSpace'
 
+const skipLabels = {
+  hidden: ['隐藏或系统项', 'Hidden or system'],
+  links_or_special: ['链接或特殊项', 'Links or special items'],
+  unsupported: ['不支持的格式', 'Unsupported formats'],
+  excluded: ['授权策略排除', 'Excluded by policy'],
+}
+type SkipKey = keyof typeof skipLabels
+const skipKeys = Object.keys(skipLabels) as SkipKey[]
 type Preview = {
   files: number
   bytes: number
   skipped: number
+  skip_reasons?: Record<SkipKey, number>
   formats: Record<string, number>
   fingerprint: string
   estimated_output_bytes: number
@@ -61,6 +70,12 @@ let controller: AbortController | undefined
 const counts = computed(() =>
   formats.map((format) => ({ format, n: preview.value?.formats[format] ?? 0 })).filter((row) => row.n > 0),
 )
+const omitted = computed(() => {
+  const reasons = preview.value?.skip_reasons
+  return reasons ? skipKeys.filter(key => reasons[key] > 0).map(key => ({
+    key, label: skipLabels[key][en.value ? 1 : 0], n: reasons[key],
+  })) : []
+})
 
 function valid(data: Preview) {
   if (
@@ -73,6 +88,14 @@ function valid(data: Preview) {
   )
     return false
   const rows = Object.entries(data.formats)
+  const reasons = data.skip_reasons
+  // Old services return a total only. Never render keys supplied by a server.
+  if (reasons !== undefined && (
+    !reasons || typeof reasons !== 'object' || Array.isArray(reasons) ||
+    Object.keys(reasons).length !== skipKeys.length ||
+    !skipKeys.every(key => Object.prototype.hasOwnProperty.call(reasons, key) && Number.isSafeInteger(reasons[key]) && reasons[key] >= 0) ||
+    skipKeys.reduce((sum, key) => sum + reasons[key], 0) !== data.skipped
+  )) return false
   return (
     [data.files, data.bytes, data.skipped, data.estimated_output_bytes].every(
       (n) => Number.isSafeInteger(n) && n >= 0,
@@ -396,7 +419,23 @@ const message = computed(() => {
                 <dd>{{ bytes(preview.bytes) }}</dd>
               </div>
             </dl>
-            <p class="small muted">
+            <div v-if="omitted.length" class="omissions">
+              <strong>{{ en ? 'Skipped in this preview' : '本次预览跳过的项目' }}</strong>
+              <dl class="reasons">
+                <div v-for="row in omitted" :key="row.key">
+                  <dt>{{ row.label }}</dt>
+                  <dd>{{ num(row.n) }}</dd>
+                </div>
+              </dl>
+              <p>
+                {{ en
+                  ? 'Each entry counts once. Skipped folders were not opened. These preview counts are not a full inventory.'
+                  : '每项只计一次。跳过的目录未展开，内部文件未计数。以上是预览时的分类，不是完整清单。'
+                }}
+                {{ en ? 'All names of a hard-linked file are skipped.' : '硬链接文件的所有名称都会跳过。' }}
+              </p>
+            </div>
+            <p v-else class="small muted">
               {{
                 en
                   ? 'The scan skips hidden entries, links and unsupported formats. All names of a hard-linked file are skipped. Each skipped folder counts once.'
@@ -427,8 +466,8 @@ const message = computed(() => {
         <p class="notice warn small">
           {{
             en
-              ? 'Other file types are excluded. This ZIP is not a complete run backup. Keep the source directory.'
-              : '其他格式不会打包，不能用作完整运行备份。请保留原始目录。'
+              ? 'Other file types are excluded. This ZIP is not a complete run backup. Keep the source directory and back up other important files separately.'
+              : '其他格式不会打包，不能用作完整运行备份。请保留原始目录，另行备份其他重要文件。'
           }}
         </p>
         <details class="small muted">
@@ -711,6 +750,30 @@ small {
   background: var(--primary-soft);
   color: var(--primary);
 }
+.omissions {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  font-size: 13px;
+  border-radius: 11px;
+  background: var(--warning-soft);
+}
+.reasons {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.reasons div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: var(--card);
+}
+.reasons dt { font-size: 13px; }
+.reasons dd { font-size: 14px; }
 dt {
   font-size: 12px;
   color: var(--text-2);
@@ -791,6 +854,7 @@ summary:focus-visible,
   }
 }
 @media (max-width: 630px) {
+  .reasons { grid-template-columns: minmax(0, 1fr); }
   .badge,
   .arrow {
     display: none;

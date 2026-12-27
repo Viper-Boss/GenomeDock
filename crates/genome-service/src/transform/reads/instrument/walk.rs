@@ -13,6 +13,14 @@ mod platform;
 #[path = "windows.rs"]
 mod platform;
 
+enum EntryKind {
+    File,
+    Directory,
+    #[cfg(windows)]
+    Hidden,
+    LinkOrSpecial,
+}
+
 #[cfg(unix)]
 pub(in crate::transform::reads) fn pin_directory(path: &Path) -> AppResult<File> {
     platform::root(path)
@@ -29,7 +37,7 @@ pub(in crate::transform::reads) fn open_fixed(root: &Path, name: &str) -> AppRes
     let dir = platform::root(root)?;
     let before = platform::stamp(&dir, true)?.ok_or_else(denied)?;
     let path = root.join(name);
-    if platform::kind(&dir, &path, name)? != Some(false) {
+    if !matches!(platform::kind(&dir, &path, name)?, EntryKind::File) {
         return Err(denied());
     }
     let file = platform::child(&dir, &path, name, false)?;
@@ -134,20 +142,29 @@ impl<F: FnMut(&Item, &mut File) -> AppResult<()>> Walk<'_, F> {
         let mut keys = HashSet::new();
         for raw in children {
             check(self.token)?;
-            let skip = &mut self.inventory.summary.skipped;
+            let reasons = &mut self.inventory.summary.skip_reasons;
             if raw.as_encoded_bytes().starts_with(b".") {
-                *skip += 1;
+                reasons.hidden += 1;
                 continue;
             }
             let name = raw.to_str().ok_or_else(invalid)?;
             let child = path.join(&raw);
-            let Some(is_dir) = platform::kind(dir, &child, name)? else {
-                *skip += 1;
-                continue;
+            let is_dir = match platform::kind(dir, &child, name)? {
+                EntryKind::Directory => true,
+                EntryKind::File => false,
+                #[cfg(windows)]
+                EntryKind::Hidden => {
+                    reasons.hidden += 1;
+                    continue;
+                }
+                EntryKind::LinkOrSpecial => {
+                    reasons.links_or_special += 1;
+                    continue;
+                }
             };
             let ext = format(name);
             if !is_dir && ext.is_none() {
-                *skip += 1;
+                reasons.unsupported += 1;
                 continue;
             }
             portable(name)?;
@@ -159,12 +176,12 @@ impl<F: FnMut(&Item, &mut File) -> AppResult<()>> Walk<'_, F> {
                 return Err(invalid());
             }
             if self.policy.check_resolved(&child).is_err() {
-                *skip += 1;
+                reasons.excluded += 1;
                 continue;
             }
             #[cfg(windows)]
             if platform::excluded(self.policy, &child) {
-                *skip += 1;
+                reasons.excluded += 1;
                 continue;
             }
             let mut file = platform::child(dir, &child, name, is_dir)?;
@@ -173,7 +190,7 @@ impl<F: FnMut(&Item, &mut File) -> AppResult<()>> Walk<'_, F> {
                 continue;
             }
             let Some(stamp) = platform::stamp(&file, false)? else {
-                *skip += 1;
+                reasons.links_or_special += 1;
                 continue;
             };
             if stamp.volume != self.volume {
@@ -266,6 +283,7 @@ pub(super) fn scan(
                 files: 0,
                 bytes: 0,
                 skipped: 0,
+                skip_reasons: SkipReasons::default(),
                 formats: BTreeMap::new(),
                 fingerprint: String::new(),
                 estimated_output_bytes: 0,
@@ -277,9 +295,31 @@ pub(super) fn scan(
     walk.visit(&root_file, root, "", 0)?;
     check(token)?;
     let summary = &mut walk.inventory.summary;
+    // Preserve existing fingerprints: only the total is part of the snapshot.
+    let counts = &summary.skip_reasons;
+    summary.skipped = counts.hidden + counts.links_or_special + counts.unsupported + counts.excluded;
     walk.fingerprint.update(summary.skipped.to_le_bytes());
     summary.fingerprint = hex::encode(walk.fingerprint.finalize());
     summary.estimated_output_bytes =
         summary.bytes + summary.bytes.div_ceil(50) + summary.files * 1024 + MAX_MANIFEST as u64;
     Ok(walk.inventory)
+}
+
+#[test]
+fn skipped_entries_still_use_only_the_total_in_the_original_fingerprint() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = genome_core::paths::canonical(tmp.path()).unwrap().join("run");
+    fs::create_dir_all(root.join(".omitted")).unwrap();
+    fs::write(root.join(".omitted/private.bcl"), b"ignored").unwrap();
+    fs::write(root.join("notes.txt"), b"ignored").unwrap();
+    let policy = PathPolicy::new(vec![root.clone()], false);
+    let plan = preview(&policy, &root, &CancellationToken::new()).unwrap();
+    assert_eq!((plan.files, plan.skipped), (0, 2));
+    assert_eq!((plan.skip_reasons.hidden, plan.skip_reasons.unsupported), (1, 1));
+    let dir = platform::root(&root).unwrap();
+    let mut old = Sha256::new();
+    old.update(b"D\0");
+    platform::stamp(&dir, true).unwrap().unwrap().update(&mut old);
+    old.update(2u64.to_le_bytes());
+    assert_eq!(plan.fingerprint, hex::encode(old.finalize()));
 }

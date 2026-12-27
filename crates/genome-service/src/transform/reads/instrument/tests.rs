@@ -220,14 +220,22 @@ fn archives_only_allowed_opaque_files_and_relative_paths() {
     }
     let plan = f.preview();
     assert_eq!((plan.files, plan.bytes, plan.skipped), (7, 7 * bytes.len() as u64, 7));
+    assert_eq!(
+        json!(plan.skip_reasons),
+        json!({"hidden":2,"links_or_special":0,"unsupported":4,"excluded":1})
+    );
     assert_eq!(plan.formats.get("bcl.gz"), Some(&1));
     let safe = serde_json::to_string(&plan).unwrap();
     assert!(!safe.contains("私人") && !safe.contains("测试") && !safe.contains("L001"));
+    for marker in ["hidden.bcl", "README", "identifiers", "secret.bcl", "run.exe"] {
+        assert!(!safe.contains(marker));
+    }
     let saved = f.archive(&plan).unwrap();
     assert_eq!(plan.fingerprint, saved.fingerprint);
     let mut archive = ZipArchive::new(File::open(&f.dest).unwrap()).unwrap();
     assert_eq!(archive.len(), 8);
     let manifest: Value = serde_json::from_reader(archive.by_name("manifest.json").unwrap()).unwrap();
+    assert!(manifest.get("skip_reasons").is_none());
     assert!(!manifest.to_string().contains("测试"));
     let sha = hex::encode(Sha256::digest(&bytes));
     for i in 0..7 {
@@ -303,7 +311,13 @@ fn excludes_hard_links_and_rejects_unapproved_roots() {
     let other = f.root.parent().unwrap().join("other");
     fs::write(&other, b"other").unwrap();
     match fs::hard_link(&other, f.root.join("alias.pod5")) {
-        Ok(()) => assert_eq!(f.preview().files, 0),
+        Ok(()) => {
+            let plan = f.preview();
+            assert_eq!(
+                (plan.files, plan.skipped, plan.skip_reasons.links_or_special),
+                (0, 1, 1)
+            );
+        }
         Err(e)
             if matches!(
                 e.kind(),
@@ -383,7 +397,8 @@ fn symlinks_and_special_files_are_ignored_and_case_collisions_rejected() {
     symlink(outside, f.root.join("other")).unwrap();
     symlink(outside.join("missing"), f.root.join("secret.bcl")).unwrap();
     let _socket = UnixListener::bind(f.root.join("test.bcl")).unwrap();
-    assert_eq!(f.preview().skipped, 3);
+    let plan = f.preview();
+    assert_eq!((plan.skipped, plan.skip_reasons.links_or_special), (3, 3));
     fs::write(f.root.join("X.bcl"), b"x").unwrap();
     fs::write(f.root.join("x.bcl"), b"y").unwrap();
     if fs::read_dir(&f.root).unwrap().count() == 5 {
@@ -415,6 +430,7 @@ fn mixed_case_parent_resolves_without_widening_the_policy() {
     let plan = preview(&policy, &alias, &token).unwrap();
     assert_eq!(plan.fingerprint, preview(&policy, &real, &token).unwrap().fingerprint);
     assert_eq!((plan.files, plan.skipped), (1, 1));
+    assert_eq!(plan.skip_reasons.excluded, 1);
     assert!(checked_root(&policy, &alias.join("DONOTINCLUDE")).is_err());
     assert!(checked_root(&policy, f.root.parent().unwrap()).is_err());
     policy.roots.push(f.root.parent().unwrap().to_owned());
@@ -465,7 +481,8 @@ fn windows_hidden_attribute_and_reparse_points_are_excluded() {
         .attributes(0x2)
         .open(hidden)
         .unwrap();
-    assert_eq!(f.preview().skipped, 1);
+    let plan = f.preview();
+    assert_eq!((plan.skipped, plan.skip_reasons.hidden), (1, 1));
     assert_eq!(f.preview().files, 0);
     let sibling = f.root.parent().unwrap().join("other");
     fs::create_dir(&sibling).unwrap();
@@ -474,6 +491,7 @@ fn windows_hidden_attribute_and_reparse_points_are_excluded() {
         Ok(()) => {
             let plan = f.preview();
             assert_eq!((plan.skipped, plan.files), (2, 0));
+            assert_eq!((plan.skip_reasons.hidden, plan.skip_reasons.links_or_special), (1, 1));
             assert!(checked_root(&f.policy, &f.root.join("link")).is_err());
         }
         Err(e)

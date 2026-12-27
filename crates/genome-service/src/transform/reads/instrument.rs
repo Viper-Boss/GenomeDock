@@ -37,9 +37,20 @@ pub(crate) struct Preview {
     pub files: u64,
     pub bytes: u64,
     pub skipped: u64,
+    skip_reasons: SkipReasons,
     pub formats: BTreeMap<String, u64>,
     pub fingerprint: String,
     pub estimated_output_bytes: u64,
+}
+
+// First exclusion encountered during this scan. A skipped directory is
+// counted once, without examining its contents or recording its name.
+#[derive(Clone, Debug, Default, Serialize)]
+struct SkipReasons {
+    hidden: u64,
+    links_or_special: u64,
+    unsupported: u64,
+    excluded: u64,
 }
 
 fn invalid() -> AppError {
