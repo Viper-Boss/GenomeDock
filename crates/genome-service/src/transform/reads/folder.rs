@@ -71,7 +71,7 @@ pub(crate) async fn prepare(app: &App, req: &CreateJobRequest, params: &mut Valu
         .filter(|s| !s.is_empty())
         .unwrap_or("instrument.zip");
     validate_file_name(name)?;
-    let dir = archive_directory(app, Path::new(directory))?;
+    let dir = archive_output_directory(app, Path::new(directory))?;
     let out = app.policy.check_new_file(&dir.join(name))?;
     output(app, &out, false).await?;
     let summary = preview(app, root.clone()).await?;

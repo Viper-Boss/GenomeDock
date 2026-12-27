@@ -91,6 +91,9 @@ async function main() {
   const engines = await api('/engines')
   assert(engines.samtools.ok && engines.minimap2.ok)
   assert.equal(engines.minimap2.version, '2.31-r1302')
+  const { low_water_bytes } = await api('/settings/storage')
+  let probes = 0,
+    clicks = 0
   const page = await ctx.newPage()
   const checks = archiveChecks({ page, base, api, pub, root, step })
   page.setDefaultTimeout(15000)
@@ -99,6 +102,7 @@ async function main() {
   page.on('download', () => errors++)
   page.on('request', (r) => {
     const url = r.url()
+    if (url === base + '/api/v1/archive/space') probes++
     if (url.includes(basename(root)) || paths.some((path) => url.includes(basename(path)))) errors++
   })
   const get = (s) => page.locator(s)
@@ -294,6 +298,46 @@ async function main() {
         step(label + ' form screenshot')
         await screenshot(form, kind + '-form')
       }
+      step(label + ' on-demand output space without filenames or submission options')
+      assert.equal(probes, clicks)
+      const space = get('#archive-space-result')
+      assert.equal(await space.count(), 0)
+      const [probe] = await Promise.all([waitResponse('archive/space'), get('#archive-space-check').click()])
+      assert.equal(probe.status(), 200)
+      assert.equal(probes, ++clicks)
+      assert.deepEqual(probe.request().postDataJSON(), {
+        items: [
+          {
+            kind,
+            file_id: group.inputs[0].id,
+            second_file_id: group.inputs[1]?.id ?? null,
+            reference_id: ref?.id ?? null,
+            output_dir: null,
+          },
+        ],
+      })
+      const snapshot = await probe.json()
+      const free = snapshot.groups[0].available_bytes
+      assert(Number.isSafeInteger(free) && free >= 0)
+      const expected = cram
+        ? size * (group.paired ? 16 : 4) + statSync(ref.path).size + 128 * 1024 ** 2
+        : size + Math.ceil(size / 50) + 16 * 1024 ** 2
+      assert.deepEqual(snapshot, {
+        low_water_bytes,
+        groups: [
+          {
+            rows: [0],
+            grouped: true,
+            available_bytes: free,
+            needed_bytes: expected,
+            shortfall_bytes: Math.max(0, expected + low_water_bytes - free),
+          },
+        ],
+      })
+      await space.locator('.volume').waitFor()
+      const html = await space.innerHTML()
+      assert(![root, ...paths, outputName].some((path) => html.includes(basename(path))))
+      assert(await start.isEnabled())
       step(label + ' submit')
       const [response] = await Promise.all([waitResponse('jobs'), start.click()])
       assert.equal(response.status(), 200)
@@ -317,12 +361,7 @@ async function main() {
       assert.equal(job.params.reference_id, ref?.id ?? null)
       assert.equal(job.params.second_file_id, group.inputs[1]?.id ?? null)
       step(label + ' space estimate')
-      assert.equal(
-        job.params.estimated_output_bytes,
-        cram
-          ? size * (group.paired ? 16 : 4) + statSync(ref.path).size + 128 * 1024 ** 2
-          : size + Math.ceil(size / 50) + 16 * 1024 ** 2,
-      )
+      assert.equal(job.params.estimated_output_bytes, snapshot.groups[0].needed_bytes)
       const data = job.result
       step(label + ' file digest')
       assert.equal(data.input_bytes, size)
@@ -452,6 +491,7 @@ async function main() {
     new Set(readdirSync(pub).filter((n) => /\.(cram|crai|zip|part)$/.test(n))),
     expectedOutputs,
   )
+  assert.equal(probes, groups.length * 2)
   assert.equal(errors, 0)
   assert.equal(externalRequests(), 0)
   console.log('PASS protected output, unchanged originals and no external browser requests')

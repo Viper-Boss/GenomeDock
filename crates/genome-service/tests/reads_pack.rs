@@ -248,6 +248,84 @@ fn check_cram(sam: &Path, fixture: &Fixture, name: &str, paired: bool) {
     assert_eq!(read(&["-c", name, "chrSynthetic:101-550"]).trim(), n.to_string());
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_cram_uses_a_multibyte_directory_and_rejects_excess_before_dispatch() {
+    use std::os::windows::ffi::OsStrExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(tmp.path()).await;
+    let folder = genome_core::paths::canonical(&f.output).unwrap();
+    let units = folder.as_os_str().encode_wide().count();
+    let raw = format!("@synthetic\n{}\n+\n{}\n", &f.sequence[100..250], "I".repeat(150));
+    let id = f.register("合成.fastq", raw.as_bytes()).await;
+    let pack = |kind, dir: &Path, name: &str| CreateJobRequest {
+        output_dir: Some(dir.to_str().unwrap().into()),
+        output_name: Some(name.to_owned()),
+        ..f.request(kind, &id, None)
+    };
+    let dir = folder.join("长".repeat(213 - units - 1));
+    fs::create_dir(&dir).unwrap();
+    let name = format!("{}测试.cram", "x".repeat(30));
+    let req = pack(JobKind::ReadsCram, &dir, &name);
+    let job = jobs::create(&f.app, req).await.unwrap();
+    let done = wait(&f.app, job, JobState::Completed).await;
+    let result = done.result.unwrap();
+    assert_eq!(result["reference"], f.reference);
+    assert_eq!(result["reference_bound"], true);
+    assert_eq!(result["sha256"], sha(&fs::read(dir.join(&name)).unwrap()));
+    assert_eq!(
+        result["index_sha256"],
+        sha(&fs::read(dir.join(format!("{name}.crai"))).unwrap())
+    );
+    let zip_dir = folder.join("压".repeat(229 - units - 1));
+    fs::create_dir(&zip_dir).unwrap();
+    let zip_name = format!("{}测试.zip", "x".repeat(20));
+    assert_eq!(zip_dir.join(&zip_name).as_os_str().encode_wide().count(), 256);
+    assert_eq!(dir.join(&name).as_os_str().encode_wide().count(), 251);
+    let req = pack(JobKind::ReadsZip, &zip_dir, &zip_name);
+    let job = jobs::create(&f.app, req).await.unwrap();
+    let zip = wait(&f.app, job, JobState::Completed).await;
+    assert_eq!(
+        zip.result.unwrap()["sha256"],
+        sha(&fs::read(zip_dir.join(&zip_name)).unwrap())
+    );
+    let verify = |source_job_id| CreateJobRequest {
+        kind: JobKind::PackVerify,
+        verification: Some(jobs::PackVerification {
+            source_job_id,
+            copy_path: None,
+        }),
+        ..Default::default()
+    };
+    for source in [done.id, zip.id] {
+        let job = jobs::create(&f.app, verify(source)).await.unwrap();
+        wait(&f.app, job, JobState::Completed).await;
+    }
+    let before = jobs::list(&f.app, "all", 1, 10).await.unwrap().1;
+    for (kind, len, name) in [
+        (JobKind::ReadsCram, 214, "private.cram".to_owned()),
+        (JobKind::ReadsZip, 230, "private.zip".to_owned()),
+        (JobKind::ReadsCram, 213, format!("{}.cram", "x".repeat(33))),
+        (JobKind::ReadsZip, 213, format!("{}.zip", "x".repeat(39))),
+        (JobKind::ReadsCram, 213, format!("{}AB.cram", "甲".repeat(63))),
+    ] {
+        let out = folder.join("x".repeat(len - units - 1));
+        fs::create_dir_all(&out).unwrap();
+        let err = jobs::create(&f.app, pack(kind, &out, &name)).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::PathTooLong);
+        assert!(err.detail.is_none());
+        assert!(!json!(err).to_string().contains(&name));
+        assert_eq!(fs::read_dir(out).unwrap().count(), 0);
+    }
+    assert_eq!(jobs::list(&f.app, "all", 1, 10).await.unwrap().1, before);
+    assert_eq!(fs::read(f.input.join("合成.fastq")).unwrap(), raw.as_bytes());
+    f.verify_reference();
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(zip_dir).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(f.app.cfg.private_dir()).unwrap().count(), 0);
+    f.app.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn offline_archive_and_cram_round_trip() {
     let tmp = tempfile::tempdir().unwrap();
@@ -379,6 +457,36 @@ async fn invalid_pairs_missing_reference_and_cancel_publish_nothing() {
     let mate = raw.replace("@read-A", "@read-B");
     let first = f.register("first.fastq", raw.as_bytes()).await;
     let second = f.register("second.fastq", mate.as_bytes()).await;
+    // Losing either executable must fail during planning, before a private
+    // directory, job row, CRAM or companion index can be created.
+    let before = jobs::list(&f.app, "all", 1, 10).await.unwrap().1;
+    let original = f.app.engines.read().await.clone();
+    for (aligner, relative) in [(true, false), (false, false), (true, true), (false, true)] {
+        if relative && !cfg!(windows) {
+            continue;
+        }
+        {
+            let mut engines = f.app.engines.write().await;
+            let tool = if aligner {
+                &mut engines.minimap2
+            } else {
+                &mut engines.samtools
+            };
+            if relative {
+                tool.path = PathBuf::from("tools").join(tool.path.file_name().unwrap());
+            } else {
+                tool.ok = false;
+            }
+        }
+        let err = jobs::create(&f.app, f.request(JobKind::ReadsCram, &first, None))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::EngineNotFound);
+        assert!(err.detail.is_none());
+        f.assert_clean();
+        *f.app.engines.write().await = original.clone();
+    }
+    assert_eq!(jobs::list(&f.app, "all", 1, 10).await.unwrap().1, before);
     let mut no_ref = f.request(JobKind::ReadsCram, &first, None);
     no_ref.reference_id = None;
     assert_eq!(

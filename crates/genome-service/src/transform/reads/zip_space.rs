@@ -11,13 +11,17 @@ use std::{
 
 #[cfg(unix)]
 fn available(directory: &Path) -> Option<u64> {
-    let v = rustix::fs::statvfs(directory).ok()?;
+    available_from(rustix::fs::statvfs(directory).ok()?)
+}
+
+#[cfg(unix)]
+pub(super) fn available_from(v: rustix::fs::StatVfs) -> Option<u64> {
     let unit = if v.f_frsize == 0 { v.f_bsize } else { v.f_frsize };
     (unit != 0).then(|| v.f_bavail.saturating_mul(unit))
 }
 
 #[cfg(windows)]
-fn available(directory: &Path) -> Option<u64> {
+pub(super) fn available(directory: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     unsafe extern "system" {

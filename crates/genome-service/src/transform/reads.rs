@@ -11,6 +11,7 @@ mod input;
 mod instrument;
 mod progress;
 pub(crate) mod review;
+pub(crate) mod space;
 pub(crate) mod verify;
 mod zip_space;
 use super::*;
@@ -18,8 +19,49 @@ use genome_core::{format::FileFormat, model::FileRecord};
 use input::Stats;
 use same_file::Handle;
 
+const STAGE_PREFIX: &str = ".reads-part-";
+const STAGE_RANDOM: usize = 6;
+
 pub(crate) fn archive_directory(app: &App, directory: &Path) -> AppResult<PathBuf> {
     instrument::checked_directory(&app.policy, directory)
+}
+
+pub(crate) fn archive_output_directory(app: &App, directory: &Path) -> AppResult<PathBuf> {
+    // Beyond this point dunce preserves the Windows verbatim prefix, which
+    // the local-directory policy rejects. Report this without probing the path.
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use std::path::{Component, Prefix};
+        if matches!(directory.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+            && directory.as_os_str().encode_wide().count() > 256
+        {
+            return Err(AppError::new(ErrorCode::PathTooLong));
+        }
+    }
+    archive_directory(app, directory)
+}
+
+// HTSlib needs scratch paths shorter than MAX_PATH. Existing archives must
+// also round-trip through dunce::canonicalize during PackVerify: reserve
+// four UTF-16 units for the verbatim prefix, including on the CRAI path.
+#[cfg(windows)]
+fn check_windows_output(path: &Path, cram: bool) -> AppResult<()> {
+    use std::os::windows::ffi::OsStrExt;
+    let stage = path
+        .parent()
+        .ok_or_else(wrong_input)?
+        .join(format!("{STAGE_PREFIX}{}", "x".repeat(STAGE_RANDOM)))
+        .join(if cram {
+            "target_reference_id.fa.fai"
+        } else {
+            "result.zip"
+        });
+    let final_units = path.as_os_str().encode_wide().count() + if cram { ".crai".len() } else { 0 };
+    if final_units > 256 || stage.as_os_str().encode_wide().count() >= 260 {
+        return Err(AppError::new(ErrorCode::PathTooLong));
+    }
+    Ok(())
 }
 
 fn changed() -> AppError {
@@ -137,8 +179,18 @@ async fn inputs(app: &App, first: &FileRecord, second: Option<&str>) -> AppResul
     Ok(all)
 }
 
+pub(crate) fn check_output_length(p: &Path, cram: bool) -> AppResult<()> {
+    // validate_file_name applies the 200-byte limit to the index as well.
+    if cram && p.file_name().is_some_and(|name| name.len() + ".crai".len() > 200) {
+        return Err(AppError::new(ErrorCode::PathTooLong));
+    }
+    #[cfg(windows)]
+    check_windows_output(p, cram)?;
+    Ok(())
+}
+
 async fn output(app: &App, p: &Path, cram: bool) -> AppResult<Option<PathBuf>> {
-    archive_directory(app, p.parent().ok_or_else(wrong_input)?)?;
+    archive_output_directory(app, p.parent().ok_or_else(wrong_input)?)?;
     let extension = if cram { "cram" } else { "zip" };
     if p.extension().and_then(|e| e.to_str()) != Some(extension) || p.to_string_lossy().contains("##idx##") {
         return Err(AppError::invalid(
@@ -146,6 +198,7 @@ async fn output(app: &App, p: &Path, cram: bool) -> AppResult<Option<PathBuf>> {
             format!("Check the file name and use the .{extension} suffix"),
         ));
     }
+    check_output_length(p, cram)?;
     let idx = cram.then(|| p.with_extension("cram.crai"));
     let stale = cram.then(|| p.with_extension("crai"));
     for f in std::iter::once(p).chain(idx.as_deref()).chain(stale.as_deref()) {
@@ -166,6 +219,35 @@ async fn output(app: &App, p: &Path, cram: bool) -> AppResult<Option<PathBuf>> {
     Ok(idx)
 }
 
+fn estimate_payload(sizes: impl Iterator<Item = (u64, bool)>, cram: bool, reference_bytes: u64) -> u64 {
+    let payload = sizes.fold(0u64, |sum, (n, gzip)| {
+        sum.saturating_add(if cram {
+            n.saturating_mul(if gzip { 16 } else { 4 })
+        } else {
+            n
+        })
+    });
+    if cram {
+        payload.saturating_add(reference_bytes).saturating_add(128 << 20)
+    } else {
+        payload.saturating_add(payload.div_ceil(50)).saturating_add(16 << 20)
+    }
+}
+
+async fn check_cram_tools(app: &App) -> AppResult<()> {
+    let aligner = realign::aligner(app).await?;
+    let tools = app.tools().await?;
+    // On Windows, an override or PATH entry may be relative to the
+    // service's working directory, not the job's private directory.
+    if cfg!(windows) && (!aligner.path.is_absolute() || !tools.samtools.is_absolute()) {
+        return Err(AppError::new(ErrorCode::EngineNotFound).with_messages(
+            "请为 Minimap2 和 samtools 配置绝对路径，并重新检测工具",
+            "Use absolute paths for Minimap2 and samtools, then recheck the tools.",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn prepare(
     app: &App,
     req: &CreateJobRequest,
@@ -178,15 +260,6 @@ pub(crate) async fn prepare(
     output(app, out, is_cram).await?;
     if req.target_reference_id.is_some() || req.chain_id.is_some() || req.chain_path.is_some() || req.resumable {
         return Err(wrong_input());
-    }
-    let mut needed = 0u64;
-    for r in &reads {
-        let n = r.stamp.bytes;
-        needed = needed.saturating_add(if is_cram {
-            n.saturating_mul(if r.gzip { 16 } else { 4 })
-        } else {
-            n
-        });
     }
     let ref_bytes = if let Some(id) = req.reference_id.as_deref() {
         let path = reference(app, id).await.map_err(for_reads)?;
@@ -208,14 +281,15 @@ pub(crate) async fn prepare(
     params["create_index"] = json!(is_cram);
     params["quickcheck_after"] = json!(is_cram);
     if is_cram {
-        realign::aligner(app).await?;
-        app.tools().await?;
+        check_cram_tools(app).await?;
         // Use exactly the staged name expected by the shared alignment code.
         params["target_reference_id"] = json!(req.reference_id);
-        Ok(needed.saturating_add(ref_bytes).saturating_add(128 << 20))
-    } else {
-        Ok(needed.saturating_add(needed.div_ceil(50)).saturating_add(16 << 20))
     }
+    Ok(estimate_payload(
+        reads.iter().map(|r| (r.stamp.bytes, r.gzip)),
+        is_cram,
+        ref_bytes,
+    ))
 }
 
 fn reference_info(sha: &str, rows: &[ContigDigest]) -> Value {
@@ -287,7 +361,7 @@ async fn blocking<T: Send + 'static>(
 
 fn private_stage(parent: &Path) -> AppResult<tempfile::TempDir> {
     let mut builder = tempfile::Builder::new();
-    builder.prefix(".reads-part-");
+    builder.prefix(STAGE_PREFIX).rand_bytes(STAGE_RANDOM);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -312,7 +386,9 @@ pub(crate) async fn execute(ctx: &Ctx, first: &FileRecord) -> FResult<Value> {
     let app = &ctx.app;
     let is_cram = ctx.job.kind == JobKind::ReadsCram;
     let _guard = if is_cram {
-        Some(app.tool_lock.read().await)
+        let guard = app.tool_lock.read().await;
+        check_cram_tools(app).await?;
+        Some(guard)
     } else {
         None
     };
@@ -438,4 +514,48 @@ pub(crate) async fn execute(ctx: &Ctx, first: &FileRecord) -> FResult<Value> {
         jobs::finalize(&part, &out)?;
     }
     Ok(record)
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn utf8_leaf_limit_includes_index_suffix() {
+        let name = format!("{}A.cram", "样".repeat(63));
+        assert_eq!(name.len(), 195);
+        let root = if cfg!(windows) {
+            Path::new("C:/out")
+        } else {
+            Path::new("/out")
+        };
+        check_output_length(&root.join(&name), true).unwrap();
+        let error = check_output_length(&root.join(format!("A{name}")), true).unwrap_err();
+        assert_eq!(error.code, ErrorCode::PathTooLong);
+        assert_eq!(error.code.as_str(), "PATH_TOO_LONG");
+        assert_eq!(error.code.http_status(), 422);
+        assert!(!json!(error).to_string().contains(&name));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_bounds_include_scratch_index_and_utf16_surrogate_pairs() {
+        let folder = |units: usize| PathBuf::from("C:/").join("a".repeat(units - 5) + "📂");
+        for (cram, limit, suffix) in [(true, 213, ".cram"), (false, 229, ".zip")] {
+            let name = format!("x{suffix}");
+            check_output_length(&folder(limit).join(&name), cram).unwrap();
+            assert_eq!(
+                check_output_length(&folder(limit + 1).join(&name), cram)
+                    .unwrap_err()
+                    .code,
+                ErrorCode::PathTooLong
+            );
+            let leaf = "a".repeat((if cram { 251 } else { 256 }) - 101 - suffix.len()) + suffix;
+            check_output_length(&folder(100).join(&leaf), cram).unwrap();
+            assert_eq!(
+                check_output_length(&folder(101).join(&leaf), cram).unwrap_err().code,
+                ErrorCode::PathTooLong
+            );
+        }
+    }
 }

@@ -31,6 +31,8 @@ import ReadBatch from './ReadBatch.vue'
 import ReadBatchGuard from './ReadBatchGuard.vue'
 import { MAX_READ_BATCH, type ReadBatchDraft } from './readBatch'
 import ArchiveNameHint from './ArchiveNameHint.vue'
+import ArchiveSpace from './ArchiveSpace.vue'
+import { recordedFastaBytes, type ArchiveSpaceItem } from './archiveSpace'
 import PackPaths from './PackPaths.vue'
 import PackReference from './PackReference.vue'
 
@@ -427,13 +429,14 @@ const complete = computed(
     (!paired.value || (!!second.value && !same(first.value, second.value))),
 )
 const total = computed(() => selected.value.reduce((sum, f) => sum + f.byte_size, 0))
+const fastaBytes = computed(() => (reference.value ? recordedFastaBytes(reference.value) : null))
 const estimate = computed(() => {
   if (!complete.value) return null
   if (!cram.value) return total.value + Math.ceil(total.value / 50) + 16 * 1024 ** 2
-  if (!reference.value || invalidReference.value) return null
+  if (fastaBytes.value === null || invalidReference.value) return null
   return (
     selected.value.reduce((sum, f) => sum + f.byte_size * (f.format === 'fastq_gz' ? 16 : 4), 0) +
-    reference.value.total_bytes +
+    fastaBytes.value +
     128 * 1024 ** 2
   )
 })
@@ -458,6 +461,26 @@ const invalidName = computed(() => {
     tooLong.value ||
     /^-|[\\/:*?"<>|\x00-\x1f\x7f-\x9f]|^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(v)
   )
+})
+const spaceItems = computed<ArchiveSpaceItem[]>(() => {
+  if (
+    batchMode.value ||
+    !complete.value ||
+    !first.value ||
+    invalidName.value ||
+    invalidReference.value ||
+    ((cram.value || referenceId.value) && !reference.value)
+  )
+    return []
+  return [
+    {
+      kind: mode.value,
+      file_id: first.value.id,
+      second_file_id: paired.value ? (second.value?.id ?? null) : null,
+      reference_id: reference.value?.id ?? null,
+      output_dir: directory.value.trim() || null,
+    },
+  ]
 })
 const ready = computed(
   () =>
@@ -835,7 +858,7 @@ async function start() {
             {{ en ? 'Reference unavailable' : '参考不可用' }}
           </option>
           <option v-for="r in references" :key="r.id" :value="r.id" :disabled="cram && !cramCompatible(r)">
-            {{ r.name }} · {{ r.release_id || bytes(r.total_bytes) }} · #{{ r.id.slice(-8) }}
+            {{ r.name }} · {{ r.release_id || bytes(recordedFastaBytes(r)) }} · #{{ r.id.slice(-8) }}
             {{ cram && !cramCompatible(r) ? (en ? '· Unsupported length' : '· 长度不支持') : '' }}
           </option>
         </select>
@@ -868,7 +891,8 @@ async function start() {
           <span>{{ reference.release_id || reference.name }}</span>
           <span
             >{{ num(reference.seq_count) }} {{ en ? 'sequences' : '条序列' }} ·
-            {{ num(reference.total_length) }} bp · {{ bytes(reference.total_bytes) }}</span
+            {{ num(reference.total_length) }} bp
+            <template v-if="fastaBytes !== null"> · {{ bytes(fastaBytes) }}</template></span
           >
         </div>
         <PackPaths v-if="reference" :reference="reference" />
@@ -1047,6 +1071,23 @@ async function start() {
               : '原件保留。ZIP 和 CRAM 均未加密，请存放在私人目录。'
           }}
         </div>
+        <p
+          v-if="complete && cram && reference && !invalidReference && fastaBytes === null"
+          class="small muted"
+          data-test="pack-size-stale"
+        >
+          {{
+            en
+              ? 'The recorded FASTA size is unreliable. Check output space to use the current file size.'
+              : '这份参考的登记大小可能有误。点击“检查输出空间”，按当前 FASTA 大小估算。'
+          }}
+        </p>
+        <ArchiveSpace
+          v-if="spaceItems.length"
+          :items="spaceItems"
+          :preview-key="live.filesTick + ',' + live.refsTick"
+          :disabled="busy || choosingReference || picking || checking || importing || registering"
+        />
         <label v-if="cram" class="agree small">
           <input
             type="checkbox"

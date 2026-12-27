@@ -16,6 +16,7 @@ pub(crate) mod checkpoint;
 mod reference_import;
 use crate::events::Event;
 use crate::settings::{PerformanceSettings, StorageSettings, KEY_PERFORMANCE, KEY_STORAGE};
+pub use crate::transform::reads::space::{archive_space, Request as ArchiveSpaceRequest, Snapshot as ArchiveSpace};
 use crate::transform::reads::{folder, verify};
 use crate::App;
 pub use checkpoint::discard;
@@ -491,28 +492,26 @@ async fn checked_reference(
     Ok((rid, r.fasta_path))
 }
 
+pub(crate) fn output_directory(requested: Option<&str>, storage: &StorageSettings, first: &Path) -> PathBuf {
+    requested
+        .filter(|d| !d.trim().is_empty())
+        .or_else(|| (!storage.output_dir.is_empty()).then_some(storage.output_dir.as_str()))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| first.parent().unwrap_or(Path::new("")).to_owned())
+}
+
 async fn output_target(app: &App, f: &FileRecord, req: &CreateJobRequest, default_name: String) -> AppResult<PathBuf> {
     let storage: StorageSettings = app.get_setting(KEY_STORAGE).await?;
-    let dir = req
-        .output_dir
-        .clone()
-        .filter(|d| !d.trim().is_empty())
-        .or_else(|| (!storage.output_dir.is_empty()).then(|| storage.output_dir.clone()))
-        .unwrap_or_else(|| {
-            Path::new(&f.path)
-                .parent()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_default()
-        });
+    let dir = output_directory(req.output_dir.as_deref(), &storage, Path::new(&f.path));
     let name = req
         .output_name
         .clone()
         .filter(|n| !n.trim().is_empty())
         .unwrap_or(default_name);
     if matches!(req.kind, JobKind::ReadsZip | JobKind::ReadsCram) {
-        crate::transform::reads::archive_directory(app, Path::new(&dir))?;
+        crate::transform::reads::archive_output_directory(app, &dir)?;
     }
-    let out = app.policy.check_new_file(&Path::new(&dir).join(name.trim()))?;
+    let out = app.policy.check_new_file(&dir.join(name.trim()))?;
     if out.exists() {
         return Err(AppError::new(ErrorCode::OutputExists).with_detail(redact_path(&out)));
     }

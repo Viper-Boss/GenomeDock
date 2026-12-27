@@ -102,7 +102,7 @@ const pct = computed(() => (used.value !== null && props.volumeTotal ? used.valu
       </router-link>
     </div>
     <div class="storage" v-if="used !== null">
-      <div class="small muted">{{ locale === 'en' ? 'Volume used' : '磁盘已用' }}</div>
+      <div class="small muted">{{ locale === 'en' ? 'App data volume · used' : '应用数据所在盘 · 已用' }}</div>
       <div class="progress"><div :style="{ width: (pct * 100).toFixed(1) + '%' }" /></div>
       <div class="row small num">
         <span>{{ bytes(used) }} / {{ bytes(volumeTotal) }}</span

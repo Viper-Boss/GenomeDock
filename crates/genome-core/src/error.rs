@@ -15,6 +15,7 @@ pub enum ErrorCode {
     ReferenceMissing,
     DiskSpaceLow,
     PathForbidden,
+    PathTooLong,
     FormatUnsupported,
     IndexRequired,
     EngineNotFound,
@@ -41,6 +42,7 @@ impl ErrorCode {
             ErrorCode::ReferenceMissing => "REFERENCE_MISSING",
             ErrorCode::DiskSpaceLow => "DISK_SPACE_LOW",
             ErrorCode::PathForbidden => "PATH_FORBIDDEN",
+            ErrorCode::PathTooLong => "PATH_TOO_LONG",
             ErrorCode::FormatUnsupported => "FORMAT_UNSUPPORTED",
             ErrorCode::IndexRequired => "INDEX_REQUIRED",
             ErrorCode::EngineNotFound => "ENGINE_NOT_FOUND",
@@ -100,6 +102,10 @@ impl ErrorCode {
             ErrorCode::PathForbidden => (
                 "该路径不在已授权的目录内",
                 "This path is outside the authorized directories",
+            ),
+            ErrorCode::PathTooLong => (
+                "输出路径过长，请选择层级较浅的目录或缩短文件名，为临时文件和索引留出空间",
+                "Output path too long. Choose a shorter folder or file name to leave room for temporary files and indexes.",
             ),
             ErrorCode::FormatUnsupported => (
                 "不支持的文件格式或该格式不适用于此操作",

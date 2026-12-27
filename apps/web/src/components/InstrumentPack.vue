@@ -22,6 +22,8 @@ import PathPicker from './PathPicker.vue'
 import PackPaths from './PackPaths.vue'
 import PackReference from './PackReference.vue'
 import ArchiveNameHint from './ArchiveNameHint.vue'
+import ArchiveSpace from './ArchiveSpace.vue'
+import { recordedFastaBytes, type ArchiveSpaceItem } from './archiveSpace'
 
 type Preview = {
   files: number
@@ -112,6 +114,16 @@ const invalidName = computed(() => {
       new TextEncoder().encode(s).length > 200 ||
       /^-|[\\/:*?"<>|\x00-\x1f\x7f-\x9f]|^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(s))
   )
+})
+const spaceItems = computed<ArchiveSpaceItem[]>(() => {
+  if (!preview.value?.files || outputInvalid.value || invalidName.value) return []
+  return [
+    {
+      kind: 'instrument_zip',
+      output_dir: output.value.trim(),
+      estimated_output_bytes: preview.value.estimated_output_bytes,
+    },
+  ]
 })
 const canConfirm = computed(
   () =>
@@ -491,6 +503,12 @@ const message = computed(() => {
             :cram="false"
             @choose="name = $event"
           />
+          <ArchiveSpace
+            v-if="spaceItems.length"
+            :items="spaceItems"
+            :preview-key="preview?.fingerprint"
+            :disabled="pending || checking || !!picking || choosingReference"
+          />
         </div>
         <div class="field">
           <div class="row wrap">
@@ -506,7 +524,7 @@ const message = computed(() => {
               {{ en ? 'Reference unavailable' : '参考不可用' }}
             </option>
             <option v-for="r in refs" :key="r.id" :value="r.id">
-              {{ r.name }} · {{ r.release_id || bytes(r.total_bytes) }} · #{{ r.id.slice(-8) }}
+              {{ r.name }} · {{ r.release_id || bytes(recordedFastaBytes(r)) }} · #{{ r.id.slice(-8) }}
             </option>
           </select>
           <PackReference

@@ -231,6 +231,10 @@ pub fn router(state: ApiState) -> Router {
         .route("/references/{id}/versions", get(h::reference_versions))
         .route("/references/{id}/contigs", get(h::reference_contigs))
         .route("/instrument/preview", post(h::preview_instrument))
+        .route(
+            "/archive/space",
+            post(h::archive_space).layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
+        )
         .route("/jobs", get(h::list_jobs).post(h::create_job))
         .route("/jobs/lookup", post(h::lookup_job))
         .route("/jobs/{id}", get(h::get_job))

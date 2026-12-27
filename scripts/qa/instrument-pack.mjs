@@ -94,6 +94,7 @@ async function main() {
   originals.set(fasta, digest(fasta))
   const reference = { sha256: digest(fasta), sequence_count: 1, bases: sequence.length, assembly: null }
   const { ctx, api, base, completed, externalRequests } = await connect(session, {}, step, 'zh-CN')
+  const { low_water_bytes } = await api('/settings/storage')
   step('verified reference')
   const imported = await api('/references/import', { path: fasta, name: 'Demo' })
   await completed(imported.job.id)
@@ -114,12 +115,14 @@ async function main() {
     text.toLowerCase().includes(basename(source).toLowerCase()) ||
     [...originals.keys()].some((path) => text.includes(basename(path)))
   let errors = 0,
+    probes = 0,
     scans = 0
   page.on('download', () => errors++)
   page.on('pageerror', () => errors++)
   page.on('request', (req) => {
     if (privateText(decodeURI(req.url()))) errors++
     if (req.url().endsWith('/instrument/preview')) scans++
+    if (req.url() === base + '/api/v1/archive/space') probes++
   })
   page.on('console', (message) => {
     if (privateText(message.text())) errors++
@@ -201,6 +204,38 @@ async function main() {
   await confirm.check()
   await fit(form)
   await screenshot(form, 'form')
+  step('explicit output space check without instrument source, fingerprint or reference')
+  const space = get('#archive-space-result')
+  assert.equal(probes, 0)
+  assert.equal(await space.count(), 0)
+  const [probe] = await Promise.all([post('archive/space'), get('#archive-space-check').click()])
+  assert.equal(probe.status(), 200)
+  assert.equal(probes, 1)
+  const needed = preview.estimated_output_bytes
+  assert.deepEqual(probe.request().postDataJSON(), {
+    items: [{ kind: 'instrument_zip', output_dir: target, estimated_output_bytes: needed }],
+  })
+  const snapshot = await probe.json()
+  const free = snapshot.groups[0].available_bytes
+  assert(Number.isSafeInteger(free) && free >= 0)
+  assert.deepEqual(snapshot, {
+    low_water_bytes,
+    groups: [
+      {
+        rows: [0],
+        grouped: true,
+        available_bytes: free,
+        needed_bytes: needed,
+        shortfall_bytes: Math.max(0, needed + low_water_bytes - free),
+      },
+    ],
+  })
+  await space.locator('.volume').waitFor()
+  const html = await space.innerHTML()
+  assert(!privateText(html) && !html.includes(preview.fingerprint) && !html.includes(basename(target)))
+  assert(await confirm.isChecked())
+  assert.equal(scans, 2)
+  assert.deepEqual(readdirSync(target), [])
   step('confirmed submission')
   const [response] = await Promise.all([post('jobs'), start.click()])
   assert.equal(response.status(), 200)
@@ -221,6 +256,7 @@ async function main() {
   assert.equal(job.kind, 'instrument_zip')
   assert.equal(job.params.reference_id, ref)
   assert.equal(job.params.estimated_output_bytes, preview.estimated_output_bytes)
+  assert.equal(job.params.estimated_output_bytes, snapshot.groups[0].needed_bytes)
   assert(!JSON.stringify(job).toLowerCase().includes(basename(source).toLowerCase()))
   const hash = digest(output)
   step('result and reference')
@@ -286,6 +322,7 @@ async function main() {
   assert.equal(digest(output), hash)
   checkOriginals()
   console.log('PASS output conflict guard, custom archive without reference and original file hashes')
+  assert.equal(probes, 1)
   assert.equal(errors, 0)
   assert.equal(externalRequests(), 0)
   console.log('PASS instrument archive, verified reference, local browser, responsive layout and privacy')

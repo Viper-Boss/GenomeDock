@@ -18,6 +18,8 @@ import {
   type ReadBatchDraft,
   type ReadPlan,
 } from './readBatch'
+import ArchiveSpace from './ArchiveSpace.vue'
+import type { ArchiveSpaceItem } from './archiveSpace'
 
 const props = defineProps<{ draft: ReadBatchDraft | null; disabled: boolean; editing?: boolean }>()
 const emit = defineEmits<{ added: []; submitting: [boolean]; pending: [boolean] }>()
@@ -54,6 +56,22 @@ const drafts = computed(() => rows.value.filter((r) => r.state === 'draft'))
 const submitted = computed(() => rows.value.filter((r) => r.state === 'submitted').length)
 const blocked = computed(() => rows.value.some((r) => r.state === 'unknown' || r.state === 'failed'))
 const estimate = computed(() => rows.value.reduce((sum, r) => sum + r.plan.estimate, 0))
+const spacePlan = computed(() => {
+  const items: ArchiveSpaceItem[] = []
+  const labels: number[] = []
+  rows.value.forEach(({ plan, state }, i) => {
+    if (state !== 'draft') return
+    labels.push(i + 1)
+    items.push({
+      kind: 'reads_zip',
+      file_id: plan.first.id,
+      second_file_id: plan.second?.id ?? null,
+      reference_id: plan.reference?.id ?? null,
+      output_dir: plan.directory,
+    })
+  })
+  return { items, labels }
+})
 const next = computed(() =>
   rows.value.length >= MAX_READ_BATCH
     ? 'limit'
@@ -582,7 +600,7 @@ function marker(path: string) {
       <div class="summary">
         <strong role="status"
           >{{ tr('已提交', 'Submitted') }} {{ submitted }} / {{ rows.length }} ·
-          {{ tr('合计预计', 'Total est.') }} {{ bytes(estimate) }}</strong
+          {{ tr('全部预估', 'All groups est.') }} {{ bytes(estimate) }}</strong
         >
         <router-link :to="{ path: '/jobs', query: { group: 'archive' } }"
           >{{ tr('查看归档任务', 'View archive jobs') }} →</router-link
@@ -596,6 +614,22 @@ function marker(path: string) {
           )
         }}
       </p>
+      <div v-if="spacePlan.items.length && !blocked">
+        <div class="note" v-if="submitted">
+          {{
+            tr(
+              '空间检查只包含尚未提交的组。已开始的任务还会占用磁盘。',
+              'Space check covers unsent groups only. Running jobs can still use disk space.',
+            )
+          }}
+        </div>
+        <ArchiveSpace
+          :items="spacePlan.items"
+          :labels="spacePlan.labels"
+          :preview-key="live.filesTick + ',' + live.refsTick"
+          :disabled="disabled || busy || editing || blocked"
+        />
+      </div>
       <p v-if="stopped && !blocked" role="status">
         {{
           tr(

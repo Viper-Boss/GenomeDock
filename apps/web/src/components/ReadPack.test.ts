@@ -151,6 +151,29 @@ it('does not select absent or non-FASTQ inputs, prevents duplicates and drops R2
   )
 })
 
+it('does not guess the working size of a previously imported compressed FASTA', async () => {
+  mocks.get.mockImplementation(async (url: string) =>
+    url.endsWith('/references') ? [{ ...verified, total_bytes: 180 }] : library(url),
+  )
+  const w = render()
+  await flushPromises()
+  await w.get('[value=reads_cram]').setValue(true)
+  await w.get('[value=single]').setValue(true)
+  await w.get(pick1).setValue('f1')
+  await flushPromises()
+  expect(w.find('#archive-space-check').exists()).toBe(false)
+  await w.get(reference).setValue('r1')
+  expect(w.get('[data-test=pack-size-stale]').text()).toContain('current file size')
+  expect(w.get(estimate).text()).not.toContain('MiB')
+  expect(w.get('#archive-space-check').attributes('disabled')).toBeUndefined()
+  expect(mocks.post.mock.calls.some(([url]) => url.endsWith('/archive/space'))).toBe(false)
+  await w.get(agree).setValue(true)
+  expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(false)
+  await w.get('[value=reads_zip]').setValue(true)
+  expect(w.find('[data-test=pack-size-stale]').exists()).toBe(false)
+  expect(w.get(estimate).text()).toBe('18.0 MiB')
+})
+
 it('requires current reference and fresh CRAM consent, checks both input sizes and submits only chosen options', async () => {
   i18n.global.locale.value = 'zh-CN'
   const w = render()

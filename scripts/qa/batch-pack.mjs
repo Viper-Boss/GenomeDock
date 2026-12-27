@@ -103,6 +103,10 @@ async function main() {
   const submit = get('#batch-submit')
   const confirm = get('#batch-confirm')
   const jobs = base + '/api/v1/jobs'
+  const space = base + '/api/v1/archive/space'
+  const report = get('#archive-space-result')
+  const checkSpace = get('#archive-space-check')
+  const probes = []
   const sent = []
   const lookups = []
   const responses = []
@@ -111,6 +115,7 @@ async function main() {
   page.on('download', () => errors++)
   page.on('request', (r) => {
     if (!hidden(decodeURI(r.url())) || r.url().endsWith('/archive-path')) errors++
+    if (r.url() === space) probes.push(r)
     if (r.method() !== 'POST') return
     if (r.url() === jobs) sent.push(r.postDataJSON())
     if (r.url() === jobs + '/lookup') lookups.push(r.postDataJSON())
@@ -235,6 +240,72 @@ async function main() {
     'PASS three reviewed groups, folder-aware output collisions, disabled duplicates and no automatic jobs',
   )
 
+  // The two folders are on one local test volume. Exercise a *real* shortfall
+  // without allocating data, then restore the disposable service's preferences.
+  const storageSettings = await api('/settings/storage')
+  const estimates = groups.map(({ inputs }) => {
+    const size = inputs.reduce((n, f) => n + f.manifest.bytes, 0)
+    return size + Math.ceil(size / 50) + 16 * 1024 ** 2
+  })
+  const measure = async (from, reserve) => {
+    const pending = groups.slice(from)
+    assert.equal(probes.length, from)
+    assert.equal(await report.count(), 0)
+    const [reply] = await Promise.all([waitPost(space), checkSpace.click()])
+    assert.equal(reply.status(), 200)
+    assert.equal(probes.length, from + 1)
+    const body = reply.request().postDataJSON()
+    assert.deepEqual(body, {
+      items: pending.map((group, i) => ({
+        kind: 'reads_zip',
+        file_id: group.inputs[0].id,
+        second_file_id: group.inputs[1]?.id ?? null,
+        reference_id: group.ref.id,
+        output_dir: body.items[i].output_dir,
+      })),
+    })
+    for (const [i, item] of body.items.entries()) sameFile(item.output_dir, dirname(pending[i].output))
+    const snapshot = await reply.json()
+    const free = snapshot.groups[0].available_bytes
+    assert(Number.isSafeInteger(free) && free >= 0)
+    const needed = estimates.slice(from).reduce((n, value) => n + value, 0)
+    const short = Math.max(0, needed + reserve - free)
+    assert.deepEqual(snapshot, {
+      low_water_bytes: reserve,
+      groups: [
+        {
+          rows: pending.map((_, i) => i),
+          available_bytes: free,
+          needed_bytes: needed,
+          shortfall_bytes: short,
+          grouped: true,
+        },
+      ],
+    })
+    await report.locator('.volume').waitFor()
+    assert.equal(await report.locator('.volume').count(), 1)
+    assert.equal(
+      await report.locator('.head strong').first().innerText(),
+      from ? '第 2、3 组' : '第 1、2、3 组',
+    )
+    assert(hidden(await report.innerHTML()))
+    assert.equal(await report.locator('.short').count(), short > 0 ? 1 : 0)
+    assert.equal(sent.length, from)
+    assert(!(await confirm.isChecked()))
+    assert(await submit.isDisabled())
+    return short
+  }
+  step('explicit same-volume space check with a single reserve and a positive shortfall')
+  const high = 2 ** 52
+  try {
+    await api('/settings/storage', { ...storageSettings, low_water_bytes: high }, 'PUT')
+    assert((await measure(0, high)) > 0)
+  } finally {
+    await api('/settings/storage', storageSettings, 'PUT')
+  }
+  assert.equal((await listing()).total, 0)
+  console.log('PASS one volume, two folders, three estimates, one reserve and a visible shortfall')
+
   step('interrupt only the browser response after a successful real POST')
   let accepted
   await page.route(
@@ -258,6 +329,7 @@ async function main() {
   await submit.click()
   const recheck = planner.locator('[data-test=batch-recheck]')
   await recheck.waitFor()
+  assert.equal(await report.count(), 0)
   assert(accepted?.id)
   assert.deepEqual(await state(), ['unknown', 'draft', 'draft'])
   assert.equal(sent.length, 1)
@@ -282,6 +354,8 @@ async function main() {
     'PASS lost POST response recovered by a read-only lookup without replay or automatic continuation',
   )
 
+  step('recheck just the two unsent groups with original row numbers')
+  await measure(1, storageSettings.low_water_bytes)
   step('explicit second consent then independent submissions')
   await confirm.focus()
   await page.keyboard.press('Space')
@@ -289,6 +363,8 @@ async function main() {
   await page.keyboard.press('Enter')
   await rows.nth(2).locator('[data-test=batch-job]').waitFor()
   assert.deepEqual(await state(), ['submitted', 'submitted', 'submitted'])
+  assert.equal(await report.count(), 0)
+  assert.equal(await checkSpace.count(), 0)
   assert.equal(lookups.length, 1)
   assert.equal(sent.length, 3)
   assert.equal(responses.length, 2)
@@ -312,6 +388,7 @@ async function main() {
       client_request_id: req.client_request_id,
     })
     const job = await completed(created[i].id)
+    assert.equal(job.params.estimated_output_bytes, estimates[i])
     const link = new URL(await rows.nth(i).locator('[data-test=batch-job]').getAttribute('href'), base)
     assert.equal(link.origin, base)
     assert.equal(link.pathname, '/jobs')
@@ -369,6 +446,7 @@ async function main() {
   assert.equal(await rows.count(), 0)
   assert.equal((await listing()).total, 3)
   assert.equal(sent.length, 3)
+  assert.equal(probes.length, 2)
   assert.equal(errors, 0)
   assert.equal(externalRequests(), 0)
   console.log(
