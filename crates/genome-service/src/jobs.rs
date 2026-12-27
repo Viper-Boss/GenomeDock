@@ -13,6 +13,7 @@
 //! * on failure or cancellation only this job's `.part` files are removed.
 
 pub(crate) mod checkpoint;
+mod delivery;
 mod reference_import;
 use crate::events::Event;
 use crate::settings::{PerformanceSettings, StorageSettings, KEY_PERFORMANCE, KEY_STORAGE};
@@ -21,7 +22,7 @@ use crate::transform::reads::{folder, verify};
 use crate::App;
 pub use checkpoint::discard;
 use genome_core::format::FileFormat;
-use genome_core::model::{FileRecord, Job, JobKind, JobState, ProgressKind, QuickcheckStatus, ValidationStatus};
+use genome_core::model::{FileRecord, Job, JobKind, JobState, ProgressKind, ValidationStatus};
 use genome_core::paths::{part_path, redact_path};
 use genome_core::{AppError, AppResult, ErrorCode};
 use genome_storage::jobs::{self as store, NewJob};
@@ -91,9 +92,39 @@ pub struct PortableVerification {
     pub reference_sha256: Option<String>,
 }
 
+fn public_error(job: &mut Job) {
+    // Never return engine output, free text or an arbitrary legacy code.
+    job.error_message = job.error_code.as_mut().map(|code| {
+        let known = [
+            ErrorCode::DiskSpaceLow,
+            ErrorCode::PathForbidden,
+            ErrorCode::FormatUnsupported,
+            ErrorCode::EngineNotFound,
+            ErrorCode::EngineFailed,
+            ErrorCode::ChecksumFailed,
+            ErrorCode::JobInterrupted,
+            ErrorCode::OutputExists,
+            ErrorCode::NotFound,
+            ErrorCode::InvalidInput,
+            ErrorCode::Conflict,
+            ErrorCode::InUse,
+        ]
+        .into_iter()
+        .find(|known| known.as_str() == code)
+        .unwrap_or(ErrorCode::Internal);
+        *code = known.as_str().to_owned();
+        let error = AppError::new(known);
+        format!("{} / {}", error.message_zh, error.message_en)
+    });
+}
+
 /// Job snapshots are shared by the dashboard, job list and SSE.
 /// The retry record stays in the database. Fetch locations on demand.
 pub fn public_job(job: &mut Job) {
+    if matches!(job.kind, JobKind::Sha256 | JobKind::Quickcheck) {
+        delivery::public_check(job);
+        return;
+    }
     if job.kind == JobKind::ReferenceImport {
         // Neither basename redaction nor stripping the top-level source path
         // is enough: old jobs include names in titles, requests and results.
@@ -128,29 +159,7 @@ pub fn public_job(job: &mut Job) {
                 "checksum": verified
             })
         });
-        // Never return engine output, free text or an arbitrary legacy code.
-        job.error_message = job.error_code.as_mut().map(|code| {
-            let known = [
-                ErrorCode::DiskSpaceLow,
-                ErrorCode::PathForbidden,
-                ErrorCode::FormatUnsupported,
-                ErrorCode::EngineNotFound,
-                ErrorCode::EngineFailed,
-                ErrorCode::ChecksumFailed,
-                ErrorCode::JobInterrupted,
-                ErrorCode::OutputExists,
-                ErrorCode::NotFound,
-                ErrorCode::InvalidInput,
-                ErrorCode::Conflict,
-                ErrorCode::InUse,
-            ]
-            .into_iter()
-            .find(|known| known.as_str() == code)
-            .unwrap_or(ErrorCode::Internal);
-            *code = known.as_str().to_owned();
-            let error = AppError::new(known);
-            format!("{} / {}", error.message_zh, error.message_en)
-        });
+        public_error(job);
         return;
     }
     if job.kind.is_pack_task() {
@@ -355,7 +364,7 @@ impl ConcurrencyLimit {
 }
 
 pub struct JobRuntime {
-    cancels: Mutex<HashMap<String, CancellationToken>>,
+    cancels: Arc<Mutex<HashMap<String, CancellationToken>>>,
     realign: tokio::sync::Mutex<()>,
     cpu: Arc<ConcurrencyLimit>,
     io: Arc<ConcurrencyLimit>,
@@ -365,7 +374,7 @@ pub struct JobRuntime {
 impl JobRuntime {
     pub fn new(cpu_jobs: u32, io_jobs: u32) -> Self {
         Self {
-            cancels: Mutex::new(HashMap::new()),
+            cancels: Arc::new(Mutex::new(HashMap::new())),
             realign: tokio::sync::Mutex::new(()),
             cpu: ConcurrencyLimit::new(cpu_jobs.clamp(1, 16) as usize),
             io: ConcurrencyLimit::new(io_jobs.clamp(1, 16) as usize),
@@ -436,17 +445,26 @@ fn stem_of(name: &str) -> String {
     name.to_string()
 }
 
-async fn file_of(app: &App, req: &CreateJobRequest) -> AppResult<FileRecord> {
+async fn file_of(app: &App, req: &CreateJobRequest, params: &mut Value) -> AppResult<FileRecord> {
     let id = req
         .file_id
         .as_deref()
         .ok_or_else(|| AppError::invalid("请选择输入文件", "Please choose an input file"))?;
     let f = crate::files::get(app, id).await?;
-    if !f.exists {
-        return Err(AppError::new(ErrorCode::NotFound)
-            .with_messages("输入文件已不存在或无法访问", "The input file no longer exists"));
+    let input = crate::files::registered_path(app, Path::new(&f.path))?;
+    if req.kind == JobKind::Quickcheck {
+        crate::genome::local_hts_path(&input)?;
     }
-    std::fs::File::open(&f.path).map_err(AppError::from)?;
+    let file = std::fs::File::open(input)?;
+    if matches!(req.kind, JobKind::Sha256 | JobKind::Quickcheck) {
+        let meta = file.metadata()?;
+        if !f.exists || meta.len() != f.byte_size || crate::files::mtime(&meta) != f.mtime {
+            return Err(crate::files::registration_changed());
+        }
+        params["source_version"] = json!(delivery::version(&file, &meta)?);
+        params["source_bytes"] = json!(f.byte_size);
+        params["source_mtime"] = json!(f.mtime);
+    }
     Ok(f)
 }
 
@@ -772,7 +790,7 @@ pub(crate) async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned
         });
     }
 
-    let f = file_of(app, req).await?;
+    let f = file_of(app, req, &mut params).await?;
     let stem = stem_of(&f.display_name);
     let mut progress_kind = ProgressKind::Estimated;
     let mut output: Option<PathBuf> = None;
@@ -1051,7 +1069,7 @@ pub(crate) async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned
     params["file_id"] = json!(f.id);
     params["input_format"] = json!(f.format.as_str());
     Ok(Planned {
-        title: if req.kind.is_archive_job() {
+        title: if req.kind.is_archive_job() || matches!(req.kind, JobKind::Sha256 | JobKind::Quickcheck) {
             kind_title(req.kind).to_owned()
         } else {
             format!("{} · {}", kind_title(req.kind), f.display_name)
@@ -1104,7 +1122,7 @@ pub fn kind_title(k: JobKind) -> &'static str {
 
 pub async fn create(app: &Arc<App>, req: CreateJobRequest) -> AppResult<Job> {
     let p = plan(app, &req).await.map_err(|mut e| {
-        if req.kind.is_pack_task() {
+        if req.kind.is_pack_task() || matches!(req.kind, JobKind::Quickcheck | JobKind::Sha256) {
             e.detail = None;
         }
         e
@@ -1199,27 +1217,35 @@ pub async fn lookup_reads_zip(app: &App, key: &str) -> AppResult<Job> {
 }
 
 pub async fn cancel(app: &App, id: &str) -> AppResult<Job> {
-    let job = get(app, id).await?;
-    if job.state.is_terminal() {
-        return Err(AppError::new(ErrorCode::Conflict).with_messages("任务已结束", "The job has already finished"));
-    }
     let jid = id.to_string();
-    let job = app
-        .db
-        .call(move |c| {
-            let job = store::get(c, &jid)?.ok_or_else(AppError::not_found)?;
-            if (job.kind.is_archive_job() || job.kind == JobKind::ReferenceImport)
-                && job.stage.as_deref() == Some("publishing")
-            {
-                return Err(AppError::new(ErrorCode::Conflict).with_messages(
-                    "正在保存已核验的输出，无法取消",
-                    "Committing verified output. Cancellation is closed.",
-                ));
-            }
-            store::transition(c, &jid, JobState::CancelRequested, "cancel_requested", None)
-        })
-        .await?;
-    app.jobs.token(id).cancel();
+    let signals = app.jobs.cancels.clone();
+    let job =
+        app.db
+            .call(move |c| {
+                let updated = job_write(c, &jid, |c, job| {
+                    if job.state.is_terminal() {
+                        return Err(AppError::new(ErrorCode::Conflict)
+                            .with_messages("任务已结束", "The job has already finished"));
+                    }
+                    if (job.kind.is_archive_job() || job.kind == JobKind::ReferenceImport)
+                        && job.stage.as_deref() == Some("publishing")
+                    {
+                        return Err(AppError::new(ErrorCode::Conflict).with_messages(
+                            "正在保存已核验的输出，无法取消",
+                            "Committing verified output. Cancellation is closed.",
+                        ));
+                    }
+                    store::transition(c, &jid, JobState::CancelRequested, "cancel_requested", None)
+                })?;
+                // Do not lose the signal if the caller disconnects after the write.
+                // A worker not yet dispatched will see the committed state instead.
+                let token = signals.lock().unwrap_or_else(|e| e.into_inner()).get(&jid).cloned();
+                if let Some(token) = token {
+                    token.cancel();
+                }
+                Ok(updated)
+            })
+            .await?;
     app.emit(Event::JobUpdated(job.clone()));
     Ok(job)
 }
@@ -1237,7 +1263,13 @@ pub async fn retry(app: &Arc<App>, id: &str) -> AppResult<Job> {
         ));
     }
     let saved = serde_json::from_value::<CreateJobRequest>(job.params["request"].clone());
-    let mut req = if job.kind == JobKind::PackVerify {
+    let mut req = if matches!(job.kind, JobKind::Sha256 | JobKind::Quickcheck) {
+        let req = saved.map_err(|_| AppError::new(ErrorCode::InvalidInput))?;
+        if req.kind != job.kind || req.file_id.is_none() || req.file_id != job.input_file_id {
+            return Err(AppError::new(ErrorCode::Conflict));
+        }
+        req
+    } else if job.kind == JobKind::PackVerify {
         let req = saved.map_err(|_| AppError::new(ErrorCode::InvalidInput))?;
         verify::check_recovered_request(&job, &req)?;
         req
@@ -1281,18 +1313,21 @@ pub async fn recover(app: &Arc<App>) -> AppResult<()> {
         let res = app
             .db
             .call(move |c| {
-                let j = store::get(c, &jid)?.ok_or_else(AppError::not_found)?;
-                if j.state == JobState::Created {
-                    store::transition(c, &jid, JobState::Validating, "requeued", None)?;
-                }
-                let j = store::get(c, &jid)?.ok_or_else(AppError::not_found)?;
-                if j.state != JobState::Queued {
+                job_write(c, &jid, |c, j| {
+                    match j.state {
+                        JobState::Created => {
+                            store::transition(c, &jid, JobState::Validating, "requeued", None)?;
+                        }
+                        JobState::WaitingReference | JobState::WaitingSpace | JobState::Validating => {}
+                        JobState::Queued | JobState::CancelRequested | JobState::Cancelling => return Ok(true),
+                        _ => return Ok(false),
+                    }
                     store::transition(c, &jid, JobState::Queued, "requeued", None)?;
-                }
-                Ok(())
+                    Ok(true)
+                })
             })
-            .await;
-        if res.is_ok() {
+            .await?;
+        if res {
             spawn_run(app.clone(), id);
         }
     }
@@ -1654,6 +1689,80 @@ pub(crate) fn publish_batch(files: &[(&Path, &Path)]) -> AppResult<()> {
     Ok(())
 }
 
+// A database connection's mutex is local to this process. Reserve the SQLite
+// writer before reading the state so another connection cannot cancel between
+// that read and the event. No filesystem work belongs inside this closure.
+fn job_write<T>(
+    conn: &mut rusqlite::Connection,
+    id: &str,
+    update: impl FnOnce(&rusqlite::Connection, Job) -> AppResult<T>,
+) -> AppResult<T> {
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(AppError::internal)?;
+    let job = store::get(&tx, id)?.ok_or_else(AppError::not_found)?;
+    let result = update(&tx, job)?;
+    tx.commit().map_err(AppError::internal)?;
+    Ok(result)
+}
+
+/// Only the worker that claims a queued row may execute it. A duplicate
+/// dispatch must not remove the token of an already running worker.
+fn claim_run(conn: &mut rusqlite::Connection, id: &str, skipped: bool) -> AppResult<Option<Job>> {
+    job_write(conn, id, |c, pending| {
+        if pending.state.is_terminal() {
+            return Ok(Some(pending));
+        }
+        let cancelling = matches!(pending.state, JobState::CancelRequested | JobState::Cancelling);
+        if pending.state != JobState::Queued && (!cancelling || pending.started_at.is_some()) {
+            return Ok(None);
+        }
+        if skipped || cancelling {
+            if !cancelling {
+                store::transition(c, id, JobState::CancelRequested, "cancel_requested", None)?;
+            }
+            if pending.kind == JobKind::ReferenceImport {
+                reference_import::mark_failed(c, &pending)?;
+            }
+            store::transition(c, id, JobState::Cancelled, "cancelled_before_start", None).map(Some)
+        } else {
+            store::transition(c, id, JobState::Running, "started", None).map(Some)
+        }
+    })
+}
+
+fn finish_unsuccessful(conn: &mut rusqlite::Connection, id: &str, failure: Fail) -> AppResult<Job> {
+    job_write(conn, id, |c, job| {
+        if job.state.is_terminal() {
+            return Ok(job);
+        }
+        let cancelling = matches!(job.state, JobState::CancelRequested | JobState::Cancelling);
+        if let Fail::Error(e) = failure {
+            // A committed cancellation takes precedence over a late read
+            // error even if the cancellation signal has not reached us.
+            if !cancelling
+                || !(job.kind.is_pack_task()
+                    || matches!(
+                        job.kind,
+                        JobKind::ReferenceImport | JobKind::Sha256 | JobKind::Quickcheck
+                    ))
+            {
+                let code = e.code.as_str();
+                let msg = format!("{} / {}", e.message_zh, e.message_en);
+                store::set_error(c, id, code, &msg)?;
+                return store::transition(c, id, JobState::Failed, "failed", Some(json!({"code": code})));
+            }
+        }
+        if !cancelling {
+            store::transition(c, id, JobState::CancelRequested, "cancel_requested", None)?;
+        }
+        if job.state != JobState::Cancelling {
+            store::transition(c, id, JobState::Cancelling, "cleaning_up", None)?;
+        }
+        store::transition(c, id, JobState::Cancelled, "cancelled", None)
+    })
+}
+
 fn spawn_run(app: Arc<App>, id: String) {
     tokio::spawn(async move {
         if let Err(e) = run(app, id.clone()).await {
@@ -1665,6 +1774,9 @@ fn spawn_run(app: Arc<App>, id: String) {
 async fn run(app: Arc<App>, id: String) -> AppResult<()> {
     let token = app.jobs.token(&id);
     let job = get(&app, &id).await?;
+    if matches!(job.state, JobState::CancelRequested | JobState::Cancelling) {
+        token.cancel();
+    }
     // Queue large reference indexes before taking a CPU slot. Waiting jobs
     // stay cancellable and do not consume other conversions' slots.
     let realign = if matches!(job.kind, JobKind::Realign | JobKind::ReadsCram) {
@@ -1689,26 +1801,9 @@ async fn run(app: Arc<App>, id: String) -> AppResult<()> {
     // job in cancel_requested or start work after a user cancelled.
     let jid = id.clone();
     let skipped = permit.is_none() || token.is_cancelled();
-    let job = app
-        .db
-        .call(move |c| {
-            let pending = store::get(c, &jid)?.ok_or_else(AppError::not_found)?;
-            if pending.state.is_terminal() {
-                return Ok(pending);
-            }
-            if skipped || matches!(pending.state, JobState::CancelRequested | JobState::Cancelling) {
-                if !matches!(pending.state, JobState::CancelRequested | JobState::Cancelling) {
-                    store::transition(c, &jid, JobState::CancelRequested, "cancel_requested", None)?;
-                }
-                if pending.kind == JobKind::ReferenceImport {
-                    reference_import::mark_failed(c, &pending)?;
-                }
-                store::transition(c, &jid, JobState::Cancelled, "cancelled_before_start", None)
-            } else {
-                store::transition(c, &jid, JobState::Running, "started", None)
-            }
-        })
-        .await?;
+    let Some(job) = app.db.call(move |c| claim_run(c, &jid, skipped)).await? else {
+        return Ok(());
+    };
     app.emit(Event::JobUpdated(job.clone()));
     if job.state != JobState::Running {
         if job.kind == JobKind::ReferenceImport {
@@ -1749,6 +1844,27 @@ async fn run(app: Arc<App>, id: String) -> AppResult<()> {
         }
     }
     let jid = id.clone();
+    let checking = matches!(ctx.job.kind, JobKind::Sha256 | JobKind::Quickcheck);
+    // Successful checks publish their file status and job outcome together.
+    // On a failed commit, reuse the normal failure handling below.
+    let result = match result {
+        Ok(value) if checking => {
+            let key = id.clone();
+            match app.db.call(move |c| store::complete_check(c, &key, &value)).await {
+                Ok(done) => {
+                    if done.state == JobState::Completed {
+                        app.emit(Event::FilesChanged);
+                    }
+                    app.emit(Event::JobUpdated(done));
+                    app.jobs.forget(&id);
+                    return Ok(());
+                }
+                Err(e) if e.code == ErrorCode::Conflict => Err(Fail::Error(crate::files::registration_changed())),
+                Err(e) => Err(Fail::Error(e)),
+            }
+        }
+        other => other,
+    };
     let final_job = match result {
         Ok(res) => {
             app.db
@@ -1765,37 +1881,7 @@ async fn run(app: Arc<App>, id: String) -> AppResult<()> {
                 })
                 .await?
         }
-        Err(Fail::Cancelled) => {
-            app.db
-                .call(move |c| {
-                    let j = store::get(c, &jid)?.ok_or_else(AppError::not_found)?;
-                    if j.state != JobState::CancelRequested {
-                        store::transition(c, &jid, JobState::CancelRequested, "cancel_requested", None)?;
-                    }
-                    store::transition(c, &jid, JobState::Cancelling, "cleaning_up", None)?;
-                    store::transition(c, &jid, JobState::Cancelled, "cancelled", None)
-                })
-                .await?
-        }
-        Err(Fail::Error(e)) => {
-            let code = e.code.as_str().to_string();
-            let msg = format!("{} / {}", e.message_zh, e.message_en);
-            app.db
-                .call(move |c| {
-                    // The cancellation can already be committed to SQLite
-                    // before its token wakes the worker. Decide under the
-                    // same lock as the failure transition in this case.
-                    let job = store::get(c, &jid)?.ok_or_else(AppError::not_found)?;
-                    if (job.kind.is_pack_task() || job.kind == JobKind::ReferenceImport)
-                        && matches!(job.state, JobState::CancelRequested | JobState::Cancelling)
-                    {
-                        return store::transition(c, &jid, JobState::Cancelled, "cancelled", None);
-                    }
-                    store::set_error(c, &jid, &code, &msg)?;
-                    store::transition(c, &jid, JobState::Failed, "failed", Some(json!({"code": code})))
-                })
-                .await?
-        }
+        Err(failure) => app.db.call(move |c| finish_unsuccessful(c, &jid, failure)).await?,
     };
     app.emit(Event::JobUpdated(final_job));
     app.jobs.forget(&id);
@@ -1946,7 +2032,7 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
         .param_str("file_id")
         .ok_or_else(|| AppError::invalid("缺少文件", "missing file"))?;
     let f = crate::files::get(app, &file_id).await?;
-    let input = app.policy.check_existing(Path::new(&f.path))?;
+    let input = crate::files::registered_path(app, Path::new(&f.path))?;
     if matches!(kind, JobKind::ReadsZip | JobKind::ReadsCram) {
         return crate::transform::reads::execute(ctx, &f).await;
     }
@@ -1970,43 +2056,11 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
     // registration metadata if the file changed while it was being read.
     if kind == JobKind::Sha256 {
         ctx.stage("hashing", ProgressKind::Exact, Some(0.0)).await;
-        let file = std::fs::File::open(&input)?;
-        let handle = same_file::Handle::from_file(file.try_clone()?)?;
-        let before = file.metadata()?;
-        let changed = || {
-            AppError::new(ErrorCode::Conflict).with_messages(
-                "文件已变化，请重新登记后核对",
-                "The file changed. Register it again before checking.",
-            )
-        };
-        if !before.is_file() || before.len() != f.byte_size || crate::files::mtime(&before) != f.mtime {
-            return Err(changed().into());
-        }
-        let hex = hash_open(ctx, file, HashAlgo::Sha256).await?;
+        let source = delivery::Input::open(ctx, &f)?;
+        let hex = hash_open(ctx, source.reader()?, HashAlgo::Sha256).await?;
         ctx.check_cancel()?;
-        let checked = app.policy.check_existing(Path::new(&f.path))?;
-        let after = handle.as_file().metadata()?;
-        if input != checked
-            || handle != same_file::Handle::from_path(&checked)?
-            || before.len() != after.len()
-            || before.modified()? != after.modified()?
-        {
-            return Err(changed().into());
-        }
-        let (fid, h) = (f.id.clone(), hex.clone());
-        app.db
-            .call(move |c| {
-                let current = genome_storage::files::get(c, &fid)?.ok_or_else(AppError::not_found)?;
-                if current.path != f.path || current.byte_size != f.byte_size || current.mtime != f.mtime {
-                    return Err(changed());
-                }
-                genome_storage::files::set_sha256(c, &fid, &h)
-            })
-            .await?;
-        app.emit(Event::FilesChanged);
-        return Ok(
-            json!({"sha256": hex, "note_zh": "全文件哈希，不等于生物学数据有效性", "note_en": "Whole-file hash. Biological validity was not evaluated."}),
-        );
+        source.verify(ctx, &f)?;
+        return Ok(delivery::digest_result(&hex));
     }
     let tools = app.tools().await?;
     let threads = ctx.threads();
@@ -2020,6 +2074,8 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
 
     match kind {
         JobKind::Quickcheck => {
+            crate::genome::local_hts_path(&input)?;
+            let source = delivery::Input::open(ctx, &f)?;
             let r = genome_tools::run(
                 vec![tools.quickcheck(&input)],
                 ctx.cancel.clone(),
@@ -2033,22 +2089,9 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
                 Err(e) => return Err(AppError::new(ErrorCode::EngineFailed).with_detail(e.to_string()).into()),
             };
             let passed = out.success();
-            let status = if passed {
-                QuickcheckStatus::Passed
-            } else {
-                QuickcheckStatus::Failed
-            };
-            let fid = f.id.clone();
-            app.db
-                .call(move |c| genome_storage::files::set_quickcheck(c, &fid, status))
-                .await?;
-            app.emit(Event::FilesChanged);
-            Ok(json!({
-                "passed": passed,
-                "note_zh": "基本结构检查，不代表整份文件完全无损",
-                "note_en": "Basic structural check only; does not prove the whole file is intact",
-                "exit_code": out.code,
-            }))
+            ctx.check_cancel()?;
+            source.verify(ctx, &f)?;
+            Ok(delivery::quick_result(passed, Some(i64::from(out.code))))
         }
         JobKind::Index | JobKind::Faidx => {
             let idx = output.clone().ok_or_else(|| AppError::internal("index path"))?;
@@ -2635,6 +2678,65 @@ mod tests {
         public_job(&mut job);
         assert_eq!(job.error_code.as_deref(), Some("INTERNAL"));
         assert!(!json!(job).to_string().contains("private"));
+    }
+
+    #[test]
+    fn only_one_connection_can_claim_a_queued_check_and_cancel_beats_late_failures() -> AppResult<()> {
+        use genome_storage::Db;
+        use std::sync::Barrier;
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("checks.sqlite");
+        let first = Db::open(&path)?;
+        let second = Db::open(&path)?;
+        let new = NewJob {
+            kind: JobKind::Sha256,
+            title: "synthetic check".into(),
+            input_file_id: None,
+            input_path: None,
+            output_path: None,
+            params: json!({}),
+            progress_kind: ProgressKind::Exact,
+            client_request_id: None,
+        };
+        let (job, _) = first.with(|c| store::enqueue(c, &new))?;
+        let gate = Barrier::new(2);
+        let claim = |db: &Db| {
+            gate.wait();
+            db.with(|c| claim_run(c, &job.id, false))
+        };
+        let (a, b) = std::thread::scope(|scope| {
+            let a = scope.spawn(|| claim(&first));
+            let b = claim(&second);
+            (a.join().unwrap(), b)
+        });
+        let owners: Vec<_> = [a?, b?].into_iter().flatten().collect();
+        assert_eq!(owners.len(), 1);
+        assert_eq!(owners[0].state, JobState::Running);
+        second.with(|c| {
+            job_write(c, &job.id, |tx, _| {
+                store::transition(tx, &job.id, JobState::CancelRequested, "cancel_requested", None)
+            })
+        })?;
+        assert!(first.with(|c| claim_run(c, &job.id, false))?.is_none());
+        let fail = || Fail::Error(AppError::new(ErrorCode::Conflict));
+        let terminal = first.with(|c| finish_unsuccessful(c, &job.id, fail()))?;
+        assert_eq!(terminal.state, JobState::Cancelled);
+        assert!(terminal.error_code.is_none());
+        let late = second.with(|c| finish_unsuccessful(c, &job.id, fail()))?;
+        assert_eq!(late.state, JobState::Cancelled);
+        assert!(late.error_code.is_none());
+        let events = first.with(|c| store::events(c, &job.id))?;
+        for code in ["started", "cancelled"] {
+            assert_eq!(events.iter().filter(|e| e.message_code == code).count(), 1);
+        }
+        assert!(!events.iter().any(|e| e.message_code == "failed"));
+
+        let (unstarted, _) = second.with(|c| store::enqueue(c, &new))?;
+        first.with(|c| store::transition(c, &unstarted.id, JobState::CancelRequested, "cancel_requested", None))?;
+        let cancelled = second.with(|c| claim_run(c, &unstarted.id, false))?.unwrap();
+        assert_eq!(cancelled.state, JobState::Cancelled);
+        assert!(cancelled.started_at.is_none());
+        Ok(())
     }
 
     #[tokio::test]

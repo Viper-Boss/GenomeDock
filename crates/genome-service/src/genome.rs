@@ -30,7 +30,7 @@ pub const TEMPLATE: &str = "genome_qc";
 
 // HTSlib treats ##idx## as an index selector even inside an otherwise
 // legitimate local filename. Only pass absolute, unambiguous paths to it.
-fn local_hts_path(path: &Path) -> AppResult<()> {
+pub(crate) fn local_hts_path(path: &Path) -> AppResult<()> {
     let name = path.to_string_lossy();
     #[cfg(windows)]
     let local = matches!(path.components().next(), Some(std::path::Component::Prefix(p))

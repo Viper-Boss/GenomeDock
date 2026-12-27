@@ -9,7 +9,7 @@ use crate::App;
 use genome_core::format::{detect_path, FileFormat};
 use genome_core::header::SamHeader;
 use genome_core::model::{declared_depth_from_name, FileRecord, FileReferenceMatch};
-use genome_core::paths::redact_path;
+use genome_core::paths::{redact_path, PathPolicy};
 use genome_core::reference::guess_build;
 use genome_core::{AppError, AppResult, ErrorCode};
 use genome_storage::files::{self as store, FileQuery, NewFile};
@@ -39,6 +39,10 @@ pub struct FilePage {
 
 /// Sibling index files that belong to `path`.
 pub fn find_index(path: &Path, format: FileFormat) -> Option<PathBuf> {
+    index_paths(path, format).find(|p| p.is_file())
+}
+
+fn index_paths(path: &Path, format: FileFormat) -> impl Iterator<Item = PathBuf> {
     let s = path.to_string_lossy();
     let cands: Vec<String> = match format {
         FileFormat::Bam => {
@@ -57,7 +61,82 @@ pub fn find_index(path: &Path, format: FileFormat) -> Option<PathBuf> {
         FileFormat::Fasta | FileFormat::FastaGz => vec![format!("{s}.fai")],
         _ => vec![],
     };
-    cands.into_iter().map(PathBuf::from).find(|p| p.is_file())
+    cands.into_iter().map(PathBuf::from)
+}
+
+fn authorized_index(policy: &PathPolicy, path: &Path, format: FileFormat) -> Option<PathBuf> {
+    index_paths(path, format).find_map(|p| index_path(policy, &p))
+}
+
+// A candidate is derived from the input, not a previously stored canonical
+// path. Windows may return an upper-case .BAI or .FAI for the same sibling.
+fn index_path(policy: &PathPolicy, path: &Path) -> Option<PathBuf> {
+    policy.check_resolved(path).ok()?;
+    let resolved = policy.check_existing(path).ok()?;
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_file() || resolved.parent() != path.parent() {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & REPARSE_POINT != 0
+            || !resolved
+                .file_name()?
+                .to_str()?
+                .eq_ignore_ascii_case(path.file_name()?.to_str()?)
+        {
+            return None;
+        }
+    }
+    #[cfg(not(windows))]
+    if resolved != path {
+        return None;
+    }
+    Some(resolved)
+}
+
+/// A stored canonical path is not a persistent grant. Check its scope before
+/// probing it and reject a new target, even inside an allowed directory.
+fn registered_meta(policy: &PathPolicy, path: &Path) -> AppResult<std::fs::Metadata> {
+    policy
+        .check_resolved(path)
+        .map_err(|_| AppError::new(ErrorCode::PathForbidden))?;
+    let resolved = policy.check_existing(path).map_err(|e| AppError::new(e.code))?;
+    if resolved != path {
+        return Err(AppError::new(ErrorCode::PathForbidden));
+    }
+    let meta = resolved.symlink_metadata()?;
+    if !meta.is_file() {
+        return Err(AppError::new(ErrorCode::PathForbidden));
+    }
+    Ok(meta)
+}
+
+pub(crate) fn registered_path(app: &App, path: &Path) -> AppResult<PathBuf> {
+    registered_meta(&app.policy, path)?;
+    Ok(path.to_path_buf())
+}
+
+fn refresh_access(policy: &PathPolicy, file: &mut FileRecord) {
+    // A different version at the original location is unavailable for this
+    // registration. Keep its previous evidence for comparison and recovery.
+    file.exists = registered_meta(policy, Path::new(&file.path))
+        .is_ok_and(|meta| file.byte_size == meta.len() && file.mtime == mtime(&meta));
+    file.index_path = file
+        .index_path
+        .as_deref()
+        .filter(|_| file.exists)
+        .and_then(|p| index_path(policy, Path::new(p)))
+        .map(|p| p.to_string_lossy().into_owned());
+}
+
+pub(crate) fn registration_changed() -> AppError {
+    AppError::new(ErrorCode::Conflict).with_messages(
+        "原件与登记或已有校验值不符。请核对原件，如需保留新版，请用新路径登记。",
+        "The file differs from its registration or prior checksum. Check the original. Register a new version at a different path.",
+    )
 }
 
 pub(crate) fn mtime(meta: &std::fs::Metadata) -> Option<String> {
@@ -67,6 +146,7 @@ pub(crate) fn mtime(meta: &std::fs::Metadata) -> Option<String> {
 }
 
 pub async fn read_header(app: &App, path: &Path) -> AppResult<SamHeader> {
+    crate::genome::local_hts_path(path)?;
     let tools = app.tools().await?;
     let out = tokio::time::timeout(
         Duration::from_secs(120),
@@ -116,6 +196,11 @@ pub async fn register(app: &Arc<App>, path: &str, check_policy: bool) -> AppResu
         })
         .await?
     {
+        if existing.byte_size != meta.len() || existing.mtime != mtime(&meta) {
+            return Err(registration_changed());
+        }
+        let mut existing = existing;
+        refresh_access(&app.policy, &mut existing);
         return Ok(existing);
     }
     let det = {
@@ -162,7 +247,7 @@ pub async fn register(app: &Arc<App>, path: &str, check_policy: bool) -> AppResu
         header,
         declared_depth: declared,
         declared_depth_source: declared.map(|_| "file_name".to_string()),
-        index_path: find_index(&canon, det.format).map(|p| p.to_string_lossy().to_string()),
+        index_path: authorized_index(&app.policy, &canon, det.format).map(|p| p.to_string_lossy().to_string()),
     };
     let rec = app.db.call(move |c| store::insert(c, &new)).await?;
     app.emit(Event::FilesChanged);
@@ -182,9 +267,17 @@ pub async fn register(app: &Arc<App>, path: &str, check_policy: bool) -> AppResu
 pub async fn list(app: &App, q: FileQuery) -> AppResult<FilePage> {
     let (page, page_size) = (q.page.max(1), q.page_size.clamp(1, 200));
     let (mut items, total) = app.db.call(move |c| store::list(c, &q)).await?;
-    for f in &mut items {
-        f.exists = Path::new(&f.path).exists();
-    }
+    // NAS metadata probes can be slow. Neither a database connection nor
+    // an async runtime thread should wait on a whole page of them.
+    let policy = app.policy.clone();
+    let items = tokio::task::spawn_blocking(move || {
+        for f in &mut items {
+            refresh_access(&policy, f);
+        }
+        items
+    })
+    .await
+    .map_err(AppError::internal)?;
     Ok(FilePage {
         items,
         total,
@@ -200,8 +293,13 @@ pub async fn get(app: &App, id: &str) -> AppResult<FileRecord> {
         .call(move |c| store::get(c, &id))
         .await?
         .ok_or_else(AppError::not_found)?;
-    f.exists = Path::new(&f.path).exists();
-    Ok(f)
+    let policy = app.policy.clone();
+    tokio::task::spawn_blocking(move || {
+        refresh_access(&policy, &mut f);
+        f
+    })
+    .await
+    .map_err(AppError::internal)
 }
 
 pub async fn detail(app: &App, id: &str) -> AppResult<FileDetail> {
@@ -223,10 +321,21 @@ pub async fn detail(app: &App, id: &str) -> AppResult<FileDetail> {
                 .collect()
         })
         .unwrap_or_default();
-    let index_candidates = find_index(Path::new(&file.path), file.format)
-        .map(|p| vec![p.to_string_lossy().to_string()])
-        .unwrap_or_default();
-    let space = Path::new(&file.path).parent().and_then(crate::volume_space);
+    let (index_candidates, space) = if file.exists {
+        let source = PathBuf::from(&file.path);
+        let format = file.format;
+        let policy = app.policy.clone();
+        tokio::task::spawn_blocking(move || {
+            let candidates = authorized_index(&policy, &source, format)
+                .map(|p| vec![p.to_string_lossy().to_string()])
+                .unwrap_or_default();
+            (candidates, source.parent().and_then(crate::volume_space))
+        })
+        .await
+        .map_err(AppError::internal)?
+    } else {
+        (Vec::new(), None)
+    };
     Ok(FileDetail {
         versions: file
             .header

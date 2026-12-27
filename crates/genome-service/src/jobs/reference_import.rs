@@ -4,7 +4,6 @@ use super::*;
 use genome_core::fasta::ContigDigest;
 use genome_storage::references as refs;
 use same_file::Handle;
-use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Seek};
 
@@ -79,23 +78,12 @@ impl Source {
         if !meta.is_file() || meta.len() == 0 {
             return Err(mismatch());
         }
-        #[cfg(unix)]
-        let identity = {
-            use std::os::unix::fs::MetadataExt;
-            (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
-        };
-        #[cfg(windows)]
-        let identity = {
-            let info = winapi_util::file::information(&file)?;
-            (info.volume_serial_number(), info.file_index())
-        };
-        // Store only a change detector for jobs that wait in the queue.
-        let stamp = format!("{identity:?} {:?} {}", meta.modified()?, meta.len());
+        let version = delivery::version(&file, &meta)?;
         Ok(Self {
             path: path.to_owned(),
             handle: Handle::from_file(file)?,
             bytes: meta.len(),
-            version: hex::encode(Sha256::digest(stamp)),
+            version,
         })
     }
     pub(super) fn size(&self) -> u64 {

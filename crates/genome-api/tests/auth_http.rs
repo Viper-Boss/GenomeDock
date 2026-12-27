@@ -400,6 +400,195 @@ async fn manual_reprobe_conflicts_and_cancelled_request_leaves_no_partial_cache(
 }
 
 #[tokio::test]
+async fn delivery_checks_expose_only_public_results_in_snapshots_and_events() {
+    use futures_util::StreamExt;
+    use genome_core::model::{JobKind, JobState, ProgressKind};
+    use genome_service::events::Event;
+    use genome_storage::jobs as store;
+
+    const PRIVATE: &str = "private-canary/legacy.sam";
+    let (r, tmp, service) = test_app(true).await;
+    // This fixture only exercises the HTTP boundary. No external program is needed.
+    service.engines.write().await.samtools.ok = false;
+    let path = tmp.path().join("public").join(PRIVATE);
+    std::fs::create_dir(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"@HD\tVN:1.6\n@SQ\tSN:fixture\tLN:10\n").unwrap();
+    let file = genome_service::files::register(&service, path.to_str().unwrap(), true)
+        .await
+        .unwrap();
+    let setup = post("/api/v1/auth/setup")
+        .header("x-genomedock", "1")
+        .body(Body::from(r#"{"username":"admin","password":"correct-horse"}"#))
+        .unwrap();
+    let session = send(&r, setup).await.2.unwrap();
+    let cookie = session.split(';').next().unwrap();
+    let get = |url: &str| {
+        Request::get(url)
+            .header(header::COOKIE, cookie)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let read = async |req| {
+        let (status, body, _) = send(&r, req).await;
+        assert_eq!(status, StatusCode::OK);
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    let assert_private = |job: &Value, kind: JobKind| {
+        assert_eq!(job["kind"], kind.as_str());
+        assert_eq!(job["title"], genome_service::jobs::kind_title(kind));
+        assert_eq!(job["input_file_id"], file.id);
+        assert!(!job.to_string().contains("private-canary"));
+        assert!(!job.to_string().contains("legacy.sam"));
+        for field in [
+            "output_path",
+            "input_redacted",
+            "output_redacted",
+            "command_summary",
+            "tool_versions",
+        ] {
+            assert!(job[field].is_null(), "{field} should be private");
+        }
+    };
+    for (kind, key) in [
+        (JobKind::Sha256, "mr1ny2bo-46abcxyz-1"),
+        (JobKind::Quickcheck, "mr1ny2bo-46abcxyz-2"),
+    ] {
+        let request = json!({"kind":kind.as_str(), "file_id":file.id, "client_request_id":key});
+        let create = post("/api/v1/jobs")
+            .header("x-genomedock", "1")
+            .header(header::COOKIE, cookie)
+            .body(Body::from(request.to_string()))
+            .unwrap();
+        let submitted = read(create).await;
+        assert_private(&submitted, kind);
+        assert_eq!(submitted["params"], json!({"request":request}));
+        let url = format!("/api/v1/jobs/{}", submitted["id"].as_str().unwrap());
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let current = read(get(&url)).await;
+                assert_private(&current, kind);
+                if matches!(current["state"].as_str(), Some("completed" | "failed")) {
+                    assert_eq!(
+                        current["state"],
+                        if kind == JobKind::Sha256 { "completed" } else { "failed" }
+                    );
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    // Seed old records directly: private fields existed in historical titles,
+    // retry parameters, event details, reports and diagnostics, even on success.
+    let stream = r.clone().oneshot(get("/api/v1/events")).await.unwrap();
+    assert_eq!(stream.status(), StatusCode::OK);
+    let mut frames = stream.into_body().into_data_stream();
+    let digest = "ab".repeat(32);
+    for kind in [JobKind::Sha256, JobKind::Quickcheck] {
+        let mut legacy = store::NewJob {
+            kind,
+            title: PRIVATE.into(),
+            input_file_id: Some(file.id.clone()),
+            input_path: Some(PRIVATE.into()),
+            output_path: Some(PRIVATE.into()),
+            params: json!({"request":{"kind":PRIVATE,"file_id":PRIVATE,"client_request_id":PRIVATE},
+                           "source_version":PRIVATE,"extra":PRIVATE}),
+            progress_kind: ProgressKind::Unsupported,
+            client_request_id: None,
+        };
+        let result = if kind == JobKind::Sha256 {
+            json!({"sha256":digest,"note_zh":PRIVATE,"note_en":PRIVATE,"extra":PRIVATE})
+        } else {
+            json!({"passed":false,"exit_code":4,"note_zh":PRIVATE,"note_en":PRIVATE,"extra":PRIVATE})
+        };
+        let stored = service
+            .db
+            .with(|db| {
+                let id = store::enqueue(db, &legacy)?.0.id;
+                store::transition(db, &id, JobState::Running, "started", None)?;
+                store::update_progress(db, &id, Some(PRIVATE), ProgressKind::Unsupported, None, None)?;
+                store::set_command(db, &id, PRIVATE, &json!({"engine":PRIVATE}))?;
+                store::set_result(db, &id, &result)?;
+                store::transition(db, &id, JobState::Completed, "completed", Some(json!({"path":PRIVATE})))
+            })
+            .unwrap();
+        assert_eq!(stored.result.as_ref(), Some(&result));
+        let url = format!("/api/v1/jobs/{}", stored.id);
+        let detail = read(get(&url)).await;
+        assert_private(&detail, kind);
+        assert!(detail["stage"].is_null());
+        let visible = &detail["result"];
+        for note in ["note_zh", "note_en"] {
+            assert!(visible[note].as_str().is_some_and(|s| !s.is_empty()));
+        }
+        if kind == JobKind::Sha256 {
+            assert_eq!(visible["sha256"], digest);
+            assert_eq!(visible.as_object().unwrap().len(), 3);
+        } else {
+            assert_eq!(visible["passed"], false);
+            assert_eq!(visible["exit_code"], 4);
+            assert_eq!(visible.as_object().unwrap().len(), 4);
+        }
+        let events = read(get(&format!("{url}/events"))).await;
+        let history = events.as_array().unwrap();
+        assert!(history.iter().any(|e| e["message_code"] == "completed"));
+        assert!(history.iter().all(|e| e["detail"].is_null()));
+        assert!(!events.to_string().contains("private-canary"));
+        for (endpoint, field) in [("/api/v1/jobs", "items"), ("/api/v1/dashboard", "recent_jobs")] {
+            let page = read(get(endpoint)).await;
+            let jobs = page[field].as_array().unwrap();
+            assert_eq!(jobs.iter().find(|j| j["id"] == stored.id), Some(&detail));
+        }
+        service.emit(Event::JobUpdated(stored.clone()));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(frame) = frames.next().await {
+                let bytes = frame.unwrap();
+                let text = std::str::from_utf8(&bytes).unwrap();
+                if !text.contains("job_updated") {
+                    continue;
+                }
+                let data = text.lines().find_map(|s| s.strip_prefix("data:")).unwrap();
+                let event: Value = serde_json::from_str(data).unwrap();
+                if event["data"]["id"] == stored.id {
+                    assert_eq!(event["data"], detail);
+                    return;
+                }
+            }
+            panic!("missing check event");
+        })
+        .await
+        .unwrap();
+
+        // Corrupt historical values must not become usable results. Failed
+        // records may also retain a result written before an older crash.
+        legacy.output_path = None;
+        let failed = service
+            .db
+            .with(|db| {
+                let malformed = json!({"sha256":PRIVATE,"passed":PRIVATE,"exit_code":PRIVATE});
+                store::set_result(db, &stored.id, &malformed)?;
+                let id = store::enqueue(db, &legacy)?.0.id;
+                store::set_error(db, &id, PRIVATE, PRIVATE)?;
+                store::set_result(db, &id, &result)?;
+                store::transition(db, &id, JobState::Failed, "failed", None)
+            })
+            .unwrap();
+        for job in [
+            read(get(&url)).await,
+            read(get(&format!("/api/v1/jobs/{}", failed.id))).await,
+        ] {
+            assert_private(&job, kind);
+            assert!(job["result"].is_null());
+        }
+    }
+    drop(frames);
+    service.stop().await;
+}
+
+#[tokio::test]
 async fn reads_zip_lookup_is_private_authenticated_post_only_and_read_only() {
     const LOOKUP: &str = "/api/v1/jobs/lookup";
     const KEY: &str = "mr1ny2bo-46abcxyz-12";

@@ -292,7 +292,7 @@ pub async fn file_detail(State(s): State<ApiState>, Path(id): Path<String>) -> A
 }
 
 pub async fn check_file(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<genome_core::model::Job> {
-    Ok(Json(
+    Ok(job_response(
         jobs::create(
             &s.app,
             jobs::CreateJobRequest {
@@ -713,7 +713,13 @@ pub async fn job_events(
     Path(id): Path<String>,
 ) -> ApiResult<Vec<genome_core::model::JobEvent>> {
     let mut events = jobs::events(&s.app, &id).await?;
-    if !events.is_empty() && jobs::get(&s.app, &id).await?.kind == genome_core::model::JobKind::ReferenceImport {
+    use genome_core::model::JobKind;
+    if !events.is_empty()
+        && matches!(
+            jobs::get(&s.app, &id).await?.kind,
+            JobKind::ReferenceImport | JobKind::Sha256 | JobKind::Quickcheck
+        )
+    {
         for event in &mut events {
             event.detail = None;
         }

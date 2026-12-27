@@ -123,9 +123,11 @@ fn insert_job(conn: &mut Connection, n: &NewJob, queue: bool) -> AppResult<(Job,
             // The UNIQUE key spans all job kinds. Check both directions under
             // the same write lock. Compare the submitted values, not mutable
             // planner defaults such as the current effective thread count.
-            if (existing.kind == JobKind::ReadsZip || n.kind == JobKind::ReadsZip)
+            let bound = |kind| matches!(kind, JobKind::ReadsZip | JobKind::Sha256 | JobKind::Quickcheck);
+            if (bound(existing.kind) || bound(n.kind))
                 && (existing.kind != n.kind
                     || existing.params["request"] != n.params["request"]
+                    || existing.params["source_version"] != n.params["source_version"]
                     || existing.input_file_id != n.input_file_id
                     || existing.output_path != n.output_path
                     || input_path(&tx, &existing.id)? != n.input_path)
@@ -441,15 +443,79 @@ pub fn finish_discard(conn: &mut Connection, id: &str) -> AppResult<Vec<Job>> {
     Ok(updated)
 }
 
-pub fn set_result(conn: &mut Connection, id: &str, result: &serde_json::Value) -> AppResult<()> {
+/// A check result must never become the baseline for a file if cancellation
+/// won the race, the original registration changed, or the terminal event
+/// cannot be recorded. Compare and publish under the same SQLite write lock.
+pub fn complete_check(conn: &mut Connection, id: &str, result: &serde_json::Value) -> AppResult<Job> {
+    use genome_core::model::QuickcheckStatus;
+
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(db_err)?;
-    tx.execute(
+    let job = get(&tx, id)?.ok_or_else(AppError::not_found)?;
+    let conflict = || AppError::new(ErrorCode::Conflict);
+    if !matches!(job.kind, JobKind::Sha256 | JobKind::Quickcheck) {
+        return Err(conflict());
+    }
+    if matches!(job.state, JobState::CancelRequested | JobState::Cancelling) {
+        let cancelled = transition(&tx, id, JobState::Cancelled, "cancelled", None)?;
+        tx.commit().map_err(db_err)?;
+        return Ok(cancelled);
+    }
+    if job.state != JobState::Running {
+        return Err(conflict());
+    }
+    let fid = job.input_file_id.as_deref().ok_or_else(conflict)?;
+    let record = crate::files::get(&tx, fid)?.ok_or_else(AppError::not_found)?;
+    if input_path(&tx, id)?.as_deref() != Some(record.path.as_str())
+        || job.params["file_id"].as_str() != Some(fid)
+        || job.params["source_bytes"].as_u64() != Some(record.byte_size)
+        || job.params.get("source_mtime") != Some(&serde_json::json!(record.mtime))
+    {
+        return Err(conflict());
+    }
+    match job.kind {
+        JobKind::Sha256 => {
+            let digest = result["sha256"]
+                .as_str()
+                .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+                .ok_or_else(conflict)?;
+            if record.sha256.is_some_and(|prior| !prior.eq_ignore_ascii_case(digest)) {
+                return Err(conflict());
+            }
+            crate::files::set_sha256(&tx, fid, digest)?;
+        }
+        JobKind::Quickcheck => {
+            let status = if result["passed"].as_bool().ok_or_else(conflict)? {
+                QuickcheckStatus::Passed
+            } else {
+                QuickcheckStatus::Failed
+            };
+            crate::files::set_quickcheck(&tx, fid, status)?;
+        }
+        _ => return Err(conflict()),
+    }
+    write_result(&tx, id, result)?;
+    update_progress(&tx, id, Some("done"), ProgressKind::Exact, Some(1.0), None)?;
+    let done = transition(&tx, id, JobState::Completed, "completed", None)?;
+    tx.commit().map_err(db_err)?;
+    Ok(done)
+}
+
+fn write_result(conn: &Connection, id: &str, result: &serde_json::Value) -> AppResult<()> {
+    conn.execute(
         "UPDATE jobs SET result_json = ?2 WHERE id = ?1",
         params![id, to_json(result)],
     )
     .map_err(db_err)?;
+    Ok(())
+}
+
+pub fn set_result(conn: &mut Connection, id: &str, result: &serde_json::Value) -> AppResult<()> {
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(db_err)?;
+    write_result(&tx, id, result)?;
     if result["checkpoint"]["cleaned"] == true {
         let job = get(&tx, id)?.ok_or_else(AppError::not_found)?;
         if let Some(checkpoint) = job.params["checkpoint_id"].as_str() {
@@ -499,7 +565,7 @@ pub fn recover_after_restart(conn: &Connection) -> AppResult<Vec<String>> {
     let pending = {
         let mut stmt = tx
             .prepare(
-                "SELECT j.id, j.state, cancelled.job_id IS NOT NULL
+                "SELECT j.id, j.state, cancelled.job_id IS NOT NULL, j.type
              FROM jobs j LEFT JOIN (
                SELECT DISTINCT s.job_id FROM workflow_steps s JOIN workflows w ON w.id=s.workflow_id
                WHERE w.state='cancelled' AND s.job_id IS NOT NULL
@@ -511,13 +577,18 @@ pub fn recover_after_restart(conn: &Connection) -> AppResult<Vec<String>> {
             .map_err(db_err)?;
         let rows = stmt
             .query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?))
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, bool>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
             })
             .map_err(db_err)?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?
     };
     let mut requeue = Vec::new();
-    for (id, state, cancelled) in pending {
+    for (id, state, cancelled, kind) in pending {
         let mut state = JobState::parse(&state).ok_or_else(|| AppError::internal("invalid job state"))?;
         // A crash may happen after cancelling the workflow but before its
         // child receives the cancellation. Never restart that child.
@@ -529,7 +600,21 @@ pub fn recover_after_restart(conn: &Connection) -> AppResult<Vec<String>> {
             | JobState::Validating
             | JobState::Queued
             | JobState::WaitingReference
-            | JobState::WaitingSpace => requeue.push(id),
+            | JobState::WaitingSpace => {
+                if matches!(kind.as_str(), "sha256" | "quickcheck") {
+                    let job = get(&tx, &id)?.ok_or_else(AppError::not_found)?;
+                    if job.params["source_version"].as_str().is_none()
+                        || job.params["source_bytes"].as_u64().is_none()
+                        || job.params.get("source_mtime").is_none()
+                    {
+                        set_error(&tx,&id,ErrorCode::JobInterrupted.as_str(),
+                            "旧版检查未记录原文件版本，请核对文件后重试。 / Earlier check has no file snapshot. Review the input and retry.")?;
+                        transition(&tx, &id, JobState::Interrupted, "check_requires_snapshot", None)?;
+                        continue;
+                    }
+                }
+                requeue.push(id);
+            }
             JobState::CancelRequested | JobState::Cancelling => {
                 transition(&tx, &id, JobState::Cancelled, "cancelled_on_restart", None)?;
             }
@@ -567,6 +652,92 @@ mod tests {
     }
 
     const CHECKPOINT: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn file_checks_commit_with_the_event_and_never_after_cancellation() {
+        use genome_core::model::QuickcheckStatus;
+        for kind in [JobKind::Sha256, JobKind::Quickcheck] {
+            Db::open_in_memory().unwrap().with(|c| {
+                let path="/data/x/s.cram";
+                let file=crate::files::insert(c,&crate::files::tests::sample(path))?;
+                let job=|| {
+                    let mut n=nj(None);
+                    n.kind=kind;
+                    n.output_path=None;
+                    n.input_file_id=Some(file.id.clone());
+                    n.params=serde_json::json!({"file_id":file.id,"source_bytes":file.byte_size,"source_mtime":file.mtime});
+                    n
+                };
+                let submit=|db:&mut Connection| -> AppResult<String>{
+                    let id=enqueue(db,&job())?.0.id;
+                    transition(db,&id,JobState::Running,"started",None)?;
+                    Ok(id)
+                };
+                let digest="ba".repeat(32);
+                let result=if kind==JobKind::Sha256 {serde_json::json!({"sha256":digest})} else {serde_json::json!({"passed":false})};
+                let untouched=|db:&Connection| ->AppResult<()> {
+                    let current=crate::files::get(db,&file.id)?.unwrap();
+                    assert_eq!(current.sha256,None);
+                    assert_eq!(current.quickcheck_status,QuickcheckStatus::NotRun);
+                    Ok(())
+                };
+                let id=submit(c)?;
+                transition(c,&id,JobState::CancelRequested,"cancel_requested",None)?;
+                let cancelled=complete_check(c,&id,&result)?;
+                assert_eq!(cancelled.state,JobState::Cancelled);
+                assert_eq!(cancelled.result,None);
+                untouched(c)?;
+                let id=submit(c)?;
+                assert!(complete_check(c,&id,&serde_json::json!({})).is_err());
+                c.execute_batch("CREATE TEMP TRIGGER reject_done BEFORE INSERT ON job_events
+                     WHEN NEW.message_code='completed' BEGIN SELECT RAISE(ABORT,'simulated failure'); END;").unwrap();
+                assert!(complete_check(c,&id,&result).is_err());
+                assert_eq!(get(c,&id)?.unwrap().state,JobState::Running);
+                assert!(get(c,&id)?.unwrap().result.is_none());
+                untouched(c)?;
+                c.execute_batch("DROP TRIGGER reject_done").unwrap();
+                let completed=complete_check(c,&id,&result)?;
+                assert_eq!(completed.state,JobState::Completed);
+                assert_eq!(completed.result,Some(result.clone()));
+                assert!(complete_check(c,&id,&result).is_err());
+                let updated=crate::files::get(c,&file.id)?.unwrap();
+                if kind==JobKind::Sha256 {assert_eq!(updated.sha256,Some(digest));}
+                else {assert_eq!(updated.quickcheck_status,QuickcheckStatus::Failed);}
+                Ok(())
+            }).unwrap();
+        }
+    }
+
+    #[test]
+    fn check_request_keys_cannot_alias_another_source_or_operation() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("checks.db")).unwrap();
+        db.with(|c| {
+            for (kind, key) in [(JobKind::Quickcheck, "q"), (JobKind::Sha256, "s")] {
+                let mut n = nj(Some(key));
+                n.kind = kind;
+                n.output_path = None;
+                n.params = serde_json::json!({"source_version":"abc"});
+                let (accepted, created) = enqueue(c, &n)?;
+                assert!(created);
+                let (same, created) = enqueue(c, &n)?;
+                assert!(!created);
+                assert_eq!(accepted.id, same.id);
+                for change in 0..4 {
+                    let mut other = n.clone();
+                    match change {
+                        0 => other.kind = JobKind::Stats,
+                        1 => other.input_path = Some("/data/elsewhere".into()),
+                        2 => other.input_file_id = Some("new-registration".into()),
+                        _ => other.params["source_version"] = "def".into(),
+                    }
+                    assert_eq!(enqueue(c, &other).unwrap_err().code, ErrorCode::Conflict);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
 
     fn failed_with_retry(c: &mut Connection) -> AppResult<(String, NewJob)> {
         let file = crate::files::insert(c, &crate::files::tests::sample("/data/x/s.cram"))?;
@@ -1058,6 +1229,37 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn restart_interrupts_legacy_checks_without_reviving_cancelled_ones() {
+        Db::open_in_memory()
+            .unwrap()
+            .with(|c| {
+                let mut current = Vec::new();
+                let mut legacy = Vec::new();
+                for kind in [JobKind::Sha256, JobKind::Quickcheck] {
+                    let mut job = nj(None);
+                    job.kind = kind;
+                    job.output_path = None;
+                    let cancelled = enqueue(c, &job)?.0;
+                    transition(c, &cancelled.id, JobState::CancelRequested, "cancel_requested", None)?;
+                    legacy.push(enqueue(c, &job)?.0.id);
+                    job.params =
+                        serde_json::json!({"source_version":"a".repeat(64),"source_bytes":4,"source_mtime":null});
+                    current.push(enqueue(c, &job)?.0.id);
+                }
+                assert_eq!(recover_after_restart(c)?, current);
+                assert_eq!(count_by_state(c, &[JobState::Cancelled])?, 2);
+                for id in legacy {
+                    let job = get(c, &id)?.unwrap();
+                    assert_eq!(job.state, JobState::Interrupted);
+                    assert_eq!(job.error_code.as_deref(), Some(ErrorCode::JobInterrupted.as_str()));
+                    assert!(job.result.is_none());
+                }
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]
