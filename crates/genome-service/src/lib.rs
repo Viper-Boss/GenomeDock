@@ -14,6 +14,7 @@ pub mod events;
 pub mod files;
 pub mod genes;
 pub mod genome;
+mod instance;
 pub mod jobs;
 pub mod monitor;
 pub mod references;
@@ -73,6 +74,8 @@ pub struct App {
     pub downloads: downloads::DownloadRuntime,
     pub usage: usage::UsageRuntime,
     pub shutdown: CancellationToken,
+    // Drop after the database and all runtime state, including task owners.
+    _instance: instance::Instance,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -106,7 +109,7 @@ impl App {
     }
 
     async fn start_inner(mut cfg: AppConfig, offline_default: bool) -> AppResult<Arc<App>> {
-        std::fs::create_dir_all(&cfg.data_dir)?;
+        let instance = instance::Instance::acquire(&cfg).await?;
         let db = Db::open(&cfg.db_path())?;
         if cfg.mode == Mode::Desktop && std::env::var_os("GENOMEDOCK_PUBLIC_DIR").is_none() {
             let storage: settings::StorageSettings =
@@ -138,6 +141,9 @@ impl App {
             .excluded
             .push(genome_core::paths::canonical(&cfg.managed_engines_dir())?);
         policy.excluded.push(genome_core::paths::canonical(&cfg.private_dir())?);
+        policy
+            .excluded
+            .push(genome_core::paths::canonical(&instance::directory(&cfg))?);
         let offline = if offline_default {
             settings::initial_offline(&db)?
         } else {
@@ -172,6 +178,7 @@ impl App {
             downloads: downloads::DownloadRuntime::default(),
             usage,
             shutdown: CancellationToken::new(),
+            _instance: instance,
             db,
             cfg,
         });
