@@ -16,6 +16,7 @@ import type { Job } from '../api/types'
 import { bytes } from '../utils/format'
 import { isTauri, revealPath } from '../utils/desktop'
 import { api } from '../api/client'
+import CheckExtracted from './CheckExtracted.vue'
 import VerifyPack from './VerifyPack.vue'
 import PackChecksums from './PackChecksums.vue'
 import ReferenceReceipt from './ReferenceReceipt.vue'
@@ -258,6 +259,7 @@ async function showPath(reveal = false) {
       </div>
     </details>
     <VerifyPack :job="job" />
+    <CheckExtracted :job="job" />
   </section>
 </template>
 <style scoped>

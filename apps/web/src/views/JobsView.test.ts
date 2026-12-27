@@ -291,6 +291,28 @@ it.each([
   },
 )
 
+it('keeps extracted-file checks separate from ZIP checks, with the correct read-only byte count', async () => {
+  const params = { recovered: true, source_kind: other.kind, source_job_id: other.id }
+  const current = {
+    ...check,
+    params,
+    result: { ...params, verified: true, files: 3, bytes: 725, skipped: 1, source_skipped: 2 },
+  }
+  api.get.mockImplementation(async (url: string) =>
+    url.includes('group=archive') ? rows([current]) : url.endsWith(check.id) ? current : response(url),
+  )
+  const { view, router } = await render(check.id, 'archive')
+  expect(view.get('.task-title').text()).toContain('Extracted files')
+  expect(view.get('#extract-result').attributes('data-code')).toBe('match')
+  expect(view.get('.detail .kv').text()).toContain('725 B')
+  expect(view.text()).not.toContain('private-sample')
+  expect(view.find('#pack-verified').exists()).toBe(false)
+  expect(view.find('#archive-inspection').exists()).toBe(false)
+  await view.get('#extract-source').trigger('click')
+  await flushPromises()
+  expect(router.currentRoute.value.fullPath).toBe('/jobs?id=' + other.id)
+})
+
 it('exposes manual output inspection only for an unsuccessful archive, never automatically', async () => {
   const job = { ...old, state: 'interrupted', result: null }
   api.get.mockImplementation(async (url: string) => (url.endsWith(job.id) ? job : response(url)))

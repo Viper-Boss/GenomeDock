@@ -139,11 +139,22 @@ impl Plan {
         if self.check_root(policy, root)? != root || Handle::from_path(root)? != pin {
             return Err(changed());
         }
-        Ok(json!({
+        let mut receipt = json!({
             "verified":true, "recovered":true, "source_job_id":self.source.id,
             "source_kind":self.source.kind, "files":summary["files"],
             "bytes":summary["bytes"], "skipped":summary["skipped"]
-        }))
+        });
+        // The scan of a restored folder can skip fewer entries because the
+        // original run included items that were never archived.
+        if self.source.kind == JobKind::InstrumentZip {
+            let original = self.source.result.as_ref().ok_or_else(invalid)?;
+            let skipped = original["skipped"]
+                .as_u64()
+                .filter(|s| *s <= 100_000)
+                .ok_or_else(invalid)?;
+            receipt["source_skipped"] = json!(skipped);
+        }
+        Ok(receipt)
     }
 }
 

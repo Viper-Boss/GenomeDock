@@ -43,7 +43,7 @@ const volume = computed(() => {
   if (kind === 'pack_verify')
     return {
       label: en.value ? 'Checked' : '已复查',
-      value: result?.verified ? result.bytes + result.index_bytes : bytes_written,
+      value: result?.verified ? result.bytes + (result.index_bytes ?? 0) : bytes_written,
     }
   if (
     (kind.startsWith('clinvar_') && !(kind === 'clinvar_annotate' && result?.bytes)) ||

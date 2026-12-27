@@ -12,6 +12,7 @@ import { diagnostics } from '../diagnostics'
 import RealignReport from '../components/RealignReport.vue'
 import ArchiveInspection from '../components/ArchiveInspection.vue'
 import ArchiveCheckResult from '../components/ArchiveCheckResult.vue'
+import ExtractedCheckResult from '../components/ExtractedCheckResult.vue'
 import ReadPackResult from '../components/ReadPackResult.vue'
 import QualitySummary from '../components/QualitySummary.vue'
 import ReportModal from '../components/ReportModal.vue'
@@ -289,7 +290,10 @@ async function retry() {
             }}
           </div>
           <ArchiveInspection v-if="isArchive(job)" :key="job.id" :job="job" />
-          <ArchiveCheckResult v-if="job.kind === 'pack_verify'" :job="job" />
+          <template v-if="job.kind === 'pack_verify'">
+            <ExtractedCheckResult v-if="job.params?.recovered === true || job.result?.recovered === true" :job="job" />
+            <ArchiveCheckResult v-else :job="job" />
+          </template>
           <ReadPackResult v-if="job.state==='completed' && (job.kind==='reads_zip' || job.kind==='reads_cram' || job.kind==='instrument_zip') && job.result" :key="job.id" :job="job" />
           <div v-if="job.result?.checkpoint" class="small muted">{{ locale === 'en' ? 'Verified segments reused' : '已复用校验通过的分段' }} {{ job.result.checkpoint.reused }} / {{ job.result.checkpoint.total }}</div>
           <div v-if="job.kind==='clinvar_update' && job.result" class="notice stack small">

@@ -315,6 +315,69 @@ fn recovered(id: &str, directory: &Path) -> CreateJobRequest {
 }
 
 #[tokio::test]
+async fn reads_zip_request_id_is_bound_to_the_original_submission_in_both_directions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(tmp.path(), 2).await;
+    let key = "mp17jf10-abc129xy-1";
+    let hash_key = "mp17jf10--2";
+    let request = CreateJobRequest {
+        kind: JobKind::ReadsZip,
+        client_request_id: Some(key.into()),
+        file_id: Some(f.file_id.clone()),
+        output_dir: Some(f.copy.parent().unwrap().to_str().unwrap().into()),
+        output_name: Some("PrivateQA-first.zip".into()),
+        ..Default::default()
+    };
+    let first = jobs::create(&f.app, request.clone()).await.unwrap();
+    let done = wait(&f.app, first, JobState::Completed).await;
+    let archive = PathBuf::from(done.output_path.as_ref().unwrap());
+    // The path is now occupied. Lookup must never re-plan or re-submit.
+    let found = jobs::lookup_reads_zip(&f.app, key).await.unwrap();
+    assert_eq!(found.id, done.id);
+    assert_eq!(found.state, JobState::Completed);
+    fs::rename(&archive, &f.copy).unwrap();
+    let hash = CreateJobRequest {
+        kind: JobKind::Sha256,
+        client_request_id: Some(hash_key.into()),
+        file_id: Some(f.file_id.clone()),
+        ..Default::default()
+    };
+    let hashed = jobs::create(&f.app, hash.clone()).await.unwrap();
+    wait(&f.app, hashed, JobState::Completed).await;
+    for other in [hash_key, "mp17jf10-abc129xy-3"] {
+        assert_eq!(
+            jobs::lookup_reads_zip(&f.app, other).await.unwrap_err().code,
+            ErrorCode::NotFound
+        );
+    }
+    for changed in [
+        CreateJobRequest {
+            output_name: Some("PrivateQA-other.zip".into()),
+            ..request.clone()
+        },
+        CreateJobRequest {
+            threads: Some(1),
+            ..request.clone()
+        },
+        CreateJobRequest {
+            client_request_id: Some(hash_key.into()),
+            ..request.clone()
+        },
+        CreateJobRequest {
+            client_request_id: Some(key.into()),
+            ..hash
+        },
+    ] {
+        f.rejected(changed, ErrorCode::Conflict).await;
+    }
+    let same = jobs::create(&f.app, request).await.unwrap();
+    assert_eq!(same.id, done.id);
+    assert_eq!(jobs::list(&f.app, "all", 1, 10).await.unwrap().1, 3);
+    assert!(!archive.exists());
+    f.app.stop().await;
+}
+
+#[tokio::test]
 async fn recovered_paired_uses_exact_gzip_bytes_and_checks_both_originals() {
     use std::io::Write;
     let tmp = tempfile::tempdir().unwrap();
@@ -385,6 +448,8 @@ async fn recovered_instrument_requires_new_inventory_and_a_separate_tree() {
     fs::create_dir_all(&lane).unwrap();
     let original = lane.join("PrivateQA.bcl");
     fs::write(&original, b"1234").unwrap();
+    fs::write(input.join("notes.txt"), b"not archived").unwrap();
+    fs::write(input.join(".hidden"), b"private").unwrap();
     let directory = input.to_str().unwrap().to_owned();
     let preview = jobs::preview_instrument(&f.app, directory.clone()).await.unwrap();
     let archive = jobs::create(
@@ -417,7 +482,7 @@ async fn recovered_instrument_requires_new_inventory_and_a_separate_tree() {
         done.result,
         Some(json!({
             "verified":true,"recovered":true,"source_job_id":archive.id,"source_kind":"instrument_zip",
-            "files":1,"bytes":4,"skipped":1
+            "files":1,"bytes":4,"skipped":1,"source_skipped":2
         }))
     );
     check_recovered(done, &archive.id, JobKind::InstrumentZip);
