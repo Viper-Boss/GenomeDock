@@ -16,6 +16,12 @@
 
 ## 我的基因组
 
+### 交付验收
+
+- `GET /files` 和 `GET /files/{id}` 重新检查当前授权和登记文件。`exists=false` 也可能表示路径指向的普通文件发生变化、大小或修改时间与登记不符。此时保留历史摘要，不提供索引路径或卷信息。重新登记同一路径发现元数据变化返回 409 `CONFLICT`。
+- 每次确认后逐个调用 `POST /jobs`，例如 `{"kind":"sha256","file_id":"<id>","client_request_id":"<key>"}`。BAM、CRAM 和 SAM 可用 `quickcheck`。同一请求键不可换操作或源文件。不要发送清单、预期摘要或路径。检查任务对外仅保留请求中的类型、文件 ID 和安全格式的请求 ID，事件不返回详情。
+- 用 `GET /jobs/{id}` 核对任务、输入和状态。仅 `completed` 且结果有效时读取 `result.sha256` 或 `result.passed`。快速检查的 `false` 表示未通过。SHA-256 与供应方清单在客户端比较。取消、版本冲突或写入失败不会更新文件校验结果。重启时，缺少文件快照的旧版未开始检查会标记为 `interrupted`，确认输入后可显式重试。
+
 ### 局部覆盖
 
 1. `GET /genome/coverage-options` 返回 `{files:[{id,display_name,byte_size,created_at,reference_id}],references:[{id,name,created_at}]}`。仅列授权范围内已登记的 BAM/CRAM 和已验证参考。`reference_id` 可为 null。列表不逐项检查磁盘可用性。

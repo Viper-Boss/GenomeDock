@@ -4,7 +4,9 @@
 - Add byte-preserving ZIP archives for FASTQ and selected instrument files, optional reference fingerprints, and short-read CRAM with a required verified FASTA and CRAI index. Check original outputs or moved copies against saved SHA-256 values.
 - Preview skipped instrument entries by reason and check space on each output volume. Review the actual single-job destination, or group up to 24 FASTQ files into 12 separate ZIP jobs.
 - Offer a first-run shortcut to packing, desktop path entry alongside the system picker and a dedicated reconnect screen that never resubmits a job.
-- Check delivery inventories, inspect local coverage gaps, review individual calls and favorite variants across local ClinVar snapshots, and export an annual workspace summary.
+- Review a local SHA-256 manifest, confirm up to 24 full reads at a time and stop on the first discrepancy. Open a checked FASTQ pair together for ZIP or reference-based CRAM packing.
+- Protect previous checksums on file changes, commit check results with task status, and distinguish quick check failures from completed calculations. Hide check filenames by default.
+- Inspect local coverage gaps, review individual calls and favorite variants across local ClinVar snapshots, and export an annual workspace summary.
 - Import and check local FASTA files directly during packing. Validate existing index offsets, avoid overwriting verified references and redact import task paths.
 - Export a checksum list and optional reference record. Verify ZIP or CRAM with its index in a fresh workspace, with an optional byte-for-byte check of the original FASTA.
 - Check manually extracted files against the original ZIP job or an independent record bound to a ZIP verified on the new device. Ignore extracted manifests and show the scope of each check.

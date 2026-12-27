@@ -213,9 +213,11 @@ Use **Convert** to archive supported instrument files or FASTQ groups, or to ali
 
 ## 我的基因组 / My genome · 开发预览
 
+拿到测序文件后，可先[导入交付方的 SHA-256 清单](docs/USER_GUIDE.md#批量核对并打包)。[预览读取量和顺序](docs/media/incremental/delivery-review-zh-CN-1280.png)后逐份核对，遇到不一致会停下。已核对的 R1 和 R2 可以一起带入打包页，由你确认原样 ZIP 或选择已验证参考生成 CRAM。
+
 在[个人工作台](docs/USER_GUIDE.md#我的基因组)核对测序交付清单、查看授权档案的位点证据，并对比两份本地 ClinVar 快照。缺失与未匹配单独显示。还可检查局部低覆盖区间、批量复查收藏的变异和查看工作区年度回顾。个人数据示例均为合成。
 
-[Check deliveries](docs/media/incremental/personal-delivery.png), [review a locus](docs/media/incremental/personal-locus.png) [compare local ClinVar snapshots](docs/media/incremental/personal-changes.png), inspect coverage gaps, recheck favorites and [review workspace activity](docs/media/incremental/personal-year.png). Research preview only.
+[Review a supplier’s checksum list](docs/USER_GUIDE.md#批量核对并打包) locally and confirm each batch before reading the files. After the [batch preview](docs/media/incremental/delivery-review-en-1280-dark.png), a verified FASTQ pair can open together in the ZIP or CRAM packing form. You can also [review a locus](docs/media/incremental/personal-locus.png), [compare local ClinVar snapshots](docs/media/incremental/personal-changes.png), inspect coverage gaps, recheck favorites and [review workspace activity](docs/media/incremental/personal-year.png). Research preview only.
 
 ## 全基因组质控与浏览 / Genome workspace
 
