@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createPinia } from 'pinia'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { createI18n } from 'vue-i18n'
@@ -393,4 +393,282 @@ it('coalesces file changes, suspends links offline and retires just the removed 
   } finally {
     vi.useRealTimers()
   }
+})
+
+describe('private delivery report', () => {
+  const preview = by('report-preview')
+  const create = vi.fn(() => 'blob:delivery')
+  const revoke = vi.fn()
+  const save = vi.fn()
+  beforeEach(() => {
+    vi.stubGlobal(
+      'URL',
+      class extends URL {
+        static createObjectURL = create
+        static revokeObjectURL = revoke
+      },
+    )
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      save(this.download, this.href)
+    })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+  function available(view: Awaited<ReturnType<typeof inspect>>['view']) {
+    const button = view.find<HTMLButtonElement>(by('report'))
+    return button.exists() && !button.element.disabled
+  }
+  async function measured() {
+    const { view, upload, start } = await inspect([one, { ...two, sha256: b }, file('c', 'Other.fq')])
+    await upload(list)
+    expect(available(view)).toBe(false)
+    await start()
+    expect(available(view)).toBe(true)
+    mock.post.mockClear()
+    mock.request.mockClear()
+    return view
+  }
+  function holdRegistration() {
+    let finish!: (value: { file: FileRecord }) => void
+    const late = new Promise<{ file: FileRecord }>((resolve) => {
+      finish = resolve
+    })
+    mock.request.mockReturnValueOnce(late)
+    return () => finish({ file: { ...one } })
+  }
+
+  it('does not export cached digests, quick checks or a measurement blocked by conflicting entries', async () => {
+    const bam = file('q', 'Local.bam', { format: 'bam' })
+    const { view, upload } = await inspect([bam])
+    const entry = a + '  ' + bam.display_name
+    await upload(entry)
+    expect(available(view)).toBe(false)
+    mock.post.mockResolvedValueOnce({
+      ...done('q', a),
+      kind: 'quickcheck',
+      params: { request: { kind: 'quickcheck', file_id: 'q', client_request_id: 'synthetic-request' } },
+      result: { passed: true },
+    })
+    await view.get('article button').trigger('click')
+    await flushPromises()
+    expect(view.text()).toContain('Quick check passed')
+    expect(available(view)).toBe(false)
+    await upload(entry + '\n' + b + '  ' + bam.display_name)
+    await view.findAll('article button')[1].trigger('click')
+    await flushPromises()
+    expect(mock.post.mock.calls.map(([, body]) => body.kind)).toEqual(['quickcheck', 'sha256'])
+    expect(view.get(by('issue')).attributes('data-reason')).toBe('conflict')
+    expect(available(view)).toBe(false)
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it('allows a mismatch by itself and never rechecks or saves on preview, Escape or cancel', async () => {
+    const { view, upload, start } = await inspect([one])
+    await upload(b + '  ' + one.display_name)
+    await start()
+    expect(view.get(by('summary')).attributes('data-mismatch')).toBe('1')
+    expect(available(view)).toBe(true)
+    mock.request.mockClear()
+    await view.get(by('report')).trigger('click')
+    expect(view.get(preview).html()).not.toMatch(/Demo_R1|synthetic\/private|private-sums|job-a/)
+    expect(view.get(preview).html()).not.toContain(a)
+    expect(view.get(preview).html()).not.toContain(b)
+    await view.get(by('report-confirm')).trigger('keydown', { key: 'Escape' })
+    expect(view.find(preview).exists()).toBe(false)
+    await view.get(by('report')).trigger('click')
+    await view.get(by('report-cancel')).trigger('click')
+    expect(view.find(preview).exists()).toBe(false)
+    expect(mock.request).not.toHaveBeenCalled()
+    expect(mock.post).toHaveBeenCalledOnce()
+    expect(create).not.toHaveBeenCalled()
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('suspends an exportable review while the batch confirmation is open', async () => {
+    const { view, upload } = await inspect([one, { ...two, sha256: b }])
+    await upload(list)
+    await view.get('article button').trigger('click')
+    await flushPromises()
+    expect(available(view)).toBe(true)
+    await view.get(by('review')).trigger('click')
+    expect(available(view)).toBe(false)
+    await view.get(by('confirm')).trigger('keydown', { key: 'Escape' })
+    expect(available(view)).toBe(true)
+    expect(mock.post).toHaveBeenCalledOnce()
+  })
+
+  it('rechecks measured matches and mismatches in sequence and downloads once after confirmation', async () => {
+    const { view, upload, start } = await inspect([one, { ...two, sha256: b }, file('c', 'Other.fq')])
+    await upload(list.replace(b, a))
+    await start()
+    expect(view.get(by('summary')).attributes()).toMatchObject({ 'data-matched': '1', 'data-mismatch': '1' })
+    mock.post.mockClear()
+    mock.request.mockClear()
+    const finish = holdRegistration()
+    await view.get(by('report')).trigger('click')
+    expect(mock.request).not.toHaveBeenCalled()
+    const confirm = view.get(by('report-confirm'))
+    await Promise.all([confirm.trigger('click'), confirm.trigger('click')])
+    await flushPromises()
+    expect(mock.request).toHaveBeenCalledOnce()
+    expect(create).not.toHaveBeenCalled()
+    vi.useFakeTimers()
+    finish()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mock.request.mock.calls.map(([method, url]) => [method, url])).toEqual([
+      ['GET', '/api/v1/files/a'],
+      ['GET', '/api/v1/files/b'],
+    ])
+    expect(mock.post).not.toHaveBeenCalled()
+    expect(create).toHaveBeenCalledOnce()
+    expect(save.mock.calls).toEqual([['GenomeDock-Delivery.html', 'blob:delivery']])
+    expect(view.find(preview).exists()).toBe(false)
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(revoke).toHaveBeenCalledWith('blob:delivery')
+  })
+
+  it.each(['mtime', 'sha256', 'missing hash', 'wrong file', 'unreadable'])(
+    'marks only the invalid row stale and withholds the entire report on %s',
+    async (change) => {
+      const view = await measured()
+      mock.request.mockResolvedValueOnce({ file: one })
+      if (change === 'unreadable') mock.request.mockRejectedValueOnce(new Error('private error'))
+      else {
+        const changed = { ...two, sha256: b } as Partial<FileRecord>
+        if (change === 'mtime') changed.mtime = '2026-02-01T00:00:00Z'
+        if (change === 'sha256') changed.sha256 = a
+        if (change === 'missing hash') delete changed.sha256
+        if (change === 'wrong file') changed.id = one.id
+        mock.request.mockResolvedValueOnce({ file: changed })
+      }
+      await view.get(by('report')).trigger('click')
+      await view.get(by('report-confirm')).trigger('click')
+      await flushPromises()
+      expect(mock.request).toHaveBeenCalledTimes(2)
+      expect(mock.post).not.toHaveBeenCalled()
+      expect(view.get(by('summary')).attributes('data-matched')).toBe('1')
+      expect(view.findAll(by('stale'))).toHaveLength(1)
+      expect(view.get('#delivery-file-2').find(by('stale')).exists()).toBe(true)
+      expect(view.get(by('report-stopped')).text()).toContain('Could not verify')
+      expect(view.find(by('state')).exists()).toBe(false)
+      expect(view.html()).not.toContain('private error')
+      expect(create).not.toHaveBeenCalled()
+      expect(save).not.toHaveBeenCalled()
+    },
+  )
+
+  it('keeps a focused explanation even when the only measured registration times out', async () => {
+    const { view, upload, start } = await inspect([one])
+    await upload(a + '  ' + one.display_name)
+    await start()
+    await view.get(by('report')).trigger('click')
+    await flushPromises()
+    vi.useFakeTimers()
+    const finish = holdRegistration()
+    await view.get(by('report-confirm')).trigger('click')
+    const signal = mock.request.mock.calls[mock.request.mock.calls.length - 1][3] as AbortSignal
+    await vi.advanceTimersByTimeAsync(15001)
+    expect(signal.aborted).toBe(true)
+    finish()
+    await vi.advanceTimersByTimeAsync(0)
+    const note = view.get(by('report-stopped'))
+    expect(note.text()).toContain('Export stopped')
+    expect(document.activeElement).toBe(note.element)
+    expect(available(view)).toBe(false)
+    expect(view.get(by('summary')).attributes('data-matched')).toBe('0')
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('retains keyboard cancellation during a slow GET and restores focus without invalidating results', async () => {
+    const view = await measured()
+    const finish = holdRegistration()
+    await view.get(by('report')).trigger('click')
+    const confirm = view.get<HTMLButtonElement>(by('report-confirm'))
+    confirm.element.focus()
+    await confirm.trigger('click')
+    expect(document.activeElement).toBe(view.get(by('report-cancel')).element)
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    expect(mock.request.mock.calls[0][3].aborted).toBe(true)
+    expect(document.activeElement).toBe(view.get(by('report')).element)
+    finish()
+    await flushPromises()
+    expect(view.find(by('report-stopped')).exists()).toBe(false)
+    expect(view.get(by('summary')).attributes('data-matched')).toBe('2')
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('does not invalidate a matching hash for a separate quick check change', async () => {
+    const bam = file('a', 'Local.bam', { format: 'bam' })
+    const { view, upload, start } = await inspect([bam])
+    await upload(a + '  ' + bam.display_name)
+    mock.post.mockResolvedValueOnce({
+      ...done('a', a),
+      kind: 'quickcheck',
+      params: { request: { kind: 'quickcheck', file_id: 'a', client_request_id: 'synthetic-request' } },
+      result: { passed: true },
+    })
+    await view.get('article button').trigger('click')
+    await flushPromises()
+    expect(view.text()).toContain('Quick check passed')
+    await start()
+    mock.request.mockResolvedValueOnce({ file: { ...bam, quickcheck_status: 'failed' } })
+    await view.get(by('report')).trigger('click')
+    expect(view.get(preview).text()).not.toContain('Quick check passed')
+    await view.get(by('report-confirm')).trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenCalledOnce()
+    expect(view.get(by('summary')).attributes('data-matched')).toBe('1')
+  })
+
+  it('previews rejected lines without names and keeps measurements after a blocked browser download', async () => {
+    const { view, upload, start } = await inspect([one])
+    await upload(a + '  ' + one.display_name + '\n\n' + b + '  ../private-canary')
+    await start()
+    await view.get(by('report')).trigger('click')
+    const details = view.get(preview).get('details')
+    expect(details.text()).toContain('Lines 3')
+    expect(details.html()).not.toContain('private-canary')
+    create.mockImplementationOnce(() => {
+      throw new Error('private browser error')
+    })
+    await view.get(by('report-confirm')).trigger('click')
+    await flushPromises()
+    expect(view.text()).toContain('Could not start')
+    expect(view.text()).not.toContain('private browser error')
+    expect(available(view)).toBe(true)
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it.each(['cancel', 'manifest', 'selection', 'offline', 'files changed', 'unmount'])(
+    'discards a late registration after %s without fetching another file',
+    async (cause) => {
+      const view = await measured()
+      const live = useLive()
+      const finish = holdRegistration()
+      await view.get(by('report')).trigger('click')
+      await view.get(by('report-confirm')).trigger('click')
+      await flushPromises()
+      expect(mock.request).toHaveBeenCalledOnce()
+      vi.useFakeTimers()
+      if (cause === 'cancel') await view.get(by('report-cancel')).trigger('click')
+      if (cause === 'manifest') await view.get(by('manifest-clear')).trigger('click')
+      if (cause === 'selection') await view.get('.choice input').setValue(false)
+      if (cause === 'offline') live.connected = false
+      if (cause === 'files changed') live.filesTick++
+      if (cause === 'unmount') view.unmount()
+      await vi.advanceTimersByTimeAsync(0)
+      if (cause !== 'unmount') expect(view.find(preview).exists()).toBe(false)
+      if (cause === 'files changed' || cause === 'offline') expect(available(view)).toBe(false)
+      finish()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mock.request).toHaveBeenCalledOnce()
+      expect(mock.post).not.toHaveBeenCalled()
+      expect(create).not.toHaveBeenCalled()
+      expect(save).not.toHaveBeenCalled()
+    },
+  )
 })

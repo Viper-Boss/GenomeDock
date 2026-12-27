@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- 在交付验收页预览并下载可离线打印的中英文核对单。按编号区分一致、不一致、待核对和需补充的项目，保留问题行号，省略文件名、路径、任务 ID 和摘要值。
+- Preview and print a local delivery summary after comparing checksums. The report includes pending files and list issues. Confirmation rechecks the measured files’ registrations without reading their contents again.
+
 ## 0.1.5 — 2026-12-28
 
 ### AI 接管模式 / Local task chat

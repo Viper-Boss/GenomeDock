@@ -15,6 +15,86 @@ const marker = 'delivery-canary'
 const badHash = 'fd'.repeat(32)
 const filename = marker + '-SHA256SUMS.txt'
 
+// Read the actual browser download, never navigate to an untrusted file or
+// attach its contents to the application. Check the source and the parsed DOM.
+async function reportContents(page, download, language, mismatch, privateValue) {
+  assert.equal(download.suggestedFilename(), 'GenomeDock-Delivery.html')
+  const stream = await download.createReadStream()
+  const chunks = []
+  for await (const chunk of stream) chunks.push(chunk)
+  const html = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))
+  await download.delete()
+  assert(!privateValue(html))
+  assert(
+    !/<script|<iframe|<object|<embed|<form|<svg|<link|<img|https?:|javascript:|@import|url\s*\(|\s(?:src|href|on\w+)\s*=/i.test(html),
+  )
+  const report = await page.evaluate((source) => {
+    const doc = new DOMParser().parseFromString(source, 'text/html')
+    const policies = [...doc.querySelectorAll('meta[http-equiv]')]
+    const rows = [...doc.querySelectorAll('tbody tr')]
+    return {
+      language: doc.documentElement.lang,
+      title: doc.querySelector('h1')?.textContent.trim(),
+      text: doc.body.textContent,
+      policy:
+        policies.length === 1 && policies[0].httpEquiv.toLowerCase() === 'content-security-policy'
+          ? policies[0].content.split(';').map((d) => d.trim().toLowerCase())
+          : [],
+      tables: doc.querySelectorAll('table').length,
+      rows: rows.map((row) => [...row.cells].map((cell) => cell.textContent.trim())),
+      numbered: rows.every((row) => row.cells[0]?.tagName === 'TH'),
+    }
+  }, html)
+  for (const name of ['default-src', 'script-src', 'connect-src', 'base-uri', 'form-action'])
+    assert(report.policy.includes(name + " 'none'"))
+  assert(!privateValue(report.text))
+  const en = language === 'en'
+  assert.equal(report.language, language)
+  assert.equal(report.title, en ? 'Delivery check summary' : '交付核对单')
+  assert.equal(report.tables, 1)
+  assert(report.numbered)
+  assert.equal(report.rows.length, 3)
+  const matched = en ? 'Matched' : '一致'
+  const expected = mismatch
+    ? [matched, en ? 'Mismatch' : '不一致', en ? 'Pending' : '待核对']
+    : [matched, matched, matched]
+  for (const [i, row] of report.rows.entries()) {
+    assert.equal(row.length, 4)
+    assert.equal(row[0], '#' + (i + 1))
+    assert.equal(row[1], expected[i])
+    assert(row[2])
+    // The local manifest deliberately runs in reverse order to the ledger.
+    assert.deepEqual(row[3].match(/\d+/g), [String(3 - i)])
+  }
+  // Render only the validated synthetic document, outside the app session.
+  // No cookies, script execution, network access or saved print output.
+  const isolated = await page.context().browser().newContext({
+    offline: true,
+    javaScriptEnabled: false,
+    serviceWorkers: 'block',
+  })
+  try {
+    let requests = 0
+    isolated.on('request', () => requests++)
+    const sheet = await isolated.newPage()
+    await sheet.setContent(html)
+    for (const width of [320, 1280]) {
+      await sheet.setViewportSize({ width, height: 900 })
+      assert.equal(await sheet.locator('tbody tr').count(), 3)
+      assert(await sheet.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
+      if (shots && mismatch) {
+        const file = 'delivery-print-' + language + '-' + width + '.png'
+        writeFileSync(join(shots, file), await sheet.screenshot({ fullPage: true }), { flag: 'wx' })
+      }
+    }
+    const pdf = await sheet.pdf({ format: 'A4', displayHeaderFooter: false, printBackground: true })
+    assert.equal(pdf.subarray(0, 5).toString(), '%PDF-')
+    assert.equal(requests, 0)
+  } finally {
+    await isolated.close()
+  }
+}
+
 async function scenario(session, language, width) {
   const step = (name) => {
     stage = language + ' ' + name
@@ -71,9 +151,15 @@ async function scenario(session, language, width) {
   const text = details.locator('textarea')
   const posted = []
   let confirmZip = false
+  let expectingReport = false
+  let reports = 0
   let errors = 0
   page.on('pageerror', () => errors++)
-  page.on('download', () => errors++)
+  page.on('download', () => {
+    if (!expectingReport) errors++
+    expectingReport = false
+    reports++
+  })
   page.on('console', (msg) => {
     if (sensitive(msg.text())) errors++
   })
@@ -227,6 +313,81 @@ async function scenario(session, language, width) {
   const sum = (f) => original[paths.indexOf(f.path)]
   const line = (f, hash = sum(f)) => hash + '  ' + f.display_name
   const correct = [line(c), line(b), sum(a).toUpperCase() + ' *' + a.display_name]
+  const report = by('report')
+  const preview = by('report-preview')
+  const reportUnavailable = async () => {
+    assert(!(await report.isVisible()) || (await report.isDisabled()))
+    assert(!(await by('report-confirm').isVisible()))
+  }
+  async function exportReport(mismatch) {
+    const measured = mismatch ? [a, b] : group
+    const snapshot = await jobs()
+    const before = reports
+    const privateIds = [
+      ...records.keys(),
+      ...snapshot.items.map((job) => job.id),
+      ...posted.map((req) => req.client_request_id),
+    ].map((id) => id.slice(0, 8).toLowerCase())
+    const privateValue = (value) =>
+      sensitive(value) ||
+      privateIds.some((id) => value.toLowerCase().includes(id)) ||
+      /[a-f0-9]{64}|[a-z]:[\\/]|\\\\|\/api\/v1\/|\/(?:home|tmp|users|var)\/|\.(?:fastq|fq)(?:\.gz)?\b/i.test(value)
+
+    // A files_changed event can trigger an independent refresh at the end of a batch.
+    // Wait for the export control, then watch only requests issued during confirmation.
+    step('stable report preview, dismiss without download')
+    await by('refreshing').waitFor({ state: 'hidden' })
+    await report.click()
+    await preview.waitFor()
+    await fit()
+    assert(!privateValue(await preview.innerText()))
+    if (shots && mismatch) {
+      await stable(width, 'light')
+      const file = 'delivery-report-' + language + '-' + width + '.png'
+      writeFileSync(join(shots, file), await capture(preview), { flag: 'wx' })
+    }
+    await by('report-cancel').click()
+    await preview.waitFor({ state: 'hidden' })
+    assert.equal(reports, before)
+    await privacy()
+
+    step('explicit download, recheck measured registrations only')
+    await report.click()
+    await by('report-confirm').waitFor()
+    assert.equal(reports, before)
+    const reads = []
+    const responses = []
+    const detailsURL = base + '/api/v1/files/'
+    const watch = (req) => {
+      const url = req.url()
+      if (!url.startsWith(base + '/api/v1/')) return
+      if (req.method() !== 'GET' || req.postData() !== null) errors++
+      if (url.startsWith(detailsURL)) reads.push(url)
+    }
+    const response = (res) => {
+      if (res.url().startsWith(detailsURL) && res.status() === 200) responses.push(res.url())
+    }
+    page.on('request', watch)
+    page.on('response', response)
+    expectingReport = true
+    let download
+    try {
+      ;[download] = await Promise.all([page.waitForEvent('download'), by('report-confirm').click()])
+    } finally {
+      expectingReport = false
+      page.off('request', watch)
+      page.off('response', response)
+    }
+    const expected = measured.map((f) => detailsURL + f.id).sort()
+    assert.deepEqual(reads.sort(), expected)
+    assert.deepEqual(responses.sort(), expected)
+    assert.equal(reports, before + 1)
+    step(mismatch ? 'partial report with pending and mismatched files' : 'matched report after repair')
+    await reportContents(page, download, language, mismatch, privateValue)
+    assert.equal((await jobs()).total, snapshot.total)
+    assert.equal(posted.length, snapshot.total)
+    await privacy()
+  }
   step('reject unsafe, ambiguous, duplicate, invalid, conflicting and unselected lines')
   await load([
     sum(a) + '  ' + ambiguous,
@@ -251,6 +412,7 @@ async function scenario(session, language, width) {
     'conflict',
   ])
   await summary(5, 0)
+  await reportUnavailable()
   assert.equal(await by('review').count(), 0)
   assert.equal(posted.length, 0)
   await privacy()
@@ -264,6 +426,7 @@ async function scenario(session, language, width) {
   await summary(3, 0)
   await text.fill(correct.join('\n'))
   await summary(3, 3)
+  await reportUnavailable()
   // Hold the first real response. The server creates the job; the UI cannot yet advance.
   const release = Promise.withResolvers()
   const arrived = Promise.withResolvers()
@@ -289,6 +452,7 @@ async function scenario(session, language, width) {
     const result = await Promise.race([arrived.promise, sleep(12000, 'timeout', { ref: false })])
     assert.notEqual(result, 'timeout')
     await status('running')
+    await reportUnavailable()
     await by('stop').click()
     assert.equal(posted.length, 1)
     assert.equal((await jobs()).total, 1)
@@ -311,6 +475,7 @@ async function scenario(session, language, width) {
   await review()
   await load([line(c), line(b, badHash), line(a)])
   await summary(3, 3)
+  await reportUnavailable()
   await submit(1, true)
   step('first mismatch stops the remaining list')
   await status('mismatch')
@@ -323,6 +488,7 @@ async function scenario(session, language, width) {
   )
   assert.equal((await jobs()).total, 3)
   await privacy()
+  await exportReport(true)
 
   step('replace the local list, reconcile existing reads and confirm only the remainder')
   await load(correct)
@@ -341,6 +507,7 @@ async function scenario(session, language, width) {
     assert(p.client_request_id)
   }
   await shot('manifest')
+  await exportReport(false)
   step('authenticated readback, event log privacy and original bytes')
   const { items, total } = await jobs()
   assert.equal(total, 4)
@@ -597,12 +764,13 @@ async function scenario(session, language, width) {
   step('reopening the saved link cannot reuse the removed end or fall back to a single read')
   await Promise.all([missing(), page.goto(base + pairHref, { waitUntil: 'domcontentloaded' })])
   await rejected()
+  assert.equal(reports, 2)
   console.log(
     'PASS delivery manifest: ' +
       language +
       ' ' +
       width +
-      'px, stop / mismatch / retry / privacy / pair / task / ZIP / stale link',
+      'px, stop / mismatch / retry / private HTML reports / pair / task / ZIP / stale link',
   )
 }
 

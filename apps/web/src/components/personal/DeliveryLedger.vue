@@ -349,6 +349,7 @@ async function start() {
         <ListChecks :size="17" />{{ l('预览批量核对', 'Review batch') }}
       </button>
     </div>
+    <slot name="report" />
   </section>
 </template>
 

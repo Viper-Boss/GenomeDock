@@ -21,6 +21,7 @@ import JobProgress from '../JobProgress.vue'
 import JobState from '../JobState.vue'
 import { deliveryGaps, digestState, indexState, isAlignment, referenceState, verifiedMates } from './delivery'
 import DeliveryLedger from './DeliveryLedger.vue'
+import DeliveryReport from './DeliveryReport.vue'
 import DeliveryManifestInput from './DeliveryManifestInput.vue'
 import { reconcileManifest, type ManifestError } from './deliveryManifest'
 import { useDeliveryRecheck, type Outcome } from './deliveryRecheck'
@@ -158,6 +159,12 @@ function markStale(id: string) {
   stale.value.add(id)
   delete outcomes.value[id]
 }
+function invalidateMeasurement(id: string) {
+  markStale(id)
+  // A settled batch no longer describes this selection. Keep the ledger's
+  // own failure notice intact when it detects a change mid-batch.
+  revision.value++
+}
 function jump(number: number) {
   document.getElementById('delivery-file-' + number)?.focus()
 }
@@ -260,10 +267,7 @@ const jobError = computed(() => !['idle', 'running', 'completed', 'stopping'].in
 const uncertain = computed(() => singleState.value === 'uncertain')
 const singleBusy = computed(() => checking.value || pending.value !== null || uncertain.value)
 const busy = computed(() => singleBusy.value || importing.value || ledgerLock.value)
-const { pending: refreshing, connected } = useDeliveryRecheck(outcomes, detailsById, busy, (id) => {
-  markStale(id)
-  revision.value++
-})
+const { pending: refreshing, connected } = useDeliveryRecheck(outcomes, detailsById, busy, invalidateMeasurement)
 function lockLedger(locked: boolean) {
   ledgerLock.value = locked
   if (locked && !singleBusy.value) resetSingle()
@@ -558,6 +562,16 @@ const refs = computed(() => ({
         :numbers="numbers"
         @update="updateManifest"
       />
+      <template #report>
+        <DeliveryReport
+          :rows="rows"
+          :manifest="batch"
+          :outcomes="outcomes"
+          :revision="revision"
+          :disabled="busy || !connected || refreshing || !!manifestError"
+          @stale="invalidateMeasurement"
+        />
+      </template>
     </DeliveryLedger>
     <article
       v-for="d in checked"
