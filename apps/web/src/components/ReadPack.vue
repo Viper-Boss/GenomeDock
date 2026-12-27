@@ -46,14 +46,25 @@ import { recordedFastaBytes, type ArchiveSpaceItem } from './archiveSpace'
 import PackPaths from './PackPaths.vue'
 import PackReference from './PackReference.vue'
 import { isDeliveryPair } from './personal/delivery'
+import { actionId, actionReceipt } from './assistant/action'
 
-const props = defineProps<{ initialFile?: string; initialMate?: string }>()
+const props = defineProps<{
+  initialFile?: string
+  initialMate?: string
+  initialReference?: string
+  embedded?: 'reads_zip' | 'reads_cram'
+}>()
+const emit = defineEmits<{
+  busy: [value: boolean]
+  submitted: [id: string]
+  context: [fileIds: string[], referenceId?: string]
+}>()
 const { t, locale } = useI18n()
 const en = computed(() => locale.value === 'en')
 const app = useApp()
 const live = useLive()
 const router = useRouter()
-const mode = ref<'reads_zip' | 'reads_cram'>('reads_zip')
+const mode = ref<'reads_zip' | 'reads_cram'>(props.embedded ?? 'reads_zip')
 const cram = computed(() => mode.value === 'reads_cram')
 const layout = ref<'single' | 'paired' | ''>('')
 const paired = computed(() => layout.value === 'paired')
@@ -78,7 +89,7 @@ const references = ref<ReferenceRecord[]>([])
 const choosingReference = ref(false)
 const refsFailed = ref(false)
 const loadingRefs = ref(true)
-const referenceId = ref('')
+const referenceId = ref(props.embedded && actionId(props.initialReference) ? props.initialReference : '')
 const reference = computed(() => references.value.find((r) => r.id === referenceId.value))
 const {
   engines,
@@ -93,8 +104,10 @@ const directory = ref('')
 const picking = ref(false)
 const names = ref({ reads_zip: '', reads_cram: '' })
 const consent = ref(false)
+const zipConsent = ref(false)
 const pairChecked = ref(false)
 const busy = ref(false)
+if (props.embedded) watch(busy, value => emit('busy', value), { flush: 'sync' })
 const errorCode = ref('')
 // The ordinary single archive and CRAM forms keep their own submit path.
 // No background pairing, no queue requests until the list is confirmed.
@@ -170,6 +183,10 @@ watch(cram, (value) => {
 })
 
 let requestKey = ''
+let submission: AbortController | undefined
+// The manual form stays mounted behind the assistant. Do not share radio
+// groups or label targets with it, even while that form is inert.
+const prefix = props.embedded ? 'assistant-' : ''
 let alive = true
 let visible = true
 let refsVersion = 0
@@ -178,6 +195,7 @@ let resumePrefill = false
 let checkVersion = 0
 onBeforeUnmount(() => {
   alive = false
+  submission?.abort()
   cancelPrefill()
 })
 onDeactivated(() => {
@@ -200,6 +218,7 @@ watch(() => app.auth?.authenticated, (authenticated) => {
 })
 
 function usable(f: FileRecord) {
+  if (props.embedded) return usableBatchInput(f) && actionId(f.id)
   return validId(f.id) && f.exists && f.byte_size > 0 && (f.format === 'fastq' || f.format === 'fastq_gz')
 }
 function same(a: FileRecord | null, b: FileRecord | null) {
@@ -536,6 +555,7 @@ onMounted(() => {
 watch(
   () => live.filesTick,
   (_, __, cleanup) => {
+    if (props.embedded) zipConsent.value = consent.value = false
     const version = ++checkVersion
     const fromRoute = initialLoading.value || pairPrefilled.value
     if (fromRoute && visible) prefill()
@@ -596,11 +616,22 @@ watch(layout, () => {
 }, { flush: 'sync' })
 watch(pairChecked, () => {
   consent.value = false
+  zipConsent.value = false
 })
 
 const selected = computed(() =>
   [first.value, paired.value ? second.value : null].filter((f): f is FileRecord => !!f),
 )
+if (props.embedded) {
+  watch(
+    [selected, reference, initialLoading, loadingRefs],
+    () => {
+      if (!alive || !visible || initialLoading.value || loadingRefs.value || busy.value) return
+      emit('context', selected.value.map((f) => f.id), reference.value?.id)
+    },
+    { flush: 'post' },
+  )
+}
 const complete = computed(
   () =>
     !!layout.value &&
@@ -608,6 +639,30 @@ const complete = computed(
     (!paired.value || (!!second.value && !same(first.value, second.value))),
 )
 const total = computed(() => selected.value.reduce((sum, f) => sum + f.byte_size, 0))
+const packing = ref<HTMLFieldSetElement>()
+const missing = computed(() => {
+  if (!layout.value)
+    return { field: '.layout input', text: en.value ? 'Choose single-end or paired' : '确认单端或双端' }
+  if (!first.value)
+    return { field: '[data-test=read-first]', text: en.value ? 'Choose the input file' : '选择输入文件' }
+  if (paired.value && !second.value)
+    return { field: '[data-test=read-second]', text: en.value ? 'Choose R2' : '补充 R2 文件' }
+  if (mixedFolders.value && !pairChecked.value)
+    return { field: '[data-test=confirm-folders]', text: en.value ? 'Check both folders' : '核对两端目录' }
+  if ((cram.value && !reference.value) || (referenceId.value && !reference.value) || invalidReference.value)
+    return { field: '[data-test=pack-reference]', text: en.value ? 'Review the reference' : '核对参考基因组' }
+  if (invalidName.value)
+    return { field: '#assistant-pack-name', text: en.value ? 'Check the output name' : '检查输出文件名' }
+  if (!target.value || pathTooLong.value)
+    return { field: '#assistant-pack-dir', text: en.value ? 'Check the destination' : '检查输出目录' }
+  return null
+})
+function goToMissing() {
+  if (!visible || !missing.value) return
+  const field = packing.value?.querySelector<HTMLElement>(missing.value.field)
+  field?.focus({ preventScroll: true })
+  field?.scrollIntoView?.({ block: 'nearest' })
+}
 const fastaBytes = computed(() => (reference.value ? recordedFastaBytes(reference.value) : null))
 const estimate = computed(() => {
   if (!complete.value) return null
@@ -700,6 +755,7 @@ watch(
   ],
   () => {
     consent.value = false
+    zipConsent.value = false
     requestKey = ''
     errorCode.value = ''
   },
@@ -757,12 +813,15 @@ const failure = computed(() => {
   }
 })
 async function start() {
-  if (batchMode.value || !ready.value || !first.value) return
+  if (!alive || !visible || batchMode.value || !ready.value || !first.value) return
+  if (props.embedded && (props.embedded !== mode.value || (!cram.value && !zipConsent.value))) return
   busy.value = true
   errorCode.value = ''
-  requestKey ||= requestId()
+  const owner = submission = props.embedded ? new AbortController() : undefined
+  const timer = owner && setTimeout(() => owner.abort(), 60000)
   try {
-    const job = await api.post<Job>('/api/v1/jobs', {
+    requestKey ||= requestId()
+    const payload = {
       kind: mode.value,
       file_id: first.value.id,
       second_file_id: paired.value ? second.value?.id : null,
@@ -771,23 +830,58 @@ async function start() {
       output_name: name.value || null,
       threads: cram.value && threads.value ? threads.value : null,
       client_request_id: requestKey,
-    })
-    if (!job?.id) throw new Error()
+    }
+    const job = owner
+      ? await api.post<Job>('/api/v1/jobs', payload, owner.signal)
+      : await api.post<Job>('/api/v1/jobs', payload)
+    if (owner?.signal.aborted || !job?.id) throw new Error()
     if (!alive) return
+    if (props.embedded) {
+      if (!visible) return
+      if (
+        !actionReceipt(job, payload.kind, payload.file_id, payload.client_request_id) ||
+        job.params?.second_file_id !== payload.second_file_id ||
+        job.params?.reference_id !== payload.reference_id
+      ) throw new Error()
+      emit(
+        'context',
+        payload.second_file_id ? [payload.file_id, payload.second_file_id] : [payload.file_id],
+        payload.reference_id ?? undefined,
+      )
+      emit('submitted', job.id)
+      return
+    }
     app.toast(t('convert.started'), 'ok')
-    if (visible) router.push('/jobs?id=' + encodeURIComponent(job.id))
+    if (visible && !packing.value?.closest('[inert]')) router.push('/jobs?id=' + encodeURIComponent(job.id))
   } catch (error) {
+    if (props.embedded) zipConsent.value = consent.value = false
     if (alive) errorCode.value = (error as ApiError | null)?.body?.code || 'UNKNOWN'
   } finally {
+    clearTimeout(timer)
+    submission = undefined
     if (alive) busy.value = false
   }
 }
 </script>
 
 <template>
-  <fieldset class="packing" :disabled="busy" :aria-busy="busy">
+  <fieldset ref="packing" class="packing" :disabled="busy" :aria-busy="busy">
     <legend class="sr">{{ en ? 'Pack FASTQ reads' : 'FASTQ 归档与压缩' }}</legend>
-    <div class="modes">
+    <div v-if="embedded" class="stack small">
+      <div class="row">
+        <component :is="cram ? Dna : FileArchive" :size="18" aria-hidden="true" />
+        <b>{{ cram ? (en ? 'Align & compress · CRAM' : '参考压缩 · CRAM') : (en ? 'Original files · ZIP' : '原样归档 · ZIP') }}</b>
+      </div>
+      <div v-if="!initialLoading && !loadingTarget" class="row wrap muted" role="status">
+        <button v-if="missing" class="btn sm" type="button" data-test="assistant-missing" @click="goToMissing">
+          {{ missing.text }} <ArrowRight :size="14" aria-hidden="true" />
+        </button>
+        <template v-else>
+          {{ en ? 'Review files, destination and space before starting.' : '请核对文件、输出目录和所需空间。' }}
+        </template>
+      </div>
+    </div>
+    <div v-else class="modes">
       <label class="card choice" :class="{ chosen: !cram }">
         <input v-model="mode" name="read-mode" type="radio" value="reads_zip" />
         <FileArchive :size="24" aria-hidden="true" />
@@ -826,6 +920,7 @@ async function start() {
           <h2><span>1</span>{{ en ? 'Your sequencing files' : '选择测序文件' }}</h2>
           <span class="spacer" />
           <button
+            v-if="!embedded"
             type="button"
             class="btn sm"
             data-test="import-reads"
@@ -835,7 +930,7 @@ async function start() {
             <FolderOpen :size="15" />{{ en ? 'Import FASTQ' : '导入 FASTQ' }}
           </button>
         </div>
-        <div v-if="!cram" class="batch-entry" :class="{ enabled: batchMode }">
+        <div v-if="!cram && !embedded" class="batch-entry" :class="{ enabled: batchMode }">
           <label>
             <Layers :size="17" aria-hidden="true" />
             <span>{{ en ? 'Multiple groups · one ZIP each' : '多组归档 · 每组一个 ZIP' }}</span>
@@ -873,7 +968,7 @@ async function start() {
             {{ en ? 'Check your delivery sheet for the layout.' : '请根据测序交付说明选择读段类型。' }}
           </legend>
           <label v-for="choice in ['single', 'paired']" :key="choice" :class="{ chosen: layout === choice }">
-            <input v-model="layout" type="radio" name="read-layout" :value="choice" />
+            <input v-model="layout" type="radio" :name="prefix + 'read-layout'" :value="choice" />
             {{
               choice === 'single'
                 ? en
@@ -905,6 +1000,9 @@ async function start() {
               ? 'No available matches. Check the name or import files.'
               : '没有找到可用文件，请检查名称或先导入文件。'
           }}
+        </p>
+        <p v-else-if="embedded && !options.length && !first && !second" class="notice small" role="status">
+          {{ en ? 'Register FASTQ files in Files before packing.' : '请先在基因组文件页登记 FASTQ。' }}
         </p>
         <p v-else-if="!options.length && !first && !second" class="notice small" role="status">
           {{
@@ -1049,7 +1147,7 @@ async function start() {
             <small>{{ cram ? (en ? 'Required' : '必选') : en ? 'Optional' : '可选' }}</small>
           </h2>
           <span class="spacer" />
-          <router-link class="row small" to="/references"
+          <router-link v-if="!embedded" class="row small" to="/references"
             ><Library :size="15" />{{ en ? 'Reference library' : '打开参考库' }}</router-link
           >
         </div>
@@ -1080,6 +1178,7 @@ async function start() {
           </option>
         </select>
         <PackReference
+          v-if="!embedded"
           :records="references"
           :selected="referenceId"
           :disabled="busy || picking || importing || registering"
@@ -1095,6 +1194,9 @@ async function start() {
         >
           {{ en ? 'Reference unavailable.' : '参考不可用。' }}
           <button class="btn sm" @click="loadReferences">{{ en ? 'Refresh' : '刷新' }}</button>
+        </p>
+        <p v-else-if="embedded && cram && !loadingRefs && !references.length" class="notice warn small" role="status">
+          {{ en ? 'Import a FASTA in the reference library first.' : '请先在参考库导入 FASTA。' }}
         </p>
         <p v-else-if="cram && !loadingRefs && !references.length" class="notice warn small" role="status">
           {{
@@ -1143,7 +1245,7 @@ async function start() {
             >
               <RefreshCw :size="14" aria-hidden="true" />{{ t('settings.reprobe') }}
             </button>
-            <router-link to="/settings?tab=engines">{{ en ? 'Engine settings' : '工具设置' }}</router-link>
+            <router-link v-if="!embedded" to="/settings?tab=engines">{{ en ? 'Engine settings' : '工具设置' }}</router-link>
           </div>
           <small v-if="guidance">{{ guidance }}</small>
         </template>
@@ -1195,10 +1297,10 @@ async function start() {
               : '包含归档和清单的估算空间，请额外留出余量。'
         }}</small>
         <div class="field">
-          <label for="pack-dir">{{ t('convert.outDir') }}</label>
+          <label :for="prefix + 'pack-dir'">{{ t('convert.outDir') }}</label>
           <div class="row">
             <input
-              id="pack-dir"
+              :id="prefix + 'pack-dir'"
               v-model="targetField"
               @focus="editingTarget = true"
               @blur="editingTarget = false"
@@ -1295,7 +1397,7 @@ async function start() {
           >{{ t('convert.outName') }}
           <input
             v-model="names[mode]"
-            id="pack-name"
+            :id="prefix + 'pack-name'"
             class="input"
             autocomplete="off"
             spellcheck="false"
@@ -1337,7 +1439,7 @@ async function start() {
         <label v-if="cram" class="row"
           >{{ t('convert.threads') }} <span class="spacer" /><select
             class="select"
-            id="pack-threads"
+            :id="prefix + 'pack-threads'"
             v-model.number="threads"
           >
             <option :value="0">{{ t('convert.auto') }}</option>
@@ -1365,6 +1467,7 @@ async function start() {
         <ArchiveSpace
           v-if="spaceItems.length"
           :items="spaceItems"
+          :id-prefix="prefix"
           :preview-key="live.filesTick + ',' + live.refsTick"
           :disabled="busy || choosingReference || picking || checking || importing || registering"
         />
@@ -1391,8 +1494,12 @@ async function start() {
               : '我已确认 Phred+33、参考和空间。读段会重新排序，原 FASTQ 头部注释无法还原。首字段（QNAME）保留，去掉 /1 或 /2 后缀后仍可能包含敏感信息。'
           }}
         </label>
+        <label v-else-if="embedded" class="agree small">
+          <input type="checkbox" data-test="assistant-zip-confirm" v-model="zipConsent" :disabled="!ready" />
+          {{ en ? 'I checked the files, read layout and destination. This ZIP is not encrypted.' : '我已核对文件、读段类型和输出目录，了解此 ZIP 未加密。' }}
+        </label>
         <p v-if="errorCode" role="alert" class="notice err small">
-          {{ failure }} <router-link to="/jobs">{{ en ? 'Jobs' : '任务中心' }}</router-link>
+          {{ failure }} <router-link v-if="!embedded" to="/jobs">{{ en ? 'Jobs' : '任务中心' }}</router-link>
         </p>
         <button
           v-if="batchMode"
@@ -1416,7 +1523,7 @@ async function start() {
           type="button"
           class="btn primary block start"
           data-test="pack-start"
-          :disabled="!ready"
+          :disabled="!ready || (!!embedded && !cram && !zipConsent)"
           @click="start"
         >
           <Play :size="16" />{{

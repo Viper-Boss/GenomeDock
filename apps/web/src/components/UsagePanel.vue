@@ -90,7 +90,7 @@ async function set(enabled: boolean) {
         <input type="checkbox" :checked="u.offline" :disabled="busy || disabled || offlineError" @change="offline(!u.offline); ($event.target as HTMLInputElement).checked = !!u.offline"/>
         <strong>{{ locale === 'en' ? 'Fully offline · Preview' : '完全离线模式 · 预览' }}</strong>
       </label>
-      <small class="muted">{{ locale === 'en' ? 'Stops downloads and NKN, blocks installs and remote checks. Resume downloads manually after leaving. NKN stays disabled. Applies to the entire service, not a system firewall.' : '对整个服务生效。停止下载与 NKN，阻止安装和远程查询。退出后需手动恢复下载、另行开启统计。此开关不能代替系统防火墙。' }}</small>
+      <small class="muted">{{ locale === 'en' ? 'Stops downloads and NKN, blocks model APIs (including Ollama), installs and remote checks. Resume downloads manually after leaving. NKN stays disabled. Applies to the entire service, not a system firewall.' : '对整个服务生效。停止下载与 NKN，阻止模型接口（包括 Ollama）、安装和远程查询。退出后需手动恢复下载、另行开启统计。此开关不能代替系统防火墙。' }}</small>
       <div v-if="offlineError" class="notice err row wrap" role="alert">
         {{ locale === 'en' ? 'Could not confirm offline mode. Check the current setting before continuing.' : '未能确认离线状态，请重新读取设置后继续。' }}
         <button class="btn sm" @click="offline()">{{ locale === 'en' ? 'Check setting' : '重新读取' }}</button>
