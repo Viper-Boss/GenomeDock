@@ -34,7 +34,7 @@
 
 ### 构建 / Build
 
-- Update the desktop packaging CLI, the separate promo project and GitHub Actions for checkout, Node, pnpm and artifact transfers.
+- Update the desktop packaging CLI, the separate promo project and GitHub Actions for checkout, Node, pnpm and artifact transfers. Include the verified aria2 license in fnOS and Docker packages and its OpenSSL notice on Windows.
 
 ## 0.1.4 — 2026-12-27
 
