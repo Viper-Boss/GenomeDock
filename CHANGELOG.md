@@ -17,6 +17,14 @@
 - Inspect expected output locations after an interrupted archive and recheck volume space during ZIP writes. Hide private input in JSON rejection messages.
 - Page through task history, protect in-use files and references, recover queued work on restart, and stop live updates after session revocation.
 
+## Unreleased
+
+- Compare two QC reports on the same verified reference. Explore weighted depth or breadth changes, jump to a chromosome and export the selected metric as CSV after confirmation.
+- Scrub, undo, redo and reopen local JSON artwork drafts. Keep manual artwork settings when switching studio tabs and exclude statistics presets from drafts.
+
+- Add a local genome studio with rotatable schematic chromosomes, depth and VCF record density, gene search, favorites, regional coverage, IGV navigation and PNG/SVG export.
+- Add six synthetic DNA art themes with 4K/8K PNG and looping WebP export. Optional local statistics only set a coarse visual density.
+
 ## 0.1.4 — 2026-12-27
 
 - Backport the upstream GLib string iterator fix (RUSTSEC-2024-0429) for Linux desktop builds. Add an optimized regression test.

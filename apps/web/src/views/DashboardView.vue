@@ -21,6 +21,7 @@ import {
 import WorkspaceHelix from '../components/WorkspaceHelix.vue'
 import {
   FolderPlus,
+  Orbit,
   ArrowUpRight,
   Dna,
   Users,
@@ -77,6 +78,12 @@ const entrances = computed(() => [
     to: '/traits',
     label: t('nav.traits'),
     desc: l('探索九项特征与证据', 'Explore nine traits and evidence'),
+  },
+  {
+    icon: Orbit,
+    to: '/studio',
+    label: l('基因组影室', 'Genome studio'),
+    desc: l('3D 染色体与 DNA 艺术画', '3D chromosomes and DNA art'),
   },
 ])
 

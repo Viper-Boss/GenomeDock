@@ -3,6 +3,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
+  Orbit,
   ArrowLeftRight,
   FileCode2,
   BarChart3,
@@ -53,6 +54,7 @@ const sections = computed(() => [
     title: locale.value === 'en' ? 'Analysis' : '分析与探索',
     items: [
       { to: '/explorer', icon: BarChart3, label: t('nav.explorer') },
+      { to: '/studio', icon: Orbit, label: locale.value === 'en' ? 'Genome studio' : '基因组影室' },
       { to: '/profiles', icon: BookUser, label: t('nav.profiles') },
       { to: '/vcf', icon: FileCode2, label: locale.value === 'en' ? 'VCF workbench' : 'VCF 工作台' },
       { to: '/kinship', icon: Users, label: t('nav.kinship') },

@@ -16,6 +16,8 @@ const props = defineProps<{
   vcfs: FileRecord[]
   initial: string
   bounds?: [number, number]
+  initialVcf?: string
+  initialLibrary?: string
 }>()
 const { locale } = useI18n()
 const l = (a: string, b: string) => (locale.value === 'en' ? b : a)
@@ -24,7 +26,7 @@ const chromosome = ref(props.initial || choices.value[0]?.name || '')
 const length = computed(() => choices.value.find((r) => r.name === chromosome.value)?.length ?? 0)
 const start = ref(1),
   end = ref(Math.min(length.value, 1000)),
-  vcf = ref('')
+  vcf = ref(props.vcfs.find((v) => v.id === props.initialVcf)?.id ?? '')
 const frame = ref<HTMLIFrameElement>()
 const geneIndex = ref('')
 const selectedGene = ref<{ id: string; reference_id: string; chr: string; gid: string }>()
@@ -182,7 +184,13 @@ async function shift(mult: number, pan = 0) {
       <strong>{{ l('基因组浏览器', 'Genome browser') }}</strong
       ><span class="tag">IGV.js 3.8.10</span><span class="muted small">{{ file.display_name }}</span>
     </div>
-    <GeneSearch v-model="geneIndex" :reference="reference" @jump="selectGene" @ready="initialWindow" />
+    <GeneSearch
+      v-model="geneIndex"
+      :initial-library="initialLibrary"
+      :reference="reference"
+      @jump="selectGene"
+      @ready="initialWindow"
+    />
     <GeneDetail
       v-if="selectedGene"
       v-model="vcf"
