@@ -6,6 +6,8 @@ import { useRouter } from 'vue-router'
 import {
   ArrowRight,
   Check,
+  Eye,
+  EyeOff,
   ListPlus,
   Layers,
   Dna,
@@ -38,6 +40,7 @@ import {
   type ReadBatchDraft,
 } from './readBatch'
 import ArchiveNameHint from './ArchiveNameHint.vue'
+import { exceedsReadPath, useReadTarget } from './readTarget'
 import ArchiveSpace from './ArchiveSpace.vue'
 import { recordedFastaBytes, type ArchiveSpaceItem } from './archiveSpace'
 import PackPaths from './PackPaths.vue'
@@ -93,6 +96,22 @@ const errorCode = ref('')
 // The ordinary single archive and CRAM forms keep their own submit path.
 // No background pairing, no queue requests until the list is confirmed.
 const batchMode = ref(false)
+const {
+  output: target,
+  origin: targetOrigin,
+  loading: loadingTarget,
+  revealed: revealTarget,
+  field: targetField,
+  editing: editingTarget,
+  load: retryTarget,
+} = useReadTarget(first, directory, batchMode)
+const targetLabel = computed(() => {
+  if (targetOrigin.value === 'settings')
+    return en.value ? 'Save to the global output folder' : '将保存到全局输出目录'
+  if (targetOrigin.value === 'manual') return en.value ? 'Save to the chosen folder' : '将保存到手选目录'
+  if (paired.value) return en.value ? 'Save beside R1' : '将保存到 R1 所在目录'
+  return en.value ? 'Save beside the input' : '将保存到输入文件所在目录'
+})
 const batch = ref<InstanceType<typeof ReadBatch>>()
 const batchHeading = ref<HTMLElement>()
 const batchSending = ref(false)
@@ -143,6 +162,7 @@ watch([first, second], () => {
   if (first.value || second.value) added.value = false
 })
 watch(cram, (value) => {
+  revealTarget.value = false
   if (value && batchMode.value) leaveList()
 })
 
@@ -527,6 +547,9 @@ const defaultName = computed(
 )
 const name = computed(() => names.value[mode.value].trim())
 const outputName = computed(() => name.value || defaultName.value)
+const pathTooLong = computed(
+  () => !!target.value && exceedsReadPath(target.value, outputName.value, cram.value),
+)
 // The backend caps each leaf at 200 UTF-8 bytes, including the index suffix.
 const nameLimit = computed(() => (cram.value ? 195 : 200))
 const tooLong = computed(() => new TextEncoder().encode(outputName.value).length > nameLimit.value)
@@ -543,6 +566,8 @@ const invalidName = computed(() => {
 const spaceItems = computed<ArchiveSpaceItem[]>(() => {
   if (
     batchMode.value ||
+    !target.value ||
+    pathTooLong.value ||
     !complete.value ||
     !first.value ||
     invalidName.value ||
@@ -556,7 +581,7 @@ const spaceItems = computed<ArchiveSpaceItem[]>(() => {
       file_id: first.value.id,
       second_file_id: paired.value ? (second.value?.id ?? null) : null,
       reference_id: reference.value?.id ?? null,
-      output_dir: directory.value.trim() || null,
+      output_dir: target.value,
     },
   ]
 })
@@ -568,6 +593,7 @@ const ready = computed(
     !importing.value &&
     !choosingReference.value &&
     complete.value &&
+    (batchMode.value || (!!target.value && !pathTooLong.value)) &&
     (!mixedFolders.value || pairChecked.value) &&
     !invalidReference.value &&
     !invalidName.value &&
@@ -576,7 +602,20 @@ const ready = computed(
     (!cram.value || (!!reference.value && enginesReady.value && consent.value)),
 )
 watch(
-  [mode, layout, first, second, choosingReference, referenceId, reference, threads, directory, name, engines],
+  [
+    mode,
+    layout,
+    first,
+    second,
+    choosingReference,
+    referenceId,
+    reference,
+    threads,
+    directory,
+    target,
+    name,
+    engines,
+  ],
   () => {
     consent.value = false
     requestKey = ''
@@ -646,7 +685,7 @@ async function start() {
       file_id: first.value.id,
       second_file_id: paired.value ? second.value?.id : null,
       reference_id: reference.value?.id ?? null,
-      output_dir: directory.value.trim() || null,
+      output_dir: target.value,
       output_name: name.value || null,
       threads: cram.value && threads.value ? threads.value : null,
       client_request_id: requestKey,
@@ -1061,7 +1100,9 @@ async function start() {
           <div class="row">
             <input
               id="pack-dir"
-              v-model="directory"
+              v-model="targetField"
+              @focus="editingTarget = true"
+              @blur="editingTarget = false"
               class="input grow"
               autocomplete="off"
               spellcheck="false"
@@ -1070,9 +1111,13 @@ async function start() {
                   ? en
                     ? 'R1 folder for each group'
                     : '每组的首份文件所在目录'
-                  : en
-                    ? 'Default folder or input folder'
-                    : '默认目录或输入目录'
+                  : directory
+                    ? en
+                      ? 'Edit chosen folder'
+                      : '编辑已选目录'
+                    : en
+                      ? 'Optional · choose a different folder'
+                      : '可选 · 更换输出目录'
               "
             />
             <button
@@ -1084,6 +1129,58 @@ async function start() {
               <FolderOpen :size="17" />
             </button>
           </div>
+        </div>
+        <div
+          v-if="!batchMode && app.auth?.authenticated && (first || directory)"
+          class="destination small"
+          data-test="pack-target"
+          :data-origin="target ? targetOrigin : undefined"
+        >
+          <span v-if="loadingTarget" role="status">{{
+            en ? 'Checking the default folder…' : '正在读取默认输出位置…'
+          }}</span>
+          <template v-else-if="target">
+            <div class="row wrap">
+              <b role="status">{{ targetLabel }}</b>
+              <button
+                type="button"
+                class="btn sm"
+                data-test="pack-target-toggle"
+                :aria-expanded="revealTarget"
+                @keydown.esc="revealTarget = false"
+                @click="revealTarget = !revealTarget"
+              >
+                <component :is="revealTarget ? EyeOff : Eye" :size="14" aria-hidden="true" />
+                {{
+                  revealTarget ? (en ? 'Hide path' : '隐藏路径') : en ? 'Check destination' : '核对保存位置'
+                }}
+              </button>
+            </div>
+            <code v-if="revealTarget" data-test="pack-target-path" dir="auto">{{ target }}</code>
+            <span v-if="pathTooLong" class="bad" role="alert">{{
+              en ? 'Choose a shorter local output path or file name.' : '请缩短本地输出目录路径或文件名。'
+            }}</span>
+          </template>
+          <template v-else>
+            <span class="bad" role="alert">{{
+              directory
+                ? en
+                  ? 'Enter an absolute local folder or clear this field for the default.'
+                  : '请填写本地绝对目录，或清空以使用默认位置。'
+                : en
+                  ? 'Default destination unavailable. Retry or choose an authorized folder above.'
+                  : '无法确认默认输出位置。请重试，或在上方手选已授权目录。'
+            }}</span>
+            <button
+              v-if="!directory"
+              class="btn sm"
+              type="button"
+              data-test="pack-target-retry"
+              @click="retryTarget"
+            >
+              <RefreshCw :size="14" aria-hidden="true" />{{ en ? 'Retry' : '重试' }}
+            </button>
+          </template>
         </div>
         <small v-if="batchMode && !directory.trim()" class="muted">{{
           en
@@ -1134,7 +1231,7 @@ async function start() {
         <ArchiveNameHint
           v-if="!invalidName"
           :name="outputName"
-          :directory="directory.trim() || (batchMode && first ? folder(first) : '')"
+          :directory="batchMode ? directory.trim() || (first ? folder(first) : '') : target"
           :cram="cram"
           @choose="names[mode] = $event"
         />
@@ -1179,6 +1276,8 @@ async function start() {
             v-model="consent"
             :disabled="
               !complete ||
+              !target ||
+              pathTooLong ||
               choosingReference ||
               !reference ||
               !enginesReady ||
@@ -1464,6 +1563,26 @@ small {
 }
 .grow {
   flex: 1;
+  min-width: 0;
+}
+.destination {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin-top: -6px;
+  line-height: 1.5;
+}
+.destination .row {
+  width: 100%;
+  justify-content: space-between;
+}
+.destination code {
+  padding: 8px 10px;
+  border-radius: 8px;
+  width: 100%;
+  background: var(--primary-soft);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 .select {
   max-width: 100%;

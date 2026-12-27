@@ -8,6 +8,7 @@ import { useLive } from '../stores/live'
 import { useApp } from '../stores/app'
 import ConvertView from '../views/ConvertView.vue'
 import PathPicker from './PathPicker.vue'
+import { exceedsReadPath } from './readTarget'
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -59,13 +60,23 @@ const reference = '[data-test=pack-reference]'
 const action = '[data-test=pack-start]'
 const agree = '[data-test=confirm-cram]'
 const estimate = '[data-test=pack-estimate]'
+const storage = '/api/v1/settings/storage'
+const target = '[data-test=pack-target]'
+const showTarget = '[data-test=pack-target-toggle]'
+const targetPath = '[data-test=pack-target-path]'
+const retryTarget = '[data-test=pack-target-retry]'
+const storageRequests = () => mocks.get.mock.calls.filter(([url]) => url === storage)
 
 function render() {
+  const pinia = createPinia()
+  useApp(pinia).auth = { mode: 'server', setup_required: false, authenticated: true }
   return mount(ConvertView, {
-    global: { plugins: [createPinia(), i18n], stubs: { RouterLink: true, PathPicker: true } },
+    global: { plugins: [pinia, i18n], stubs: { RouterLink: true, PathPicker: true } },
   })
 }
 function library(url: string) {
+  if (url.endsWith('/settings/storage')) return { output_dir: '' }
+  if (url.startsWith('/api/v1/files?')) return { items: [], total: 0 }
   if (url.endsWith('/references'))
     return [verified, { ...verified, id: 'bad', validation_status: 'validating' }]
   if (url.endsWith('/engines')) return ready
@@ -115,7 +126,7 @@ it('starts on ZIP, pre-fills the selected gzip even outside the search page, and
     second_file_id: null,
     reference_id: null,
     output_name: null,
-    output_dir: null,
+    output_dir: '/private',
     threads: null,
     client_request_id: 'req',
   })
@@ -1003,4 +1014,240 @@ it('explains a server-side path limit without displaying a local path', async ()
   await flushPromises()
   expect(w.text()).toContain('shorter local output')
   expect(w.text()).not.toContain('/private')
+})
+
+it('pins the settings destination for both space checks and submission without revealing it by default', async () => {
+  const settings = { output_dir: '/private/backup' }
+  mocks.get.mockImplementation(async (url) => (url === storage ? settings : library(url)))
+  const w = render()
+  await flushPromises()
+  expect(storageRequests()).toHaveLength(0)
+  await w.get('[value=single]').setValue(true)
+  await w.get(pick1).setValue('f1')
+  await flushPromises()
+  expect(w.get(target).attributes('data-origin')).toBe('settings')
+  expect(w.html()).not.toContain(settings.output_dir)
+  expect(w.get<HTMLInputElement>('#pack-dir').element.value).toBe('')
+  expect(w.get(showTarget).attributes('aria-expanded')).toBe('false')
+  await w.get(showTarget).trigger('click')
+  expect(w.get(targetPath).text()).toBe('/private/backup')
+  await w.get(showTarget).trigger('click')
+  expect(w.html()).not.toContain('/private/backup')
+  settings.output_dir = '/private/replaced'
+  await w.get('#pack-name').setValue('new.zip')
+  await w.get(reference).setValue('r1')
+  await w.get('#archive-space-check').trigger('click')
+  await flushPromises()
+  expect(mocks.post.mock.calls.find(([url]) => url.endsWith('/archive/space'))?.[1].items[0].output_dir).toBe(
+    '/private/backup',
+  )
+  await w.get(action).trigger('click')
+  await flushPromises()
+  expect(mocks.jobs).toHaveBeenCalledWith(expect.objectContaining({ output_dir: '/private/backup' }))
+  expect(storageRequests()).toHaveLength(1)
+  expect(mocks.push).toHaveBeenCalledExactlyOnceWith('/jobs?id=job')
+})
+
+it.each([
+  ['/read.fq', '/'],
+  ['C:\\read.fq', 'C:\\'],
+  ['C:\\私密\\read.fq', 'C:\\私密'],
+  ['/private/folder/run.fq', '/private/folder'],
+])('pins the exact R1 parent of %s when there is no global output folder', async (path, parent) => {
+  const custom = { ...raw, path }
+  mocks.query.file = raw.id
+  mocks.get.mockImplementation(async (url) => (url.endsWith('/files/f1') ? { file: custom } : library(url)))
+  const w = render()
+  await flushPromises()
+  await w.get('[value=single]').setValue(true)
+  expect(w.get(target).attributes('data-origin')).toBe('first')
+  await w.get(showTarget).trigger('click')
+  expect(w.get(targetPath).text()).toBe(parent)
+  await w.get(action).trigger('click')
+  expect(mocks.jobs).toHaveBeenCalledWith(expect.objectContaining({ output_dir: parent }))
+})
+
+it('supports manual entry after a failed settings read, hides it again and drops consent on edits', async () => {
+  i18n.global.locale.value = 'zh-CN'
+  mocks.get.mockImplementation(async (url) => {
+    if (url === storage) throw new Error('/private/blocked')
+    return library(url)
+  })
+  const w = render()
+  await flushPromises()
+  await w.get('[value=reads_cram]').setValue(true)
+  await w.get('[value=single]').setValue(true)
+  await w.get(pick1).setValue('f1')
+  await w.get(reference).setValue('r1')
+  await flushPromises()
+  expect(w.get(target).text()).toContain('无法确认')
+  expect(w.html()).not.toContain('/private/blocked')
+  expect(w.get<HTMLInputElement>(agree).element.disabled).toBe(true)
+  expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(true)
+  expect(w.find('#archive-space-check').exists()).toBe(false)
+  const field = w.get<HTMLInputElement>('#pack-dir')
+  await field.trigger('focus')
+  for (const dir of ['relative', '//nas/path', 'C:\\..\\other', '/private/\u202eabc']) {
+    await field.setValue(dir)
+    expect(w.get<HTMLInputElement>(agree).element.disabled).toBe(true)
+  }
+  await field.setValue('/manual/backup')
+  await field.trigger('blur')
+  expect(field.element.value).toBe('')
+  expect(w.html()).not.toContain('/manual/backup')
+  expect(w.get(target).attributes('data-origin')).toBe('manual')
+  await w.get(agree).setValue(true)
+  await field.trigger('focus')
+  expect(field.element.value).toBe('/manual/backup')
+  await field.setValue('/manual/second')
+  await field.trigger('blur')
+  expect(w.get<HTMLInputElement>(agree).element.checked).toBe(false)
+  await w.get(showTarget).trigger('click')
+  expect(w.get(targetPath).text()).toBe('/manual/second')
+  await w.get(agree).setValue(true)
+  await w.get(action).trigger('click')
+  expect(mocks.jobs).toHaveBeenCalledWith(expect.objectContaining({ output_dir: '/manual/second' }))
+  expect(storageRequests()).toHaveLength(1)
+})
+
+it('does not substitute R1 for a bad default, and retries only on demand', async () => {
+  let folder: unknown = null
+  mocks.get.mockImplementation(async (url) => (url === storage ? { output_dir: folder } : library(url)))
+  const w = render()
+  await flushPromises()
+  await w.get('[value=single]').setValue(true)
+  await w.get(pick1).setValue('f1')
+  await flushPromises()
+  expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(true)
+  folder = 'relative'
+  await w.get(retryTarget).trigger('click')
+  await flushPromises()
+  expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(true)
+  folder = '/private/ok'
+  await w.get(retryTarget).trigger('click')
+  await flushPromises()
+  expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(false)
+  expect(w.get(target).attributes('data-origin')).toBe('settings')
+  expect(mocks.jobs).not.toHaveBeenCalled()
+})
+
+it('ignores late settings reads after R1 changes, manual selection, deactivation and session end', async () => {
+  const deferred: ((result: unknown) => void)[] = []
+  mocks.get.mockImplementation(async (url) =>
+    url === storage ? new Promise((resolve) => deferred.push(resolve)) : library(url),
+  )
+  const w = render()
+  await flushPromises()
+  await w.get('[value=single]').setValue(true)
+  await w.get(pick1).setValue('f1')
+  expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(true)
+  await w.get(pick1).setValue('f2')
+  expect(storageRequests()[0][1].aborted).toBe(true)
+  deferred[1]({ output_dir: '/new' })
+  deferred[0]({ output_dir: '/stale' })
+  await flushPromises()
+  await w.get(showTarget).trigger('click')
+  expect(w.get(targetPath).text()).toBe('/new')
+  await w.get(pick1).setValue('f1')
+  expect(w.find(targetPath).exists()).toBe(false)
+  await w.get('#pack-dir').setValue('/manual')
+  deferred[2]({ output_dir: '/stale' })
+  await flushPromises()
+  await w.get(showTarget).trigger('click')
+  expect(w.get(targetPath).text()).toBe('/manual')
+  await w.get('#pack-dir').setValue('')
+  mocks.query.kind = 'cram_to_bam'
+  await flushPromises()
+  expect(storageRequests()[3][1].aborted).toBe(true)
+  deferred[3]({ output_dir: '/stale' })
+  mocks.query.kind = 'reads_pack'
+  await flushPromises()
+  expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(true)
+  useApp().clearSession()
+  deferred[4]({ output_dir: '/stale' })
+  await flushPromises()
+  expect(storageRequests()[4][1].aborted).toBe(true)
+  expect(w.find(target).exists()).toBe(false)
+  expect(w.html()).not.toContain('/stale')
+  expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(true)
+  expect(mocks.jobs).not.toHaveBeenCalled()
+})
+
+it('keeps the batch R1 rule and does not fetch settings while making a list', async () => {
+  const w = render()
+  await flushPromises()
+  await w.get('#batch-mode').setValue(true)
+  await w.get('[value=single]').setValue(true)
+  await w.get(pick1).setValue('f1')
+  await w.get('#batch-add').trigger('click')
+  expect(w.find(target).exists()).toBe(false)
+  expect(storageRequests()).toHaveLength(0)
+  await w.get('#batch-paths').trigger('click')
+  expect(w.get('[data-test=batch-row]').text()).toContain('/private')
+})
+
+it('times out safely and never lets the late default overwrite a retry', async () => {
+  const w = render()
+  await flushPromises()
+  await w.get('[value=single]').setValue(true)
+  let finish!: (data: unknown) => void
+  mocks.get.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+  )
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    await w.get(pick1).setValue('f1')
+    await vi.advanceTimersByTimeAsync(12001)
+    expect(storageRequests()[0][1].aborted).toBe(true)
+    expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(true)
+    await w.get(retryTarget).trigger('click')
+    finish({ output_dir: '/private/late' })
+    await flushPromises()
+    expect(w.get(target).attributes('data-origin')).toBe('first')
+    await w.get(showTarget).trigger('click')
+    expect(w.get(targetPath).text()).toBe('/private')
+    await w.get(showTarget).trigger('keydown', { key: 'Escape' })
+    expect(w.find(targetPath).exists()).toBe(false)
+    expect(mocks.jobs).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('prevents an overlong Windows default from reaching either API without revealing it', async () => {
+  const path = 'C:/Private/' + 'a'.repeat(205)
+  mocks.get.mockImplementation(async (url) => (url === storage ? { output_dir: path } : library(url)))
+  const w = render()
+  await flushPromises()
+  await w.get('[value=single]').setValue(true)
+  await w.get(pick1).setValue('f1')
+  await flushPromises()
+  expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(false)
+  await w.get('[value=reads_cram]').setValue(true)
+  await w.get(reference).setValue('r1')
+  await flushPromises()
+  expect(w.get(target).text()).toContain('shorter local output path')
+  expect(w.html()).not.toContain(path)
+  expect(w.find('#archive-space-check').exists()).toBe(false)
+  expect(w.get<HTMLInputElement>(agree).element.disabled).toBe(true)
+  expect(w.get<HTMLButtonElement>(action).element.disabled).toBe(true)
+  await w.get('#pack-dir').setValue('D:/short')
+  expect(w.get<HTMLInputElement>(agree).element.disabled).toBe(false)
+  expect(w.find('#archive-space-check').exists()).toBe(true)
+  expect(mocks.jobs).not.toHaveBeenCalled()
+})
+
+it.each([
+  [true, 213, '.cram'],
+  [false, 229, '.zip'],
+] as const)('mirrors server UTF-16 scratch and output limits for %s', (cram, limit, suffix) => {
+  const folder = (n: number) => 'C:/' + 'a'.repeat(n - 5) + '📂'
+  expect(exceedsReadPath(folder(limit), 'x' + suffix, cram)).toBe(false)
+  expect(exceedsReadPath(folder(limit + 1), 'x' + suffix, cram)).toBe(true)
+  const name = 'a'.repeat((cram ? 251 : 256) - 101 - suffix.length) + suffix
+  expect(exceedsReadPath(folder(100), name, cram)).toBe(false)
+  expect(exceedsReadPath(folder(101), name, cram)).toBe(true)
 })

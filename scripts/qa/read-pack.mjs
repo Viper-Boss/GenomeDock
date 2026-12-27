@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
-import { basename, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fixtures, length } from './read-fixtures.mjs'
 import { zipEntries } from './zip-entries.mjs'
 import { archiveChecks, capture } from './archive-checks.mjs'
@@ -91,7 +91,12 @@ async function main() {
   const engines = await api('/engines')
   assert(engines.samtools.ok && engines.minimap2.ok)
   assert.equal(engines.minimap2.version, '2.31-r1302')
-  const { low_water_bytes } = await api('/settings/storage')
+  const storage = await api('/settings/storage')
+  const { low_water_bytes } = storage
+  assert.equal(storage.output_dir, '')
+  const alternative = join(pub, 'Other-folder')
+  mkdirSync(alternative)
+  const setGlobal = (output_dir) => api('/settings/storage', { ...storage, output_dir }, 'PUT')
   let probes = 0,
     clicks = 0
   const page = await ctx.newPage()
@@ -247,6 +252,8 @@ async function main() {
       step(prefix + ' second end')
       await choices.selectOption(group.inputs[1].id)
     }
+    step(prefix + ' resolve reviewed destination')
+    await get('[data-test=pack-target][data-origin]').waitFor()
     if (cram) {
       await get('[value=reads_cram]').check()
       assert(await start.isDisabled())
@@ -271,6 +278,36 @@ async function main() {
     assert(await start.isEnabled())
     step(prefix + ' default name')
   }
+  step('visible destination type with hidden global and manual paths')
+  const destination = get('[data-test=pack-target]')
+  const inspectDestination = async (origin, expected) => {
+    await get('[data-test=pack-target][data-origin=' + origin + ']').waitFor()
+    const show = get('[data-test=pack-target-toggle]')
+    const path = get('[data-test=pack-target-path]')
+    assert.equal(await path.count(), 0)
+    assert(!(await destination.innerHTML()).includes(basename(root)))
+    await show.click()
+    sameFile((await path.innerText()).trim(), expected)
+    await show.click()
+    assert.equal(await path.count(), 0)
+    assert(!(await destination.innerHTML()).includes(basename(root)))
+  }
+  await setGlobal(alternative)
+  await prepare(groups[0], false, null, '')
+  await inspectDestination('settings', alternative)
+  const field = get('#pack-dir')
+  await field.fill(pub)
+  await field.blur()
+  assert.equal(await field.inputValue(), '')
+  await inspectDestination('manual', pub)
+  await setGlobal('')
+  await field.focus()
+  assert.equal(await field.inputValue(), pub)
+  await field.fill('')
+  await field.blur()
+  await inspectDestination('first', pub)
+  assert.equal(probes, 0)
+  console.log('PASS global, manual and input folder labels with explicit path checks only')
   let conflictPath
   const expectedOutputs = new Set()
   for (const group of groups)
@@ -290,6 +327,8 @@ async function main() {
       if (!custom) assert.equal(await get('#pack-name').getAttribute('placeholder'), outputName)
       const size = group.inputs.reduce((sum, f) => sum + f.manifest.bytes, 0)
       assert.equal(await get('#pack-dir').inputValue(), '')
+      const folder = dirname(group.inputs[0].path)
+      await inspectDestination('first', folder)
       if (group.paired) {
         step(label + ' form mobile')
         await fit(form, 390)
@@ -312,7 +351,7 @@ async function main() {
             file_id: group.inputs[0].id,
             second_file_id: group.inputs[1]?.id ?? null,
             reference_id: ref?.id ?? null,
-            output_dir: null,
+            output_dir: folder,
           },
         ],
       })
@@ -338,10 +377,15 @@ async function main() {
       const html = await space.innerHTML()
       assert(![root, ...paths, outputName].some((path) => html.includes(basename(path))))
       assert(await start.isEnabled())
+      // A settings change in a second tab must not move a reviewed output.
+      await setGlobal(alternative)
       step(label + ' submit')
       const [response] = await Promise.all([waitResponse('jobs'), start.click()])
       assert.equal(response.status(), 200)
       const req = response.request().postDataJSON()
+      assert.equal(req.output_dir, folder)
+      assert.equal(req.output_dir, probe.request().postDataJSON().items[0].output_dir)
+      await setGlobal('')
       assert.equal(req.kind, kind)
       assert.equal(req.file_id, group.inputs[0].id)
       assert.equal(req.second_file_id, group.inputs[1]?.id ?? null)
@@ -491,6 +535,7 @@ async function main() {
     new Set(readdirSync(pub).filter((n) => /\.(cram|crai|zip|part)$/.test(n))),
     expectedOutputs,
   )
+  assert.deepEqual(readdirSync(alternative), [])
   assert.equal(probes, groups.length * 2)
   assert.equal(errors, 0)
   assert.equal(externalRequests(), 0)
