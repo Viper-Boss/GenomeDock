@@ -1,5 +1,4 @@
 # Changelog
-
 ## 未发布 · 个人工作台与测序归档
 
 - Add byte-preserving ZIP archives for FASTQ and selected instrument files, optional reference fingerprints, and short-read CRAM with a required verified FASTA and CRAI index. Check original outputs or moved copies against saved SHA-256 values.
