@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Run against the current local server and Web build. All files are synthetic.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { connect, digest, run, workspace } from './local-session.mjs'
@@ -10,6 +11,27 @@ import { archiveChecks, capture } from './archive-checks.mjs'
 let stage = 'environment'
 const step = (label) => {
   stage = label
+}
+
+// Independently reconstruct the versioned inventory receipt in bytewise
+// path order, including nested UTF-8 names. Count and lengths use u64 BE.
+function inventoryDigest(inputs) {
+  const sha = createHash('sha256')
+  const number = (n) => {
+    const buf = Buffer.alloc(8)
+    buf.writeBigUInt64BE(BigInt(n))
+    sha.update(buf)
+  }
+  sha.update('GenomeDock\0instrument-inventory\0v1\0')
+  number(inputs.size)
+  const entries = [...inputs].map(([name, path]) => [Buffer.from(name.slice('data/'.length)), path])
+  for (const [relative, path] of entries.sort(([a], [b]) => Buffer.compare(a, b))) {
+    number(relative.length)
+    sha.update(relative)
+    number(statSync(path).size)
+    sha.update(Buffer.from(digest(path), 'hex'))
+  }
+  return sha.digest('hex')
 }
 
 function verifyZip(output, inputs, reference) {
@@ -204,6 +226,7 @@ async function main() {
   step('result and reference')
   assert.deepEqual(job.result, {
     file_count: preview.files,
+    inventory_sha256: inventoryDigest(inputs),
     formats: preview.formats,
     skipped: preview.skipped,
     input_bytes: preview.bytes,
@@ -225,6 +248,9 @@ async function main() {
     assert((await result.locator('[data-hash="' + name + '"]').innerText()).includes(sha))
   assert(!privateText(await result.innerText()))
   await fit(result)
+  await result.locator('details summary').click()
+  await checks.extracted(job, output, [...inputs.keys()])
+  checkOriginals()
   await checks.verify(job, output, true)
   step('duplicate output without reference')
   await page.goto(base + '/convert?kind=instrument_zip', { waitUntil: 'domcontentloaded' })

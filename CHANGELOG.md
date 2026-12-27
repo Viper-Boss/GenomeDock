@@ -5,6 +5,7 @@
 - Check delivery inventories, inspect local coverage gaps, review individual calls and favorite variants across local ClinVar snapshots, and export an annual workspace summary.
 - Import and check local FASTA files directly during packing. Validate existing index offsets, avoid overwriting verified references and redact import task paths.
 - Export a checksum list and optional reference record. Verify ZIP or CRAM with its index in a fresh workspace, with an optional byte-for-byte check of the original FASTA.
+- Verify manually extracted FASTQ and instrument files against the original ZIP job. Show skipped entries and avoid trusting an extracted manifest.
 - Inspect expected output locations after an interrupted archive and recheck volume space during ZIP writes. Hide private input in JSON rejection messages.
 - Page through task history, protect in-use files and references, recover queued work on restart, and stop live updates after session revocation.
 

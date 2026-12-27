@@ -378,6 +378,15 @@ async function main() {
       }
       await fit(result, 390)
       await fit(result, 1380)
+      if (cram) assert.equal(await get('#extract-toggle').count(), 0)
+      else {
+        await summary.click()
+        await checks.extracted(
+          job,
+          output,
+          group.inputs.map((item) => item.manifest.entry),
+        )
+      }
       await checks.verify(job, output, group.paired)
       assert.deepEqual(paths.map(digest), originals)
       console.log('PASS ' + label + ' UI, output, reference, digest and layout')

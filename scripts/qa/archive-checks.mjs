@@ -2,7 +2,8 @@
 // Shared assertions for the two synthetic archive suites. Never log paths or API payloads.
 import assert from 'node:assert/strict'
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
-import { basename, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
+import { zipEntries } from './zip-entries.mjs'
 import { digest } from './local-session.mjs'
 
 function assertHidden(value, names) {
@@ -63,7 +64,7 @@ export function archiveChecks({ page, base, api, pub, root, step }) {
       const request = item.params?.request
       if (request) {
         assert(!request.output_dir && !request.output_name && !request.instrument?.directory)
-        assert(!request.verification?.copy_path)
+        assert(!request.verification?.copy_path && !request.recovered?.directory)
       }
     }
     assertHidden(await api('/jobs/' + job.id + '/events'), privateNames)
@@ -289,5 +290,98 @@ export function archiveChecks({ page, base, api, pub, root, step }) {
       'PASS ' + job.kind + ' explicit checks, same-length corruption and size guard without file writes',
     )
   }
-  return { pathCheck, verify }
+  // Use names from this test's own fixtures only, never a path supplied by
+  // the archive. Materialize a tiny known payload in a fresh private folder.
+  async function extracted(job, output, fixtureNames) {
+    const instrument = job.kind === 'instrument_zip'
+    const label = job.kind + '-' + fixtureNames.length
+    const restore = join(pub, 'Test-Extraction-' + label)
+    const dir = instrument ? join(restore, 'data') : restore
+    mkdirSync(restore)
+    privateNames.push(basename(restore))
+    const contents = zipEntries(output, fixtureNames.length)
+    const paths = []
+    for (const name of fixtureNames) {
+      assert(name.split('/').every((part) => /^[\p{L}0-9_-][\p{L}0-9_.-]*$/u.test(part)))
+      assert(instrument ? name.startsWith('data/') : /^R[12]\.fastq(\.gz)?$/.test(name))
+      const path = join(restore, name)
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(path, contents.get(name).data, { flag: 'wx' })
+      paths.push(path)
+    }
+    // This sentinel must not participate in validation. The task compares
+    // trusted records from the original job rather than a local manifest.
+    const ignored = join(dir, 'manifest.json')
+    writeFileSync(ignored, 'Not a trusted receipt', { flag: 'wx' })
+    const tracked = [...paths, output, ignored]
+    let expected = tracked.map(digest)
+    const toggle = get('#extract-toggle')
+    const submit = async (match) => {
+      step(label + ' extracted ' + (match ? 'match' : 'changed'))
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+      await toggle.click()
+      const start = get('#extract-start')
+      assert(await start.isDisabled())
+      await get('#extract-pick').click()
+      await get('#picker-path').fill(dir)
+      await get('.modal .mf .primary').click()
+      await get('[data-test=extract-selected]').waitFor()
+      assertHidden(await card.innerHTML(), privateNames)
+      if (match) await inspect(card.locator('.extracted'), 'extracted-' + label)
+      const [reply] = await Promise.all([post('/jobs'), start.click()])
+      assert.equal(reply.status(), 200)
+      const req = reply.request().postDataJSON()
+      assert.equal(req.kind, 'pack_verify')
+      assert(req.client_request_id)
+      assert.deepEqual(req.recovered, { source_job_id: job.id, directory: dir })
+      assert(!req.portable && !req.verification)
+      const data = await reply.json()
+      await page.waitForURL(base + '/jobs?id=' + data.id)
+      const panel = get('#extract-result')
+      await panel.waitFor()
+      assert.equal(await panel.getAttribute('data-code'), match ? 'match' : 'mismatch')
+      assert.equal(await get('#pack-verified').count(), 0)
+      const current = await api('/jobs/' + data.id)
+      assert.equal(current.kind, 'pack_verify')
+      assert.equal(current.state, match ? 'completed' : 'failed')
+      const params = { source_job_id: job.id, source_kind: job.kind, recovered: true }
+      assert.deepEqual(current.params, params)
+      if (match) {
+        assert.deepEqual(current.result, {
+          ...params,
+          verified: true,
+          files: paths.length,
+          bytes: job.result.input_bytes,
+          skipped: instrument ? 1 : 0,
+          ...(instrument ? { source_skipped: 3 } : {}),
+        })
+        assert(
+          (await api('/jobs/' + data.id + '/events')).some((e) =>
+            JSON.stringify(e).includes('Check extracted files'),
+          ),
+        )
+      } else {
+        assert.equal(current.error_code, 'CHECKSUM_FAILED')
+        assert(!current.result?.verified)
+      }
+      await protectedJob(data, current)
+      await inspect(panel, 'extracted-' + label + (match ? '-match' : '-mismatch'))
+      assert.deepEqual(tracked.map(digest), expected)
+      await get('#extract-source').click()
+      await page.waitForURL(base + '/jobs?id=' + job.id)
+      await toggle.waitFor()
+    }
+    await submit(true)
+    const testFile = paths.at(-1)
+    const changed = readFileSync(testFile)
+    assert(changed.length > 0)
+    changed[changed.length - 1] ^= 1
+    writeFileSync(testFile, changed)
+    const after = tracked.map(digest)
+    assert.equal(after.filter((value, i) => value !== expected[i]).length, 1)
+    expected = after
+    await submit(false)
+    console.log('PASS ' + label + ' extracted checks, one changed byte, no writes or path leaks')
+  }
+  return { pathCheck, verify, extracted }
 }
