@@ -3,6 +3,9 @@
 
 - Add byte-preserving ZIP archives for FASTQ and selected instrument files, optional reference fingerprints, and short-read CRAM with a required verified FASTA and CRAI index. Check original outputs or moved copies against saved SHA-256 values.
 - Check delivery inventories, inspect local coverage gaps, review individual calls and favorite variants across local ClinVar snapshots, and export an annual workspace summary.
+- Import and check local FASTA files directly during packing. Validate existing index offsets, avoid overwriting verified references and redact import task paths.
+- Export a checksum list and optional reference record. Verify ZIP or CRAM with its index in a fresh workspace, with an optional byte-for-byte check of the original FASTA.
+- Inspect expected output locations after an interrupted archive and recheck volume space during ZIP writes. Hide private input in JSON rejection messages.
 - Page through task history, protect in-use files and references, recover queued work on restart, and stop live updates after session revocation.
 
 ## 0.1.4 — 2026-12-27

@@ -34,6 +34,8 @@
 
 `POST /genome/year-review` 传 `{}` 默认当前 UTC 年，或从响应的 `years` 中选年传 `{"year":2026}`。返回 `{year,current_year,years,generated_at,months,formats,tasks,verification,excluded_files,excluded_jobs}`。按工作区汇总，`months` 12 行各含 `{month,files,bytes,completed,failed,cancelled,interrupted}`。按登记时间统计仍在库的文件，按结束时间统计任务。`formats` 每项为 `{format,count,bytes}`，`tasks` 每项为 `{kind,count}`，仅计已完成任务。`verification` 含 `{hashed,alignments,passed,failed}`，反映当前哈希和快速检查记录。两项排除计数覆盖整个工作区。
 
+请求体格式错误时，JSON 接口返回固定的 `INVALID_INPUT` 信息，保留解析器区分的 HTTP 状态（如 400、415、422）。不包含原始 JSON 或错误字段值。参考导入返回的 `reference` 含参考管理位置。返回的 `job`、任务列表、首页和实时事件中的参考导入任务仅含受限信息，原始重试参数保存在服务端。正在使用的文件、参考和断点禁止移除，返回 `IN_USE`。
+
 ## 归档和备份核验
 
 用 `POST /jobs` 创建异步任务，可传 `client_request_id` 防重复提交。返回任务对象，按 `id` 查询最终状态及 `result`。三种归档都不覆盖已有文件，不支持 `resumable:true`。输出未加密，保留原件及所需参考。以下示例中的 ID 和路径须替换为本机登记值或服务端授权路径。
@@ -50,6 +52,27 @@
 - **仪器目录**。先向 `POST /instrument/preview` 传 `{"directory":"/data/run"}`，返回 `{files,bytes,skipped,formats,fingerprint,estimated_output_bytes}`。`fingerprint` 用于核对目录元数据，不校验文件内容。确认非空清单后提交同目录和指纹，`output_dir` 必须在输入目录树外。只收录 BCL、BCL.GZ、CBCL、FAST5、POD5、BLOW5、SLOW5，不能代替整目录备份。包内 `manifest.json` 的 `layout` 为 `instrument`，`files` 每项含 `{index,bytes,sha256}`，按 ZIP 条目从 0 编号。任务返回 `{file_count,formats,skipped,input_bytes,bytes,sha256,reference}`。
 - **查看路径**。归档和核验任务的常规响应隐藏输入、输出路径、命令及敏感参数。仅对已完成的三种归档任务按需调用 `POST /jobs/{id}/archive-path`，返回 `{path}`。此操作复查目录权限，不保证产物还在或内容完整。
 - **核验**。向 `POST /jobs` 传 `{"kind":"pack_verify","verification":{"source_job_id":"archive-job-id","copy_path":"/backup/copy.zip"}}`。省略 `copy_path` 核验原产物。副本可独立核验，需授权范围内相同扩展名的绝对文件路径，拒绝符号链接。CRAM 须附同名 `.cram.crai`。依照已完成归档任务记录比对字节数和 SHA-256，不解包、不登记。大小不符报 `CONFLICT`，摘要不符报 `CHECKSUM_FAILED`。成功结果含 `{verified:true,source_job_id,source_kind,bytes,index_bytes,copy}`，ZIP 的 `index_bytes` 为 0。
+
+- **副本识别**。原件仍可访问时，若所选副本指向原输出或其索引，返回 `SAME_FILE`。无法通过复查证明文件位于独立设备。
+- **失败后检查**。`POST /jobs/{id}/archive-inspection` 传 `{}`，仅适用于三种已失败、已取消、已中断的归档任务。响应为 `{directory,output_name,output_status,index_status}`。状态为 `present`、`absent` 或 `unknown`，ZIP 的索引状态为 null。按当前授权检查原定位置的指定文件，目录不可安全访问返回 403。结果不证明归属或完整性，不遍历目录。
+
+### 从可信清单复查
+
+无需旧任务。客户端本机读取最多 2 KiB 的 UTF-8 `SHA256SUMS.txt`，按用户选定的已授权绝对路径发送请求。ZIP 请求示例如下，示例哈希需替换为真实的 64 位十六进制 SHA-256。
+
+```json
+{
+  "kind": "pack_verify",
+  "portable": {
+    "path": "/backup/sample.zip",
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  }
+}
+```
+
+- CRAM 另传 `portable.index_sha256`，读取 `<路径>.crai`。ZIP 应省略索引或传 null。两种模式都拒绝链接、多硬链接和未经授权的位置。不得与 `verification`、归档输入、输出或断点参数混用。相同 `client_request_id` 改变清单目标或摘要会返回冲突。
+- 可选的 `GenomeDock-reference.json` 包含 `{schema:1,kind,sha256,index_sha256,reference}`，其中 `reference` 为任务记录中的四个字段。浏览器核对成品和索引摘要后，向服务端同时提交顶层 `reference_id` 及 `portable.reference_sha256`。服务端对已登记参考重新核对序列摘要及未压缩 FASTA 的文件 SHA-256。参考不一致可返回 `REFERENCE_MISMATCH`。
+- 此类任务公开参数仅含 `{portable:true}`。成功时返回 `{portable:true,verified:true,bytes,index_bytes}`，实际核验参考成功才增加 `reference_verified:true`。摘要不匹配时任务以 `CHECKSUM_FAILED` 结束。该模式不打开 ZIP 内容或解码 CRAM，不登记、关联或覆盖文件。
 
 ## 任务列表和会话
 

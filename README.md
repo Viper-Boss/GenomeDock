@@ -198,9 +198,9 @@ pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build  # 桌面安装
 
 ## 测序归档 / Sequencing archives · 开发预览
 
-在「格式转换」中[选择归档方式](docs/USER_GUIDE.md#测序归档与参考压缩)。可将[仪器目录](docs/media/incremental/instrument-pack.png)中支持的七类文件或[单双端 FASTQ](docs/media/incremental/fastq-zip.png)原样打包为 ZIP。可选参考只记录指纹。需要比对文件时，选择已验证的 FASTA，把符合条件的短读段[压缩为 CRAM 并建索引](docs/media/incremental/fastq-cram.png)。从任务中心[复查副本](docs/media/incremental/archive-verify.png)，同时核对 CRAM 与 CRAI。
+在「格式转换」中[选择归档方式](docs/USER_GUIDE.md#测序归档与参考压缩)。可将[仪器目录](docs/media/incremental/instrument-pack.png)中支持的七类文件或[单双端 FASTQ](docs/media/incremental/fastq-zip.png)原样打包为 ZIP。可选参考只记录指纹。需要比对文件时，选择已验证的 FASTA，把符合条件的短读段[压缩为 CRAM 并建索引](docs/media/incremental/fastq-cram.png)。可以[就地导入参考](docs/media/incremental/reference-choice.png)，校验完成后再点「使用这份参考」。在任务中心[复查副本](docs/media/incremental/archive-verify.png)或导出校验清单和参考恢复记录。换机后进入「格式转换 → [用清单复查](docs/media/incremental/portable-reference.png)」，无需旧数据库。
 
-Keep your originals. The unencrypted ZIP preserves the selected files, not a complete instrument run. Reference-based CRAM stores a new alignment, changes record order and drops FASTQ header comments. Keep the exact FASTA. Local verification checks a saved archive or copy against the completed job’s SHA-256 values.
+Keep your originals. ZIP preserves the selected files without encryption and omits unsupported parts of an instrument run. CRAM stores a new alignment, reorders reads and drops FASTQ header comments. Import and verify a local FASTA in the form, then select it explicitly. Keep that exact FASTA. Export SHA256SUMS.txt and the optional reference record to check a backup with a fresh installation.
 
 ## 我的基因组 / My genome · 开发预览
 

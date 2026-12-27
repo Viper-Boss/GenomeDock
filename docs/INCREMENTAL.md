@@ -8,8 +8,13 @@
 | [参考压缩](media/incremental/fastq-cram.png) | 本地 Minimap2 2.31 和 samtools 1.24，选择不同合成参考，核对序列字典、主记录、解码后序列和质量、CRAI、原件校验值、取消和失败清理 | 短读段，需确认 Phred+33。保留原始 FASTQ 及准确参考。无断点续传 |
 | [仪器目录](media/incremental/instrument-pack.png) | 合成目录含七种扩展名、同名子项、跳过项、元数据变化、硬链接和越界目录。读回 ZIP 核对每项 | 只验证归档，未解析真实仪器输出，不保证整次运行可恢复 |
 | ZIP64 大文件 | WSL 中单独检查归档模块。4,294,967,419 字节的稀疏合成文件，分别测试存储与压缩；内部 SHA-256 和 Info-ZIP 6.00 解包测试通过，另测取消和损坏 | 合成稀疏数据不能用于估计真实压缩率、吞吐或部署性能 |
+| [本地参考选择](media/incremental/reference-choice.png) | 从归档表单依次导入两个同名同长度序列、内容不同的合成参考，实际核对 M5、确认替换、CRAM 字典与解码。另测无 samtools 时旧 FAI 的偏移、行宽、CRLF、长序列和末行无换行 | ZIP 可选记录参考，未验证数据与其相符 |
+| ZIP 写入空间 | Windows 及 Linux 卷查询。模拟初始不足、中途下降、收尾失败、未知容量和同步后不足。WSL 独立写入器对两份 4 GiB + 123 B 的合成输入进行 DEFLATE，输出 41,503,738 和 94,100,130 B。后者跨过 64 MiB 空间复核点。分别通过内部校验、Python 流式校验和 `unzip -t` | 仅测 ZIP 写入，未实际耗尽硬盘或测试生产环境配额 |
 | [任务历史](media/incremental/archive-history.png) | 通过服务端提交一个归档、102 次复查与一个普通任务。分类共 103 条，分 6 页，无重复、无遗漏。验证跨页直达、刷新和移动宽度 | 浏览器模拟窄屏，未用手机真机 |
 | [复查备份](media/incremental/archive-verify.png) | ZIP、CRAM 与 CRAI 的原件和移动副本。对未授权目录、文件缺失、长度变化、等长单字节变化、取消和重试做负向测试 | 需要原任务记录。不能提供来源认证或样本归属判断 |
+| [换机复查](media/incremental/portable-reference.png) | 两套独立临时服务、账号和浏览器。导出清单、参考记录，再从空库复查 ZIP、CRAM、CRAI。改名的参考成功，重排换行、清单配错、索引单字节损坏均被检出。对照[成功结果](media/incremental/portable-result.png) | 同一 Windows 主机上的隔离环境，未经跨机网络传输，无法检验清单来源 |
+| 归档中断 | Windows、WSL 的 HTTP 合成终止状态，检查未知目标、权限、索引。Windows 浏览器用错误双端输入实际触发失败后手动核对输出。未自动查询路径 | 未进行断电试验，无断点恢复和遗留目录自动清理 |
+| 键盘操作 | Windows Chrome 下 FASTQ、FASTA 文件选择器的焦点、Tab 循环和 Esc 关闭，确认已选读段仍保留 | 原生系统文件选择器需另测 |
 
 [复现方法和所需工具](../scripts/qa/README.md)。开发验证使用 Windows 回环服务与 Chrome。未安装 Windows 桌面包、未在 fnOS、Docker、生产 NAS 挂载与真实测序交付环境验收。浏览器离线检查只覆盖测试流程和页面发起的请求。
 
