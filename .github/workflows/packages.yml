@@ -97,7 +97,7 @@ jobs:
           & "$e/samtools.exe" --version
           & "$e/bgzip.exe" --version
           & "$e/aria2c.exe" --version
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: web-dist
           path: apps/web/dist
@@ -240,7 +240,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: web-dist
           path: apps/web/dist
@@ -315,7 +315,7 @@ jobs:
     needs: [windows, fnos, docker]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
       - run: find artifacts -type f | sort
