@@ -6,9 +6,20 @@ use genome_tools::samtools::Tools;
 use same_file::Handle;
 use std::fs::{self, File};
 
+// Close-on-exec still allows a concurrent fork to hold the same open file
+// description briefly. Dropping the file alone may leave the next retry
+// locked out. Release our lock explicitly, including on validation errors.
+struct CheckpointLock(File);
+
+impl Drop for CheckpointLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub(crate) struct Session {
     pub(crate) root: PathBuf,
-    _lock: File,
+    _lock: CheckpointLock,
     directory: Option<Handle>,
     pub reused: usize,
     pub total: usize,
@@ -49,6 +60,7 @@ impl Session {
             .truncate(false)
             .open(&lock_path)?;
         lock.try_lock().map_err(|_| conflict())?;
+        let lock = CheckpointLock(lock);
         if root.is_symlink() || genome_core::paths::canonical(&lock_path)? != lock_path {
             return Err(conflict());
         }
@@ -413,6 +425,25 @@ pub(super) async fn convert(ctx: &Ctx, tools: &Tools, input: &Path, reference: &
 mod tests {
     use super::*;
     const ID: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn releasing_a_checkpoint_does_not_wait_for_inherited_handles() -> AppResult<()> {
+        let tmp = tempfile::tempdir()?;
+        let base = tmp.path().join("local-analysis");
+        fs::create_dir(&base)?;
+        let first = Session::acquire(&base, ID, true)?;
+        // Duplicate the open file description without racing a real fork.
+        let inherited = first._lock.0.try_clone()?;
+        assert!(Session::acquire(&base, ID, false).is_err());
+        drop(first);
+        let second = Session::acquire(&base, ID, false)?;
+        drop(inherited);
+        assert!(Session::acquire(&base, ID, false).is_err());
+        second.clear()?;
+        drop(second);
+        Session::acquire(&base, ID, false)?.clear()?;
+        Ok(())
+    }
 
     #[test]
     fn lock_and_inventory_protect_adjacent_and_unexpected_files() -> AppResult<()> {
