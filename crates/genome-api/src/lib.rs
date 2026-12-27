@@ -232,6 +232,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/references/{id}/contigs", get(h::reference_contigs))
         .route("/instrument/preview", post(h::preview_instrument))
         .route("/jobs", get(h::list_jobs).post(h::create_job))
+        .route("/jobs/lookup", post(h::lookup_job))
         .route("/jobs/{id}", get(h::get_job))
         .route("/jobs/{id}/archive-path", post(h::archive_path))
         .route("/jobs/{id}/archive-inspection", post(h::archive_inspection))

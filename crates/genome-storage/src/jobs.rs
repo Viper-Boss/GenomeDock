@@ -119,15 +119,19 @@ fn insert_job(conn: &mut Connection, n: &NewJob, queue: bool) -> AppResult<(Job,
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(db_err)?;
     if let Some(crid) = &n.client_request_id {
-        if let Some(existing) = tx
-            .query_row(
-                &format!("SELECT {COLS} FROM jobs WHERE client_request_id = ?1"),
-                [crid],
-                row_to_job,
-            )
-            .optional()
-            .map_err(db_err)?
-        {
+        if let Some(existing) = by_request_id(&tx, crid)? {
+            // The UNIQUE key spans all job kinds. Check both directions under
+            // the same write lock. Compare the submitted values, not mutable
+            // planner defaults such as the current effective thread count.
+            if (existing.kind == JobKind::ReadsZip || n.kind == JobKind::ReadsZip)
+                && (existing.kind != n.kind
+                    || existing.params["request"] != n.params["request"]
+                    || existing.input_file_id != n.input_file_id
+                    || existing.output_path != n.output_path
+                    || input_path(&tx, &existing.id)? != n.input_path)
+            {
+                return Err(AppError::new(ErrorCode::Conflict));
+            }
             return Ok((existing, false));
         }
     }
@@ -187,6 +191,16 @@ pub fn get(conn: &Connection, id: &str) -> AppResult<Option<Job>> {
     conn.query_row(&format!("SELECT {COLS} FROM jobs WHERE id = ?1"), [id], row_to_job)
         .optional()
         .map_err(db_err)
+}
+
+pub fn by_request_id(conn: &Connection, key: &str) -> AppResult<Option<Job>> {
+    conn.query_row(
+        &format!("SELECT {COLS} FROM jobs WHERE client_request_id = ?1"),
+        [key],
+        row_to_job,
+    )
+    .optional()
+    .map_err(db_err)
 }
 
 /// Full input path (for execution only; never serialised to clients).
@@ -871,6 +885,48 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+    }
+
+    #[test]
+    fn concurrent_reads_zip_requests_cannot_claim_the_same_key_for_different_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("receipts.db");
+        let a = Db::open(&path).unwrap();
+        let b = Db::open(&path).unwrap();
+        let mut first = nj(Some("mr1ny2bo-46abcxyz-12"));
+        first.kind = JobKind::ReadsZip;
+        first.output_path = Some("/data/output.zip".into());
+        first.params = serde_json::json!({"request":{"second_file_id":"first"}});
+        let mut second = first.clone();
+        second.params["request"]["second_file_id"] = "other".into();
+        let gate = std::sync::Barrier::new(2);
+        let (left, right) = std::thread::scope(|scope| {
+            let t = scope.spawn(|| {
+                gate.wait();
+                a.with(|c| enqueue(c, &first))
+            });
+            gate.wait();
+            let job = b.with(|c| enqueue(c, &second));
+            (t.join().unwrap(), job)
+        });
+        let (active, duplicate, accepted) = match (left, right) {
+            (Ok((j, true)), Err(e)) => (j, e, first),
+            (Err(e), Ok((j, true))) => (j, e, second),
+            _ => panic!("exactly one request should be accepted"),
+        };
+        assert_eq!(duplicate.code, ErrorCode::Conflict);
+        b.with(|c| {
+            let mut repeat = accepted;
+            repeat.params["threads"] = 4.into();
+            let (same, created) = enqueue(c, &repeat)?;
+            assert!(!created);
+            assert_eq!(same.id, active.id);
+            assert_eq!(events(c, &same.id)?.len(), 3);
+            repeat.output_path = Some("/data/different.zip".into());
+            assert_eq!(enqueue(c, &repeat).unwrap_err().code, ErrorCode::Conflict);
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

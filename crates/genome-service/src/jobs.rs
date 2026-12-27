@@ -1150,6 +1150,35 @@ pub async fn get(app: &App, id: &str) -> AppResult<Job> {
         .ok_or_else(AppError::not_found)
 }
 
+/// Reconcile a lost submission response without re-planning or starting work.
+/// Match the web requestId() format: base36 milliseconds, random suffix,
+/// decimal counter. Math.random() can produce zero (an empty suffix).
+pub async fn lookup_reads_zip(app: &App, key: &str) -> AppResult<Job> {
+    let invalid = || AppError::new(ErrorCode::InvalidInput);
+    let base36 = |s: &str| s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    if key.is_empty() || key.len() > 37 {
+        return Err(invalid());
+    }
+    let (time, tail) = key.split_once('-').ok_or_else(invalid)?;
+    let (random, counter) = tail.split_once('-').ok_or_else(invalid)?;
+    if !(1..=11).contains(&time.len())
+        || !base36(time)
+        || random.len() > 8
+        || !base36(random)
+        || !(1..=16).contains(&counter.len())
+        || counter.starts_with('0')
+        || !counter.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(invalid());
+    }
+    let key = key.to_owned();
+    app.db
+        .call(move |db| store::by_request_id(db, &key))
+        .await?
+        .filter(|job| job.kind == JobKind::ReadsZip)
+        .ok_or_else(AppError::not_found)
+}
+
 pub async fn cancel(app: &App, id: &str) -> AppResult<Job> {
     let job = get(app, id).await?;
     if job.state.is_terminal() {

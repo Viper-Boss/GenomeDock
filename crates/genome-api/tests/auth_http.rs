@@ -333,6 +333,92 @@ async fn reference_import_snapshots_and_events_are_private_but_retry_still_works
 }
 
 #[tokio::test]
+async fn reads_zip_lookup_is_private_authenticated_post_only_and_read_only() {
+    const LOOKUP: &str = "/api/v1/jobs/lookup";
+    const KEY: &str = "mr1ny2bo-46abcxyz-12";
+    const OTHER: &str = "mr1ny2bo-46abcxyz-13";
+    let (r, tmp, service) = app().await;
+    service.set_offline(true).await.unwrap();
+    let setup = post("/api/v1/auth/setup")
+        .header("x-genomedock", "1")
+        .body(Body::from(r#"{"username":"admin","password":"correct-horse"}"#))
+        .unwrap();
+    let cookie = send(&r, setup).await.2.unwrap();
+    let cookie = cookie.split(';').next().unwrap();
+    let query = || Body::from(json!({"client_request_id":KEY}).to_string());
+    let unauth = post(LOOKUP).header("x-genomedock", "1").body(query()).unwrap();
+    assert_eq!(send(&r, unauth).await.0, StatusCode::UNAUTHORIZED);
+    let csrf = post(LOOKUP).header(header::COOKIE, cookie).body(query()).unwrap();
+    assert_eq!(send(&r, csrf).await.0, StatusCode::FORBIDDEN);
+    let get = Request::get(LOOKUP)
+        .header(header::COOKIE, cookie)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&r, get).await.0, StatusCode::METHOD_NOT_ALLOWED);
+    let submit = |url: &str, body: Value| {
+        post(url)
+            .header("x-genomedock", "1")
+            .header(header::COOKIE, cookie)
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    for value in [
+        json!({}),
+        json!({"client_request_id":""}),
+        json!({"client_request_id":"  "}),
+        json!({"client_request_id":"private-canary/../1"}),
+        json!({"client_request_id":"mr1ny2bo-46abcxyz-0"}),
+        json!({"client_request_id":"mr1ny2bo-46abcxyz-12-extra"}),
+        json!({"client_request_id":"x".repeat(1024)}),
+        json!({"client_request_id":KEY,"path":"private-canary"}),
+    ] {
+        let (status, body, _) = send(&r, submit(LOOKUP, value)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(!body.contains("private-canary"));
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["code"], "INVALID_INPUT");
+    }
+    let folder = tmp.path().join("public/private-canary");
+    std::fs::create_dir(&folder).unwrap();
+    let input = folder.join("private-canary.fastq");
+    std::fs::write(&input, b"@a\nACGTACGT\n+\nIIIIIIII\n").unwrap();
+    let file = genome_service::files::register(&service, input.to_str().unwrap(), true)
+        .await
+        .unwrap();
+    let mut old_id = Value::Null;
+    for (key, kind) in [(OTHER, "sha256"), (KEY, "reads_zip")] {
+        let mut data = json!({"kind":kind,"file_id":file.id,"client_request_id":key});
+        if key == KEY {
+            data["output_name"] = json!("private-canary.zip");
+            data["output_dir"] = json!(folder);
+        }
+        let (status, body, _) = send(&r, submit("/api/v1/jobs", data)).await;
+        assert_eq!(status, StatusCode::OK);
+        old_id = serde_json::from_str::<Value>(&body).unwrap()["id"].clone();
+    }
+    for key in [OTHER, "mr1ny2bo-46abcxyz-14"] {
+        let (status, body, _) = send(&r, submit(LOOKUP, json!({"client_request_id":key}))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(!body.contains("private-canary"));
+    }
+    let response = r
+        .oneshot(submit(LOOKUP, json!({"client_request_id":KEY})))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
+    let content = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    let job = serde_json::from_slice::<Value>(&content).unwrap();
+    assert_eq!(job["id"], old_id);
+    assert_eq!(job["kind"], "reads_zip");
+    assert_eq!(job["params"]["file_id"], file.id);
+    assert!(job["params"].get("request").is_none());
+    assert!(!job.to_string().contains("private-canary"));
+    assert!(!job.to_string().contains(KEY));
+    assert_eq!(genome_service::jobs::list(&service, "all", 1, 10).await.unwrap().1, 2);
+    service.stop().await;
+}
+
+#[tokio::test]
 async fn rejected_json_preserves_status_without_echoing_private_values() {
     let (r, _tmp, _service) = app().await;
     let setup = post("/api/v1/auth/setup")

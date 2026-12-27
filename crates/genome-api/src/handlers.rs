@@ -664,6 +664,21 @@ pub async fn create_job(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JobLookup {
+    client_request_id: String,
+}
+
+pub async fn lookup_job(
+    State(s): State<ApiState>,
+    PrivateJson(q): PrivateJson<JobLookup>,
+) -> ApiResult<genome_core::model::Job> {
+    Ok(job_response(
+        jobs::lookup_reads_zip(&s.app, &q.client_request_id).await?,
+    ))
+}
+
+#[derive(Deserialize)]
 pub struct JobListQuery {
     group: Option<String>,
     page: Option<u32>,
