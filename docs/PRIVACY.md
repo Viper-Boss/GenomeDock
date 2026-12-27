@@ -9,26 +9,34 @@ GenomeDock 是在**你自己的电脑或 NAS 上**运行的开源软件，NAS �
 
 这些操作由当前电脑或自管 NAS 执行，不向项目方或第三方交付样本。请先检查所选路径指向的实际设备，映射盘、挂载盘、同步目录和操作系统备份可能通过网络复制文件。完全离线模式无法控制这些系统服务。
 
-- 仪器目录预览读取名称与元数据，返回格式计数、总量、跳过数和目录指纹。确认后生成的 ZIP 保留入选内容及相对路径，名称、读名和内容可能识别个人。FASTQ ZIP 使用固定条目名，仍完整保留原始字节。两个 ZIP 的清单包含逐项摘要和可选参考指纹。
+- 桌面端归档选取 FASTQ 和参考文件时可手动粘贴本机路径。程序不会主动读取剪贴板。确认后按原流程在本机登记输入或待选参考。单组任务在选择首份文件后读取存储设置，用当前确定的输出目录检查空间并提交，完整路径可按需查看。输入框关闭后请自行管理系统剪贴板和同步记录。
+- 批量 ZIP 的草稿只在当前页面内存中保存。登记过的文件和已提交的任务仍会保留在服务端。停止发送剩余任务不会取消已经入队的任务。主动查询空间时，已选输出目录和登记标识或仪器估算值发给当前服务，响应只含行号、容量及分组信息。
+- 仪器目录预览读取名称与元数据，仅返回格式计数、总量、跳过数及原因计数、目录指纹和空间估计，不列出被跳过的名称。确认后生成的 ZIP 保留入选内容及相对路径，名称、读名和内容可能识别个人。FASTQ ZIP 使用固定条目名，仍完整保留原始字节。两个 ZIP 的清单包含逐项摘要和可选参考指纹。
 - 参考压缩会在输出目录的 `.reads-part-` 临时目录处理读段、参考和比对结果。保存的 CRAM 包含读名首字段、序列与质量，CRAI 记录索引信息。ZIP、CRAM、索引和临时目录均未额外加密，异常中断后可能有残留。请使用访问受限、无自动同步的目录。
 - 任务数据库保存路径、输入和参考标识、大小、校验值及运行状态。归档和复查任务的列表、详情及推送隐藏输出路径和原始请求。选中已完成的归档任务后可主动查看输出位置。复查副本只读所选文件及配套索引，与原任务记录核对，不解压、不登记副本。移除文件登记不会擦除任务历史或导出物。
 
-- 本地 FASTA 导入会在参考管理记录中保留参考名称和路径。普通 FASTA 旁可能新建索引，压缩参考会在参考库中保存展开的 FASTA。导入阶段的当前任务、列表、历史事件和实时通知不返回原始路径或工具报错详情。点击「核对输出」后，应用会向当前服务查询该任务的原定目录、文件名及其存在状态。不会搜索其他临时目录。
-- 「核对解包文件」只读取你指定的本地或 NAS 目录，在私有任务记录中保留该目录路径，以支持取消后的重试。仪器归档结果包含相对路径、长度和文件摘要共同计算的内容指纹。请将其视为可能关联你文件的信息。不会依此解包、删除或上传文件。
+- 归档失败、取消或中断后，点击「核对输出」会向当前服务查询原定目录、文件名及存在状态，不搜索其他临时目录。
+- 本地 FASTA 导入会在参考管理记录中保留参考名称和路径。普通 FASTA 旁可能新建索引，压缩参考会在参考库中保存展开的 FASTA。导入阶段的当前任务、列表、历史事件和实时通知不返回原始路径或工具报错详情。
+- 「核对解包文件」只读用户指定的目录，原机复核还检查原始位置以避免误选原件。应用不自动解压、删除或上传文件。仪器内容指纹由相对路径、长度和文件摘要共同计算，可能关联你的文件。
 - 导出 `SHA256SUMS.txt` 包含成品文件名及其 SHA-256。可选的 `GenomeDock-reference.json` 含归档类型、成品和参考的摘要、序列数、碱基数和参考版本线索，不含名称、目录、读段和参考原文。这两类记录都可能关联个人文件，请像保护其他备份一样保护它们。
 - 换机复查时，浏览器在本机解析清单和参考记录。提交后，已选的服务端文件路径、预期校验值及可选参考 ID 交给当前电脑或自管 NAS，保存在任务数据库用于重试。清单文本、参考 JSON 原文及客户端目录不会作为文件发送。核对参考会再次读取已登记的 FASTA。数据库可能保留私人信息，结束会话不会删除备份和任务。
+- 可选的 `GenomeDock-extracted.json` 含 ZIP 摘要、大小、类型和原始总字节数。FASTQ 附固定条目名、字节数和各项摘要，仪器归档附内容指纹、文件数、格式计数和跳过总数。它不含原始名称、目录或样本标识。确认换机解包复核后，浏览器将解析后的**完整解包记录**、所选目录和本机 ZIP 复查任务 ID 发送至当前服务，保存在私有任务记录中用于重试。请分开保管可信清单和备份，防止两者一起被替换。
 
 Packing and verification use the current machine or your NAS. ZIP entries, read names, CRAM, temporary data and local job records may identify you. They are not additionally encrypted. Keep them on trusted, private storage. Mapped drives, backups and sync clients operate independently of the app. Checksum lists include output names. Reference records include hashes and reference metadata. Both may identify your files. The browser parses them locally. On confirmation, the selected server path, expected hashes and optional reference ID go to your own service and remain in its task database for retries.
 
+Batch drafts stay in the current page. Registration and submitted jobs persist. Checking space sends the selected destination and IDs or size estimate to your service. A separate `GenomeDock-extracted.json` may identify files by size, hashes and counts. Confirming a restored-folder check sends that parsed record, the directory and the previous ZIP check ID to your service for storage and retries.
+
 ## 我的基因组 · 开发预览
 
-交付清单和手填的预期 SHA-256 仅在当前面板比较。文件检查和哈希计算由本机或自管 NAS 的任务服务执行，离开面板不会取消已提交的任务。个人档案和位点查询通过请求体传给本地服务，面板地址只记录功能页。切换面板会移除查询界面，主动选择对比时只带入参考版本、染色体、位置及等位序列。
+交付清单和手填的预期 SHA-256 仅在当前面板比较。文件检查和哈希计算由本机或自管 NAS 的任务服务执行，离开面板不会取消已提交的任务。跳转到读段归档时，地址只带转换类型和登记 ID，不含文件名或路径。个人档案和位点查询通过请求体传给本地服务，面板地址只记录功能页。切换面板会移除查询界面，主动选择对比时只带入参考版本、染色体、位置及等位序列。
 
 对比只查询本地 ClinVar 库。明确确认导出后，浏览器生成明文 JSON，包含位点、证据、快照日期和校验值，不附加个人档案代号、源文件名或本地路径。位点仍可能敏感。下载目录、浏览器历史及同步备份由你管理。此次功能未增加外部请求。
 
 覆盖盲区检查按选定文件和区间执行，本地系统的进程查看工具可能显示文件路径和查询区间。导出的 BED 记录序列和区间。选择档案时即会核对授权及本地 VCF 状态，复查时临时保存目标区间，生成的打印摘要含变异位置、等位序列和证据。年度回顾按工作区汇总不同样本的文件和任务，不输出个人名称和路径。明文 HTML 可以离线打印，浏览器、打印机、PDF 和打印队列中的副本都需要妥善保管。
 
-文件检索和目录浏览在新界面中使用请求体传参。API 响应禁止缓存。NAS 注销或撤权后，事件流在推送前及空闲检查时复核会话并关闭失效连接。已下载的文件、其他应用的缓存和已经显示在别处的截图无法远程撤回。
+导出收藏复查摘要时，应用重新核对授权及结果，仅导出当前筛选的全部页。授权失效或结果变化时需重新复查。打印前请检查筛选范围。
+
+文件检索和目录浏览在新界面中使用请求体传参。API 响应禁止缓存。NAS 注销成功后，支持同源跨标签通信的浏览器只发送固定的退出信号。收到信号的旧页面会清空工作区、停止待处理的请求和事件流，需在该页主动登录。该保护只在当前页面内存中生效，刷新或新开标签时仍按当前 Cookie 验证。不支持跨标签通知时依赖服务端会话失效检查。已下载文件、浏览器记录、打印件和截图无法远程撤回。
 
 My genome uses the local service and local ClinVar snapshots. Supplier checksums stay in the panel. Jobs can continue after navigation. Explicit JSON exports include sensitive locus information in plain text. Protect the download and any synchronized copies. BED exports and printable HTML may include sensitive coordinates, alleles and annotations. Local process lists may show paths and intervals.
 
@@ -47,6 +55,10 @@ My genome uses the local service and local ClinVar snapshots. Supplier checksums
 - 日志中的路径会脱敏；样本名（`@RG SM`）和原始命令行（`@PG CL`）不写入日志。
 
 ## 完全离线模式（应用层预览）
+
+启用 `offline-first` 构建选项的桌面预览版，在没有已保存的离线偏好且尚未完成向导时，首次启动会先保存完全离线、关闭统计，再探测工具和恢复任务。已保存的离线选择和已完成向导的旧安装不会被这个默认值覆盖。此默认值不适用于普通构建或 NAS。`usage-stats.off` 是拒绝统计的标记，不能单独开启完全离线。
+
+Desktop preview builds with `offline-first` start offline with usage statistics disabled on a fresh setup. Existing offline choices and completed setups are respected. This default does not apply to standard builds or NAS installations.
 
 在首次向导或设置中开启，范围为整个服务。开关持久保存。切换成功后停用 aria2、NKN 签到、节点发现和查询，禁止新下载、远程文件大小查询、迅雷交接、工具安装及 SnpEff 任务。若请求尚未结束会拒绝切换。回到联网模式需另行恢复下载或开启统计。
 
@@ -160,4 +172,4 @@ Profiles, consent timestamps, file and reference IDs, metadata fingerprints, boo
 
 GD110 内置分相表仅含公开汇总，浏览与计算只需本机或自管 NAS。大规模身高评分与九项报告的授权分开，模型文件保存在本地。运行时仅读取选定档案，结果不写入档案、九项报告或统计服务。关闭页面会丢弃显示结果，已经开始的本地计算可能仍在运行。
 
-工作台插图完全在设备绘制。快捷搜索仅向本机或自管 NAS 的文件与任务接口请求，搜索词可能出现在本地服务或反向代理访问日志中，请避免在日志中保存查询串。零计数研究与原始联合分析共用本地接口，敏感性设置、汇总和推算值随导出的 PDF 一并受保护。成年身高校准表、输入年龄、性别分组与厘米估计只在当前浏览器页面处理，撤回、关闭或更换档案会清空，不写入九项报告。
+工作台插图完全在设备绘制。快捷搜索用请求体向本机或自管 NAS 的文件接口发送搜索词，任务匹配在当前页面完成。请勿将请求体或响应内容写入服务和反向代理日志。零计数研究与原始联合分析共用本地接口，敏感性设置、汇总和推算值随导出的 PDF 一并受保护。成年身高校准表、输入年龄、性别分组与厘米估计只在当前浏览器页面处理，撤回、关闭或更换档案会清空，不写入九项报告。

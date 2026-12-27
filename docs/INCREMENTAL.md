@@ -4,7 +4,11 @@
 
 | 功能 | 验证范围 | 边界 |
 |---|---|---|
-| [FASTQ ZIP](media/incremental/fastq-zip.png) | Windows 服务与 Chrome，合成单端和双端、gzip、多段 gzip、清单、逐字节还原、异常配对和重名保护 | 仅受支持的 FASTQ，每端展开上限 1 TiB，未测真实 30× WGS |
+| [首次使用](media/incremental/first-tools-zh.png) | Chrome 中英文向导、键盘回退、320 像素布局和[离线下进入归档页](media/incremental/first-offline-zh-mobile.png)。独立检查桌面默认离线选项保留已有偏好 | 桌面独立预览构建才启用 `offline-first`，一般安装包和服务端默认值未改 |
+| [本机服务重连](media/incremental/desktop-onboarding.png) | 独立 Chromium 模拟桌面桥接，检查启动延迟、读取失败、服务状态错误、重连后先完成首次引导、提交后 401 不重发，以及中英文界面粘贴本机路径、取消与阻止网络路径 | 模拟故障，未让真实桌面服务异常退出 |
+| [FASTQ ZIP](media/incremental/fastq-zip.png) | Windows 服务与 Chrome 使用合成单端和双端，检查 gzip、清单、逐字节还原、异常配对和重名保护。Rust 另测多段 gzip 与后续记录不合法 | 仅受支持的 FASTQ，每端展开上限 1 TiB，未测真实 30× WGS |
+| [多组归档](media/incremental/batch-plan.png) | 登记四份合成 FASTQ，分三组、跨目录重名、重复选择、保留空间仅计一次、提交后丢失响应再只读查询。各组原件和 ZIP 哈希已查 | 一批最多 12 组，仅支持逐组确认的 ZIP。未提交的草稿仅存于当前页面 |
+| 输出目录与空间 | 全局、手选及输入文件目录的切换与显隐，改动全局设置后单组 ZIP 和 CRAM 仍按预检时目录提交。Windows、Linux 空间与未知容量测试 | 空间估算不占用磁盘，网络卷配额及写权限可能变化 |
 | [参考压缩](media/incremental/fastq-cram.png) | 本地 Minimap2 2.31 和 samtools 1.24，选择不同合成参考，核对序列字典、主记录、解码后序列和质量、CRAI、原件校验值、取消和失败清理 | 短读段，需确认 Phred+33。保留原始 FASTQ 及准确参考。无断点续传 |
 | [仪器目录](media/incremental/instrument-pack.png) | 合成目录含七种扩展名、同名子项、跳过项、元数据变化、硬链接和越界目录。读回 ZIP 核对每项 | 只验证归档，未解析真实仪器输出，不保证整次运行可恢复 |
 | Windows 解包兼容性 | 合成中文目录、空文件、不同子目录同名、硬链接。短路径由系统 tar、PowerShell 7 和 .NET Framework 成功解包。长路径下 tar 和 PowerShell 7 还原 7 项，旧 .NET Framework 仅还原 2 项，程序识别出不一致 | 属于本机工具实测，其他版本须另测。尽量选择短路径 |
@@ -15,10 +19,13 @@
 | [复查备份](media/incremental/archive-verify.png) | ZIP、CRAM 与 CRAI 的原件和移动副本。对未授权目录、文件缺失、长度变化、等长单字节变化、取消和重试做负向测试 | 需要原任务记录。不能提供来源认证或样本归属判断 |
 | [解包后复核](media/incremental/check-extracted.png) | Windows 本地服务与 Chrome 在合成单端、gzip 双端、含中文子目录的 8 个仪器文件上核对成功。分别改一个字节后均报错。另用 Node 独立重算仪器目录摘要，测试未使用解出的伪清单 | 需要已有 ZIP 任务记录，用户自行解包。只核对任务覆盖的内容，不验证物理备份独立性 |
 | [换机复查](media/incremental/portable-reference.png) | 两套独立临时服务、账号和浏览器。导出清单、参考记录，再从空库复查 ZIP、CRAM、CRAI。改名的参考成功，重排换行、清单配错、索引单字节损坏均被检出。对照[成功结果](media/incremental/portable-result.png) | 同一 Windows 主机上的隔离环境，未经跨机网络传输，无法检验清单来源 |
+| [新工作区解包核验](media/incremental/transfer-folder.png) | 从另一套独立环境取得 ZIP、校验清单和解包记录。单端、双端、仪器目录分别[核对成功](media/incremental/transfer-match.png)，等长单字节改动[未通过](media/incremental/transfer-mismatch.png)。Windows、WSL 验证重试、重启重放、错误来源和格式 | 依赖用户另存的可信记录。先完成本机对该 ZIP 的清单复查，随后只读解出的文件，不重读 ZIP |
+| Windows 原生桌面 · 仪器目录 | 使用独立数据目录的本地构建和 WebView2，桌面引擎页显示 Minimap2 2.31-r1302 与 samtools 就绪。手动输入来源、输出路径并查空间，归档 2 个合成仪器文件，跳过 1 个文本文件。独立读取 ZIP 对照相对路径、CRC、原始字节和清单条目数 | 同代码的独立测试标识。非安装程序测试，未验证全部系统原生对话框 |
+| Windows 原生桌面 · 双端 CRAM | WebView2 中粘贴两条带引号的本机 FASTQ 路径，导入并明确选用 Beta 参考，生成 CRAM 与 CRAI。任务中心复查原输出通过。另用 samtools 解码合成读段，核对 M5、名称、方向、序列与质量，按索引查询两个区间分别返回 2 和 0 条，五个输入的 SHA-256 均不变 | 双端合成输入 273 B，成品加索引 1,087 B。小样例有额外开销，未测真实压缩率。未通过系统选择框提交文件或在桌面验证浏览器下载落盘 |
 | 归档中断 | Windows、WSL 的 HTTP 合成终止状态，检查未知目标、权限、索引。Windows 浏览器用错误双端输入实际触发失败后手动核对输出。未自动查询路径 | 未进行断电试验，无断点恢复和遗留目录自动清理 |
 | 键盘操作 | Windows Chrome 下 FASTQ、FASTA 文件选择器的焦点、Tab 循环和 Esc 关闭，确认已选读段仍保留 | 原生系统文件选择器需另测 |
 
-[复现方法和所需工具](../scripts/qa/README.md)。开发验证使用 Windows 回环服务与 Chrome。未安装 Windows 桌面包、未在 fnOS、Docker、生产 NAS 挂载与真实测序交付环境验收。浏览器离线检查只覆盖测试流程和页面发起的请求。
+[复现方法和所需工具](../scripts/qa/README.md)。除单列项目外，开发验证使用 Windows 回环服务与 Chrome。未安装 Windows 桌面包、未在 fnOS、Docker、生产 NAS 挂载与真实测序交付环境验收。浏览器离线检查只覆盖测试流程和页面发起的请求。
 
 ## 我的基因组 · 未发布
 

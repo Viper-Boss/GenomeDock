@@ -24,7 +24,9 @@
 
 返回 `{chrom,start,end,threshold,length,min_depth,max_depth,mean_depth,zero_bases,low_bases,longest_gap,gap_count,depths,gaps}`。`depths[0]` 对应 `start`，包括零深度位置。`gaps` 每项为 `{start,end,length,min_depth,mean_depth,zero_bases}`，只合并连续且严格低于阈值的位置。
 
-### 收藏复查与年度回顾
+### 位点、收藏复查与年度回顾
+
+单个位点对比先用 `GET /clinvar` 选同一参考版本的两个本地快照，再分别向 `POST /clinvar/query` 提交 `{sha256,assembly,chrom,pos,reference,alternate}`。快照按完整 SHA-256 区分，同一天也可能有不同快照。单次匹配超过 50 条或 2 MiB 会返回 `INVALID_INPUT`，不截断比较。结果为空、缺少分类或存在冲突时，均不能推断正常。
 
 `POST /profiles` 要求有效授权、单样本 BGZF VCF、索引和已验证参考。以下操作均传 `id` 指定档案。
 
@@ -46,15 +48,32 @@
 | `reads_cram` | `{"kind":"reads_cram","file_id":"R1","reference_id":"ref-id","threads":4,"output_dir":"/backup"}` | 默认 `<stem>.reads.cram` 和相邻 `.cram.crai`，用 minimap2 和 samtools 新建比对，无法还原原始 FASTQ 字节 |
 | `instrument_zip` | `{"kind":"instrument_zip","instrument":{"directory":"/data/run","fingerprint":"<预览值>","confirmed":true},"output_dir":"/backup"}` | 默认 `instrument.zip`，在 `data/` 下保留入选文件的相对路径 |
 
-三种任务均可传 `output_name` 指定带小写 `.zip` 或 `.cram` 后缀的文件名。CRAM 必须传已验证的 `reference_id`，两种 ZIP 可选。`reference` 结果为 null 或 `{sha256,sequence_count,bases,assembly}`，归档不附带参考原件。
+三种任务均可传 `output_name` 指定带小写 `.zip` 或 `.cram` 后缀的文件名。CRAM 必须传已验证的 `reference_id`，参考总长限定为 1–4,000,000,000 bp。两种 ZIP 可选参考，无该长度限制。`reference` 结果为 null 或 `{sha256,sequence_count,bases,assembly}`，归档不附带参考原件。
+
+### 预估目标卷空间
+
+单组 FASTQ 页面在首份文件选定后通过 `GET /settings/storage` 核对默认目录。界面以手选、全局输出、首份文件所在目录为优先顺序，将确定的 `output_dir` 同时传给空间预检及提交接口。读取失败须重试或手选。可选的桌面粘贴路径仅提供一种输入方式，沿用原有登记和参考导入接口。
+
+鉴权只读接口 `POST /archive/space` 接受 `{"items":[{"kind":"reads_zip","file_id":"R1","output_dir":"/backup"}]}`。一次 1–12 项，多项时仅限 `reads_zip`。不传文件名、线程或请求编号。
+
+- 读段任务的 `file_id` 必填，`second_file_id` 可选，参考要求同创建任务。省略 `output_dir` 时先用存储设置中的输出目录，再回退到 R1 所在目录。ZIP 按登记字节总数加 2%（向上取整）及 16 MiB 估算。CRAM 将普通输入乘 4、gzip 输入乘 16 后相加，再加未压缩 FASTA 文件大小和 128 MiB。
+- 仪器任务仅传 `kind`、明确的 `output_dir` 及刚预览得到的正整数 `estimated_output_bytes`，不重新扫描源目录。目录须已存在且已授权。Windows 归档输出使用本地盘符下的实际目录，拒绝 UNC、映射网络盘和目录重解析点。查询不校验文件内容、引擎或最终名称，不创建文件或保留空间。
+- 返回 `{low_water_bytes,groups:[{rows,available_bytes,needed_bytes,shortfall_bytes,grouped}]}`。`rows` 为从 0 开始的请求项索引。`grouped=true` 表示已识别卷，同卷估算相加、可用量取最小值、低水位仅计一次。缺口为 `max(0, needed_bytes + low_water_bytes - available_bytes)`。无法确定可用量时，可用量与缺口均为 null。无法识别卷的行单列，`grouped=false`，不能当作独立空间相加。页面底部应用数据卷的余量不一定适用于目标目录。
+
+### 多组 FASTQ 与目录归档
+
+批量是前端逐行创建独立任务。最多 12 组 ZIP，用户手动指定单端或 R1/R2、参考和输出。批量界面未选输出目录时明确提交各组 R1 所在目录。每组使用不同的 `client_request_id`，依次提交，无需等上一组完成。停止后续提交不会取消已入队的任务。相同请求号变更输入、输出或参数会返回 `CONFLICT`。
+
+若提交结果不明，先用 `POST /jobs/lookup` 传 `{"client_request_id":"mp17jf10-abc129xy-1"}` 核对原请求，仅支持网页生成的请求号及 `reads_zip`。返回脱敏任务，不创建或重发。404 表示暂未查到匹配任务，不能据此认定先前提交失败。
 
 - **读段**。`file_id` 指定 FASTQ，可为 gzip。单端省略 `second_file_id`，双端按 R1、R2 提交并核对读段配对。ZIP 内为 `R1.fastq` 和可选 `R2.fastq`（压缩输入另加 `.gz`）及 `manifest.json`，清单含 `{schema:1,layout,files,reference}`。`layout` 为 `single` 或 `paired`，`files` 每项含 `{entry,sha256,reads,bases,bytes}`。两种读段任务都返回 `{reads,bases,paired,reference,files,input_bytes,sha256,bytes}`，双端一对计两条。CRAM 另含 `mapped_reads,resources,minimap2,samtools,index_bytes,index_sha256`。另查 `output_file_id` 和 `reference_bound` 判断登记、关联是否成功。
-- **仪器目录**。先向 `POST /instrument/preview` 传 `{"directory":"/data/run"}`，返回 `{files,bytes,skipped,formats,fingerprint,estimated_output_bytes}`。`fingerprint` 用于核对目录元数据，不校验文件内容。确认非空清单后提交同目录和指纹，`output_dir` 必须在输入目录树外。只收录 BCL、BCL.GZ、CBCL、FAST5、POD5、BLOW5、SLOW5，不能代替整目录备份。包内 `manifest.json` 的 `layout` 为 `instrument`，`files` 每项含 `{index,bytes,sha256}`，按 ZIP 条目从 0 编号。任务返回 `{file_count,formats,skipped,input_bytes,bytes,sha256,inventory_sha256,reference}`。
+- **仪器目录**。先向 `POST /instrument/preview` 传 `{"directory":"/data/run"}`，返回 `{files,bytes,skipped,skip_reasons,formats,fingerprint,estimated_output_bytes}`。`skip_reasons` 包含隐藏项 `hidden`、链接或特殊项 `links_or_special`、不支持的文件 `unsupported`、策略排除项 `excluded`。每项按首次命中的原因计一次，合计为 `skipped`。跳过的目录不遍历其内容。指纹只纳入跳过总数，不区分跳过原因，也不校验文件内容。确认非空清单后提交同目录和指纹，变化时重新预览。`output_dir` 必须在输入目录树外。
+- **仪器 ZIP**。只收录 BCL、BCL.GZ、CBCL、FAST5、POD5、BLOW5、SLOW5，不能代替整目录备份。包内 `manifest.json` 的 `layout` 为 `instrument`，`files` 每项含 `{index,bytes,sha256}`，按 ZIP 条目从 0 编号。任务返回 `{file_count,formats,skipped,input_bytes,bytes,sha256,inventory_sha256,reference}`。跳过原因仅在预览中提供。
 - **查看路径**。归档和核验任务的常规响应隐藏输入、输出路径、命令及敏感参数。仅对已完成的三种归档任务按需调用 `POST /jobs/{id}/archive-path`，返回 `{path}`。此操作复查目录权限，不保证产物还在或内容完整。
 - **核验**。向 `POST /jobs` 传 `{"kind":"pack_verify","verification":{"source_job_id":"archive-job-id","copy_path":"/backup/copy.zip"}}`。省略 `copy_path` 核验原产物。副本可独立核验，需授权范围内相同扩展名的绝对文件路径，拒绝符号链接。CRAM 须附同名 `.cram.crai`。依照已完成归档任务记录比对字节数和 SHA-256，不解包、不登记。大小不符报 `CONFLICT`，摘要不符报 `CHECKSUM_FAILED`。成功结果含 `{verified:true,source_job_id,source_kind,bytes,index_bytes,copy}`，ZIP 的 `index_bytes` 为 0。
 
 - **副本识别**。原件仍可访问时，若所选副本指向原输出或其索引，返回 `SAME_FILE`。无法通过复查证明文件位于独立设备。
-- **解包后复核**。传 `{"kind":"pack_verify","recovered":{"source_job_id":"archive-job-id","directory":"/restored/data"}}` 至 `POST /jobs`。只能选择一种复核模式。目录必须已授权，且与原输入目录分开。仅接受已完成的 `reads_zip` 或带 `inventory_sha256` 的 `instrument_zip`。原 ZIP 无须在场，不读取解出来的清单。按原记录核对已解包内容，成功结果为 `{verified:true,recovered:true,source_job_id,source_kind,files,bytes,skipped}`。FASTQ 只检查指定条目，此时 `skipped` 固定为 0。仪器任务还返回原归档的 `source_skipped`，和复核目录的 `skipped` 分开计数。跳过目录按一项计算。复核路径仅留在私有记录。
+- **解包后复核**。传 `{"kind":"pack_verify","recovered":{"source_job_id":"archive-job-id","directory":"/restored/data"}}` 至 `POST /jobs`。只能选择一种复核模式。同时复查解包目录及原输入位置的授权。FASTQ 核对目录不得与任一端的原目录相同，仪器核对目录还不得与原目录相互包含。仅接受已完成的 `reads_zip` 或带 `inventory_sha256` 的 `instrument_zip`。原 ZIP 无须在场，不读取解出来的清单。按原记录核对已解包内容，成功结果为 `{verified:true,recovered:true,source_job_id,source_kind,files,bytes,skipped}`。FASTQ 只检查指定条目，此时 `skipped` 固定为 0。仪器任务还返回原归档的 `source_skipped`，和复核目录的 `skipped` 分开计数。跳过目录按一项计算。复核路径仅留在私有记录。
 - **仪器内容摘要**。版本 1 以 `GenomeDock`、`instrument-inventory`、`v1` 三个依次以零字节结尾的 ASCII 字符串开始，接文件数。按 `data/` 下相对路径的 UTF-8 字节顺序排序，分隔符为 `/`。每项依次附路径字节数、路径字节、原始文件字节数和 32 字节的 SHA-256 原值。整数统一为无符号 64 位大端序，对上述字节流取 SHA-256，保存小写十六进制值。此值保存在任务中，不改变 ZIP 布局。目录预览的元数据指纹不参与解包核验。
 - **失败后检查**。`POST /jobs/{id}/archive-inspection` 传 `{}`，仅适用于三种已失败、已取消、已中断的归档任务。响应为 `{directory,output_name,output_status,index_status}`。状态为 `present`、`absent` 或 `unknown`，ZIP 的索引状态为 null。按当前授权检查原定位置的指定文件，目录不可安全访问返回 403。结果不证明归属或完整性，不遍历目录。
 
@@ -75,6 +94,36 @@
 - CRAM 另传 `portable.index_sha256`，读取 `<路径>.crai`。ZIP 应省略索引或传 null。两种模式都拒绝链接、多硬链接和未经授权的位置。不得与 `verification`、归档输入、输出或断点参数混用。相同 `client_request_id` 改变清单目标或摘要会返回冲突。
 - 可选的 `GenomeDock-reference.json` 包含 `{schema:1,kind,sha256,index_sha256,reference}`，其中 `reference` 为任务记录中的四个字段。浏览器核对成品和索引摘要后，向服务端同时提交顶层 `reference_id` 及 `portable.reference_sha256`。服务端对已登记参考重新核对序列摘要及未压缩 FASTA 的文件 SHA-256。参考不一致可返回 `REFERENCE_MISMATCH`。
 - 此类任务公开参数仅含 `{portable:true}`。成功时返回 `{portable:true,verified:true,bytes,index_bytes}`，实际核验参考成功才增加 `reference_verified:true`。摘要不匹配时任务以 `CHECKSUM_FAILED` 结束。该模式不打开 ZIP 内容或解码 CRAM，不登记、关联或覆盖文件。
+
+### 换机后复核解包文件
+
+先在新机用可信的 `SHA256SUMS.txt` 成功完成上述 ZIP 复查。自行将 ZIP 解到新的私有目录，再向 `POST /jobs` 提交以下结构。示例字节数和摘要仅为占位值。
+
+```json
+{
+  "kind": "pack_verify",
+  "recovered": {
+    "source_job_id": "local-portable-zip-check-id",
+    "directory": "/restored",
+    "receipt": {
+      "format": "GenomeDock-extracted-v1",
+      "kind": "reads_zip",
+      "archive_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "archive_bytes": 512,
+      "input_bytes": 128,
+      "files": [
+        {"entry":"R1.fastq","bytes":128,"sha256":"abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"}
+      ]
+    }
+  }
+}
+```
+
+- 网页读取原机导出的 `GenomeDock-extracted.json`（规范 v1 格式，最多 4 KiB）。`receipt` 是严格的 JSON 对象，摘要均为 64 位小写十六进制。只允许规定字段，整数不超过 2⁵³−1。`archive_bytes` 必须为正。省略 `receipt` 才走原机任务复核，显式 null 无效。
+- `reads_zip` 选择解包文件所在目录。`files` 按顺序为 R1 和可选 R2，各用固定名 `R1.fastq`、`R2.fastq`，保留输入的 `.gz` 后缀。各项 `bytes` 为正且总和等于 `input_bytes`。只核对指定条目。
+- `instrument_zip` 选择解包后的 `data/` 目录。用 `inventory_sha256,file_count,formats,skipped` 替换 `files`。`input_bytes` 允许 0–8 TiB，文件数为 1–40,000。`formats` 的键为上述七类小写扩展名（如 `bcl.gz`），各值为正且合计等于文件数。`skipped` 非负，与文件数之和不得超过 100,000。
+- 来源必须是同库已成功的 `portable` ZIP 复查任务。原归档、普通副本复查、CRAM 或已解包复核任务均不可用。必须匹配原复查的 ZIP 文件 SHA-256 和实测字节数，错配返回 `CONFLICT`。参考摘要不能替代成品摘要。任务不重新打开 ZIP，也不从其中的清单取路径。
+- 公开参数为 `{recovered:true,from_receipt:true,source_job_id,source_kind}`。成功结果在原机解包复核结果上增加 `from_receipt:true`，不带 `portable:true`。两处 `source_job_id` 均指新机的 ZIP 复查任务，`source_kind` 来自清单。目录和清单保存在私有任务记录中供重试。清单没有签名，结果不能证明来源可信、解包完整覆盖原运行目录或备份介质独立。
 
 ## 任务列表和会话
 
@@ -103,6 +152,8 @@
 | POST | `/references/import` `{path,name}` · `/references/download` `{resource_id}` · `/references/match` | 导入 / 下载 / 匹配 |
 | DELETE | `/references/{id}` | 删除登记（被引用时 409 IN_USE） |
 | POST | `/jobs` | 创建任务，按 `kind` 提交输入和输出参数 |
+| POST | `/instrument/preview` · `/archive/space` | 预览仪器目录、查询归档输出卷空间 |
+| POST | `/jobs/lookup` · `/jobs/{id}/archive-path` · `/jobs/{id}/archive-inspection` | 按请求号核对读段 ZIP、查看成品位置、检查未成功任务的原定输出 |
 | GET | `/jobs?group=all\|running\|waiting\|completed\|failed\|archive&page=1&page_size=50` · `/jobs/{id}` · `/jobs/{id}/events` | 任务分页、详情和事件记录 |
 | POST | `/jobs/{id}/cancel` · `/jobs/{id}/retry` | 取消 / 重试 |
 | GET/POST | `/downloads` `{uri \| torrent_base64 \| resource_id}` | 下载列表 / 新建 |

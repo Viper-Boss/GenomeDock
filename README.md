@@ -198,9 +198,18 @@ pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build  # 桌面安装
 
 ## 测序归档 / Sequencing archives · 开发预览
 
-在「格式转换」中[选择归档方式](docs/USER_GUIDE.md#测序归档与参考压缩)。可将[仪器目录](docs/media/incremental/instrument-pack.png)中支持的七类文件或[单双端 FASTQ](docs/media/incremental/fastq-zip.png)原样打包为 ZIP。可选参考只记录指纹。需要比对文件时，选择已验证的 FASTA，把符合条件的短读段[压缩为 CRAM 并建索引](docs/media/incremental/fastq-cram.png)。可以[就地导入参考](docs/media/incremental/reference-choice.png)，校验完成后再点「使用这份参考」。在任务中心[复查副本](docs/media/incremental/archive-verify.png)、[核对解包文件](docs/USER_GUIDE.md#核对解包文件)或导出校验清单和参考恢复记录。换机后进入「格式转换 → [用清单复查](docs/media/incremental/portable-reference.png)」，无需旧数据库。
+在「格式转换」中按[交付文件类型](docs/USER_GUIDE.md#测序归档与参考压缩)选择操作。先检查输出位置和空间，确认后才会创建任务。
 
-Keep your originals. ZIP preserves the selected files without encryption and omits unsupported parts of an instrument run. CRAM stores a new alignment, reorders reads and drops FASTQ header comments. Import and verify a local FASTA in the form, then select it explicitly. Keep that exact FASTA. Check manually extracted files against the original ZIP job. Export SHA256SUMS.txt and the optional reference record to check a backup with a fresh installation.
+| 拿到的文件 | 选择 | 参考基因组 |
+|---|---|---|
+| 仪器原始目录 | [仪器目录归档](docs/media/incremental/instrument-pack.png) 会预览七类支持的文件和跳过原因，在 ZIP 中保留入选文件的原始字节及相对路径 | 可选，仅记录指纹 |
+| 单端或双端 FASTQ、FQ，也可带 `.gz` | [原样归档 · ZIP](docs/media/incremental/fastq-zip.png) 保留文件字节。[多组归档](docs/media/incremental/batch-plan.png) 每组一份 ZIP，每批最多 12 组 | 可选，仅记录指纹 |
+| 用于浏览和质控的短读段 FASTQ | [参考压缩 · CRAM](docs/media/incremental/fastq-cram.png) 生成新比对及 CRAI 索引 | 必选。可[导入并校验本地 FASTA](docs/media/incremental/reference-choice.png)，再点「使用这份参考」 |
+
+请保留原始目录、FASTQ 和准确的 FASTA。ZIP 未加密，已有压缩的文件可能不会变小。CRAM 会重排读段并丢弃 FASTQ 头部注释。任务中心可[复查副本](docs/media/incremental/archive-verify.png)或[核对解包文件](docs/USER_GUIDE.md#核对解包文件)。[换机前先导出校验记录](docs/USER_GUIDE.md#换机或重装后用清单复查)，在新设备复查 ZIP 后还能[核对已解出的文件](docs/media/incremental/transfer-folder.png)。
+
+Use **Convert** to archive supported instrument files or FASTQ groups, or to align short reads locally and create a CRAM and CRAI. A ZIP stores the selected bytes and an optional reference fingerprint. It omits unsupported files, including run metadata. CRAM needs the exact verified FASTA, reorders reads and drops header comments. Keep the original data and reference privately. Export trusted checksums and recovery records separately to verify backups in a new workspace.
+
 
 ## 我的基因组 / My genome · 开发预览
 
