@@ -25,6 +25,24 @@ use tokio_stream::StreamExt;
 
 type Ci = ConnectInfo<SocketAddr>;
 
+// Serde's default rejection text can echo a private path, sample label, or
+// password. Keep the extractor's status and size limit, not the request text.
+pub(crate) struct PrivateJson<T>(T);
+
+impl<S: Send + Sync, T: serde::de::DeserializeOwned> axum::extract::FromRequest<S> for PrivateJson<T> {
+    type Rejection = Response;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        Json::<T>::from_request(req, state)
+            .await
+            .map(|Json(data)| Self(data))
+            .map_err(|rejection| {
+                let error = AppError::invalid("请求格式无效，请检查输入", "Invalid request. Check your input.");
+                (rejection.status(), Json(error)).into_response()
+            })
+    }
+}
+
 fn ok() -> Json<Value> {
     Json(json!({"ok": true}))
 }
@@ -98,7 +116,7 @@ async fn start_session(s: &ApiState, headers: &HeaderMap) -> Result<Response, Ap
 pub async fn auth_setup(
     State(s): State<ApiState>,
     headers: HeaderMap,
-    Json(c): Json<Credentials>,
+    PrivateJson(c): PrivateJson<Credentials>,
 ) -> Result<Response, ApiError> {
     if !matches!(s.auth, AuthMode::Session) {
         return Err(AppError::new(ErrorCode::Conflict).into());
@@ -128,7 +146,7 @@ pub async fn auth_login(
     State(s): State<ApiState>,
     ci: Ci,
     headers: HeaderMap,
-    Json(c): Json<Credentials>,
+    PrivateJson(c): PrivateJson<Credentials>,
 ) -> Result<Response, ApiError> {
     if !matches!(s.auth, AuthMode::Session) {
         return Err(AppError::new(ErrorCode::Conflict).into());
@@ -174,7 +192,7 @@ pub struct PasswordChange {
 pub async fn change_password(
     State(s): State<ApiState>,
     headers: HeaderMap,
-    Json(p): Json<PasswordChange>,
+    PrivateJson(p): PrivateJson<PasswordChange>,
 ) -> Result<Response, ApiError> {
     let Some((user, hash)) = s.app.db.call(|c| genome_storage::auth::admin(c)).await? else {
         return Err(AppError::new(ErrorCode::Conflict).into());
@@ -225,7 +243,10 @@ pub struct FileListQuery {
 
 // Keep GET compatible for older clients. The UI sends names in the body
 // so that request URIs in browser and reverse-proxy logs contain no search.
-pub async fn search_files(s: State<ApiState>, Json(q): Json<FileListQuery>) -> ApiResult<files::FilePage> {
+pub async fn search_files(
+    s: State<ApiState>,
+    PrivateJson(q): PrivateJson<FileListQuery>,
+) -> ApiResult<files::FilePage> {
     list_files(s, Query(q)).await
 }
 
@@ -249,7 +270,7 @@ pub struct RegisterReq {
     paths: Vec<String>,
 }
 
-pub async fn register_files(State(s): State<ApiState>, Json(r): Json<RegisterReq>) -> ApiResult<Value> {
+pub async fn register_files(State(s): State<ApiState>, PrivateJson(r): PrivateJson<RegisterReq>) -> ApiResult<Value> {
     if r.paths.len() > 500 {
         return Err(AppError::invalid("一次最多登记 500 个文件", "At most 500 files per request").into());
     }
@@ -302,7 +323,7 @@ pub async fn coverage_contigs(State(s): State<ApiState>, Path(id): Path<String>)
 pub async fn coverage_gaps(
     State(s): State<ApiState>,
     Path(id): Path<String>,
-    Json(req): Json<genome_service::genome::coverage::Region>,
+    PrivateJson(req): PrivateJson<genome_service::genome::coverage::Region>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::genome::coverage::inspect(&s.app, &id, req).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
@@ -310,7 +331,7 @@ pub async fn coverage_gaps(
 
 pub async fn year_review(
     State(s): State<ApiState>,
-    Json(req): Json<dashboard::year::Request>,
+    PrivateJson(req): PrivateJson<dashboard::year::Request>,
 ) -> Result<Response, ApiError> {
     let data = dashboard::year::get(&s.app, req).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
@@ -319,7 +340,7 @@ pub async fn year_review(
 pub async fn genome_window(
     State(s): State<ApiState>,
     Path(id): Path<String>,
-    Json(req): Json<genome_service::genome::Window>,
+    PrivateJson(req): PrivateJson<genome_service::genome::Window>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::genome::window(&s.app, &id, req).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
@@ -328,7 +349,7 @@ pub async fn genome_window(
 pub async fn query_vcf(
     State(s): State<ApiState>,
     Path(id): Path<String>,
-    Json(request): Json<genome_service::vcf::QueryRequest>,
+    PrivateJson(request): PrivateJson<genome_service::vcf::QueryRequest>,
 ) -> ApiResult<genome_service::vcf::QueryResult> {
     Ok(Json(genome_service::vcf::query(&s.app, &id, request).await?))
 }
@@ -348,7 +369,7 @@ pub struct BindReq {
 pub async fn bind_reference(
     State(s): State<ApiState>,
     Path(id): Path<String>,
-    Json(b): Json<BindReq>,
+    PrivateJson(b): PrivateJson<BindReq>,
 ) -> ApiResult<Value> {
     references::bind(&s.app, &id, b.reference_id.as_deref()).await?;
     Ok(ok())
@@ -359,7 +380,10 @@ pub struct BrowseQuery {
     path: Option<String>,
 }
 
-pub async fn browse_private(s: State<ApiState>, Json(q): Json<BrowseQuery>) -> ApiResult<files::DirListing> {
+pub async fn browse_private(
+    s: State<ApiState>,
+    PrivateJson(q): PrivateJson<BrowseQuery>,
+) -> ApiResult<files::DirListing> {
     browse(s, Query(q)).await
 }
 
@@ -373,7 +397,10 @@ pub struct DiscoverReq {
     max_depth: Option<usize>,
 }
 
-pub async fn discover(State(s): State<ApiState>, Json(d): Json<DiscoverReq>) -> ApiResult<Vec<files::DirEntry>> {
+pub async fn discover(
+    State(s): State<ApiState>,
+    PrivateJson(d): PrivateJson<DiscoverReq>,
+) -> ApiResult<Vec<files::DirEntry>> {
     Ok(Json(
         files::discover(&s.app, &d.path, d.max_depth.unwrap_or(3).min(8)).await?,
     ))
@@ -408,63 +435,63 @@ pub async fn gencode(State(s): State<ApiState>, Path(rid): Path<String>) -> ApiR
 }
 pub async fn frequencies(
     State(s): State<ApiState>,
-    Json(q): Json<genome_service::genome::frequencies::Request>,
+    PrivateJson(q): PrivateJson<genome_service::genome::frequencies::Request>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::genome::frequencies::handle(&s.app, q).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
 }
 pub async fn height_models(
     State(s): State<ApiState>,
-    Json(q): Json<genome_service::genome::height_models::Request>,
+    PrivateJson(q): PrivateJson<genome_service::genome::height_models::Request>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::genome::height_models::handle(&s.app, q).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
 }
 pub async fn recombination(
     State(s): State<ApiState>,
-    Json(q): Json<genome_service::genome::recombination::Request>,
+    PrivateJson(q): PrivateJson<genome_service::genome::recombination::Request>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::genome::recombination::handle(&s.app, q).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
 }
 pub async fn profiles(
     State(s): State<ApiState>,
-    Json(q): Json<genome_service::genome::personal::Request>,
+    PrivateJson(q): PrivateJson<genome_service::genome::personal::Request>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::genome::personal::handle(&s.app, q).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
 }
 pub async fn kinship(
     State(s): State<ApiState>,
-    Json(q): Json<genome_service::genome::kinship::Request>,
+    PrivateJson(q): PrivateJson<genome_service::genome::kinship::Request>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::genome::kinship::compare(&s.app, q).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
 }
 pub async fn gene_detail(
     State(s): State<ApiState>,
-    Json(q): Json<genome_service::genome::explore::Gene>,
+    PrivateJson(q): PrivateJson<genome_service::genome::explore::Gene>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::genome::explore::gene_detail(&s.app, q).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
 }
 pub async fn gene_variants(
     State(s): State<ApiState>,
-    Json(q): Json<genome_service::genome::explore::Personal>,
+    PrivateJson(q): PrivateJson<genome_service::genome::explore::Personal>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::genome::explore::gene_variants(&s.app, q).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
 }
 pub async fn density(
     State(s): State<ApiState>,
-    Json(q): Json<genome_service::genome::explore::Density>,
+    PrivateJson(q): PrivateJson<genome_service::genome::explore::Density>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::genome::explore::density(&s.app, q).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
 }
 pub async fn tiles(
     State(s): State<ApiState>,
-    Json(q): Json<genome_service::genome::explore::Tiles>,
+    PrivateJson(q): PrivateJson<genome_service::genome::explore::Tiles>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::genome::explore::tiles(&s.app, q).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
@@ -478,7 +505,7 @@ pub async fn gene_remove(State(s): State<ApiState>, Path(id): Path<String>) -> A
 }
 pub async fn gene_search(
     State(s): State<ApiState>,
-    Json(req): Json<genome_service::genes::Search>,
+    PrivateJson(req): PrivateJson<genome_service::genes::Search>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::genes::search(&s.app, req).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
@@ -488,14 +515,14 @@ pub async fn clinvar_list(State(s): State<ApiState>) -> ApiResult<Vec<Value>> {
 }
 pub async fn clinvar_query(
     State(s): State<ApiState>,
-    Json(q): Json<genome_service::clinvar::Lookup>,
+    PrivateJson(q): PrivateJson<genome_service::clinvar::Lookup>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::clinvar::lookup(&s.app, q).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
 }
 pub async fn clinvar_region(
     State(s): State<ApiState>,
-    Json(q): Json<genome_service::clinvar::Region>,
+    PrivateJson(q): PrivateJson<genome_service::clinvar::Region>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::clinvar::region(&s.app, q).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
@@ -535,7 +562,7 @@ pub struct ImportReq {
     name: Option<String>,
 }
 
-pub async fn import_reference(State(s): State<ApiState>, Json(r): Json<ImportReq>) -> ApiResult<Value> {
+pub async fn import_reference(State(s): State<ApiState>, PrivateJson(r): PrivateJson<ImportReq>) -> ApiResult<Value> {
     let (reference, mut job) = references::import(
         &s.app,
         references::ImportSource {
@@ -561,7 +588,7 @@ pub struct DownloadRefReq {
 
 pub async fn download_reference(
     State(s): State<ApiState>,
-    Json(r): Json<DownloadRefReq>,
+    PrivateJson(r): PrivateJson<DownloadRefReq>,
 ) -> ApiResult<genome_core::model::DownloadRecord> {
     Ok(Json(
         downloads::add(
@@ -585,7 +612,7 @@ pub struct MatchReq {
 
 pub async fn match_reference(
     State(s): State<ApiState>,
-    Json(m): Json<MatchReq>,
+    PrivateJson(m): PrivateJson<MatchReq>,
 ) -> ApiResult<genome_core::reference::MatchReport> {
     Ok(Json(references::match_one(&s.app, &m.file_id, &m.reference_id).await?))
 }
@@ -605,7 +632,10 @@ pub struct InstrumentPreview {
     directory: String,
 }
 
-pub async fn preview_instrument(State(s): State<ApiState>, Json(r): Json<InstrumentPreview>) -> ApiResult<Value> {
+pub async fn preview_instrument(
+    State(s): State<ApiState>,
+    PrivateJson(r): PrivateJson<InstrumentPreview>,
+) -> ApiResult<Value> {
     Ok(Json(jobs::preview_instrument(&s.app, r.directory).await?))
 }
 
@@ -620,7 +650,7 @@ pub async fn archive_path(State(s): State<ApiState>, Path(id): Path<String>) -> 
 
 pub async fn create_job(
     State(s): State<ApiState>,
-    Json(r): Json<jobs::CreateJobRequest>,
+    PrivateJson(r): PrivateJson<jobs::CreateJobRequest>,
 ) -> ApiResult<genome_core::model::Job> {
     let import = r.kind == genome_core::model::JobKind::ReferenceImport;
     let job = jobs::create(&s.app, r)
@@ -706,7 +736,7 @@ pub async fn list_downloads(
 
 pub async fn add_download(
     State(s): State<ApiState>,
-    Json(r): Json<downloads::AddRequest>,
+    PrivateJson(r): PrivateJson<downloads::AddRequest>,
 ) -> ApiResult<genome_core::model::DownloadRecord> {
     Ok(Json(downloads::add(&s.app, r).await?))
 }
@@ -748,7 +778,7 @@ pub struct ThunderReq {
     url: String,
 }
 
-pub async fn thunder_link(State(s): State<ApiState>, Json(t): Json<ThunderReq>) -> ApiResult<Value> {
+pub async fn thunder_link(State(s): State<ApiState>, PrivateJson(t): PrivateJson<ThunderReq>) -> ApiResult<Value> {
     let _permit = s.app.online().await?;
     genome_download::url_guard::classify(&t.url)
         .map_err(|e| AppError::invalid("链接格式不受支持", "Unsupported link").with_detail(e))?;
@@ -776,7 +806,7 @@ pub async fn get_settings_storage(State(s): State<ApiState>) -> ApiResult<Storag
 fn json_body<T>(payload: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
     payload
         .map(|Json(v)| v)
-        .map_err(|e| ApiError(AppError::invalid("设置格式无效", "Invalid settings").with_detail(e.body_text())))
+        .map_err(|_| ApiError(AppError::invalid("设置格式无效", "Invalid settings")))
 }
 
 pub async fn put_settings_general(
@@ -888,7 +918,7 @@ pub struct OfflineChoice {
 }
 pub async fn offline_set(
     State(s): State<ApiState>,
-    Json(choice): Json<OfflineChoice>,
+    PrivateJson(choice): PrivateJson<OfflineChoice>,
 ) -> ApiResult<usage::UsageStatus> {
     let app = s.app.clone();
     Ok(Json(
@@ -908,7 +938,10 @@ pub struct UsageSet {
     rpc_nodes: Option<Vec<String>>,
 }
 
-pub async fn usage_set(State(s): State<ApiState>, Json(u): Json<UsageSet>) -> ApiResult<usage::UsageStatus> {
+pub async fn usage_set(
+    State(s): State<ApiState>,
+    PrivateJson(u): PrivateJson<UsageSet>,
+) -> ApiResult<usage::UsageStatus> {
     if let Some(nodes) = u.rpc_nodes {
         usage::set_nodes(&s.app, &nodes).await?;
     }
@@ -954,7 +987,10 @@ pub struct OnboardingDone {
     theme: Option<String>,
 }
 
-pub async fn onboarding_complete(State(s): State<ApiState>, Json(d): Json<OnboardingDone>) -> ApiResult<Value> {
+pub async fn onboarding_complete(
+    State(s): State<ApiState>,
+    PrivateJson(d): PrivateJson<OnboardingDone>,
+) -> ApiResult<Value> {
     let mut g: GeneralSettings = s.app.get_setting(KEY_GENERAL).await?;
     if let Some(l) = d.language.filter(|l| matches!(l.as_str(), "zh-CN" | "en")) {
         g.language = l;
@@ -1053,7 +1089,7 @@ pub async fn uninstall_tool(State(s): State<ApiState>, Path(id): Path<String>) -
 pub async fn run_tool(
     State(s): State<ApiState>,
     Path(id): Path<String>,
-    Json(req): Json<tools::RunToolRequest>,
+    PrivateJson(req): PrivateJson<tools::RunToolRequest>,
 ) -> ApiResult<genome_core::model::Job> {
     Ok(Json(tools::run(&s.app, &id, req).await?))
 }
@@ -1062,7 +1098,7 @@ pub async fn run_tool(
 
 pub async fn genome_preview(
     State(s): State<ApiState>,
-    Json(req): Json<workflows::StartWorkflowRequest>,
+    PrivateJson(req): PrivateJson<workflows::StartWorkflowRequest>,
 ) -> ApiResult<Value> {
     Ok(Json(genome_service::genome::preview(&s.app, &req).await?))
 }
@@ -1077,7 +1113,7 @@ pub async fn list_workflows(State(s): State<ApiState>) -> ApiResult<Vec<genome_c
 
 pub async fn start_workflow(
     State(s): State<ApiState>,
-    Json(req): Json<workflows::StartWorkflowRequest>,
+    PrivateJson(req): PrivateJson<workflows::StartWorkflowRequest>,
 ) -> ApiResult<genome_core::model::WorkflowRecord> {
     Ok(Json(workflows::start(&s.app, req).await?))
 }

@@ -331,3 +331,50 @@ async fn reference_import_snapshots_and_events_are_private_but_retry_still_works
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn rejected_json_preserves_status_without_echoing_private_values() {
+    let (r, _tmp, _service) = app().await;
+    let setup = post("/api/v1/auth/setup")
+        .header("x-genomedock", "1")
+        .body(Body::from(r#"{"username":"admin","password":"correct-horse"}"#))
+        .unwrap();
+    let cookie = send(&r, setup).await.2.unwrap();
+    let cookie = cookie.split(';').next().unwrap();
+    const PRIVATE: &str = "private-canary-591";
+    let assert_private = async |req, expected| {
+        let (status, body, _) = send(&r, req).await;
+        assert_eq!(status, expected);
+        assert!(!body.contains(PRIVATE));
+        let error = serde_json::from_str::<Value>(&body).unwrap();
+        assert_eq!(error["code"], "INVALID_INPUT");
+        assert!(error["detail"].is_null());
+    };
+    let authenticated = |url: &str| post(url).header("x-genomedock", "1").header(header::COOKIE, cookie);
+    for (path, body) in [
+        ("auth/login", json!({"username":"a", "password":[PRIVATE]})),
+        ("files/search", json!({"page":PRIVATE})),
+        ("files/register", json!({"paths":PRIVATE})),
+        ("fs/browse", json!({"path":[PRIVATE]})),
+        ("jobs", json!({"kind":PRIVATE})),
+        (
+            "jobs",
+            json!({"kind":"pack_verify","verification":{"source_job_id":"old", (PRIVATE):"oops"}}),
+        ),
+        ("references/import", json!({"path":[PRIVATE]})),
+        ("instrument/preview", json!({"directory":"ignored", (PRIVATE):0})),
+    ] {
+        let req = authenticated(&format!("/api/v1/{path}"))
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        assert_private(req, StatusCode::UNPROCESSABLE_ENTITY).await;
+    }
+    let jobs = "/api/v1/jobs";
+    let req = authenticated(jobs)
+        .body(Body::from(format!(r#"{{"{PRIVATE}":"#)))
+        .unwrap();
+    assert_private(req, StatusCode::BAD_REQUEST).await;
+    let mut req = authenticated(jobs).body(Body::from(PRIVATE)).unwrap();
+    req.headers_mut().remove(header::CONTENT_TYPE);
+    assert_private(req, StatusCode::UNSUPPORTED_MEDIA_TYPE).await;
+}
