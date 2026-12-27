@@ -279,6 +279,7 @@ jobs:
           work="$(mktemp -d)"; mkdir -p "$work/pkg" "$work/app" "$work/var" "$work/share"
           tar -xzf dist-packages/*.fpk -C "$work/pkg"
           tar -xzf "$work/pkg/app.tgz" -C "$work/app"
+          cmp packaging/engines/aria2-COPYING.txt "$work/app/engines/licenses/aria2-COPYING.txt"
           export TRIM_APPDEST="$work/app" TRIM_PKGVAR="$work/var" TRIM_DATA_SHARE_PATHS="$work/share" TRIM_SERVICE_PORT=17878
           wizard_admin_user=admin wizard_admin_password=ci-password-123 wizard_usage_stats=false \
             bash "$work/pkg/cmd/install_callback"
@@ -307,6 +308,8 @@ jobs:
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:17878/health && break; sleep 1; done
           curl -fsS http://127.0.0.1:17878/health | grep '"samtools":true'
           curl -fsS http://127.0.0.1:17878/health | grep '"bcftools":true'
+          docker cp gd:/opt/genomedock/engines/licenses/aria2-COPYING.txt "$RUNNER_TEMP/aria2-COPYING.txt"
+          cmp packaging/engines/aria2-COPYING.txt "$RUNNER_TEMP/aria2-COPYING.txt"
           docker logs gd | tail -20
 
   release:

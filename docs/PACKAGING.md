@@ -12,6 +12,8 @@ bash packaging/engines/fetch-aria2.sh linux-x86_64 <out-dir>   # 或 linux-aarch
 Linux 在 Alpine 容器中编译为全静态二进制；Windows 在 MSYS2 MINGW64 中编译为静态 `.exe`
 （需要 zlib/bzip2/xz/libdeflate/libsystre，`CPPFLAGS=-DLZMA_API_STATIC`）。
 
+两个 Linux 静态 ZIP 仅含 `aria2c`。各平台均从仓库复制与固定版本对应的 [aria2 许可](../packaging/engines/aria2-COPYING.txt)。更新 aria2 时，从[上游对应版本](https://github.com/aria2/aria2/blob/release-1.37.0/COPYING)复核原文，同步更新 `ARIA2_COPYING_SHA256`。Windows 还会核对 ZIP 内的 `COPYING` 并附上 `LICENSE.OpenSSL`。飞牛与 Docker 构建测试会逐字节检查成品中的许可。
+
 ## Windows 安装包（NSIS .exe）
 ```bash
 pnpm -C apps/web install && pnpm -C apps/web build
