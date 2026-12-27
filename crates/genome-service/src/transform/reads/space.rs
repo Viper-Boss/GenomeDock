@@ -294,6 +294,26 @@ mod platform {
     }
 }
 
+/// Admission and execution use the same destination-specific query as the
+/// optional preview. A refreshed disk list can miss bind mounts and quotas.
+pub(crate) async fn check_budget(app: &App, dir: &Path, needed: u64) -> AppResult<()> {
+    let reserve = app.get_setting::<StorageSettings>(KEY_STORAGE).await?.low_water_bytes;
+    let directory = dir.to_path_buf();
+    let free = tokio::task::spawn_blocking(move || {
+        platform::local(&directory)?;
+        platform::probe(&directory).map(|(_, free)| free)
+    })
+    .await
+    .map_err(|_| AppError::new(ErrorCode::Internal))?
+    .map_err(|e| AppError::new(e.code))?;
+    // Missing capacity is not positive evidence of a shortfall. ZIP and FASTQ
+    // writers still retry probes and propagate real disk errors.
+    if free.is_some_and(|n| n < needed.saturating_add(reserve)) {
+        return Err(AppError::new(ErrorCode::DiskSpaceLow));
+    }
+    Ok(())
+}
+
 struct Reading {
     volume: Option<platform::Volume>,
     available: Option<u64>,

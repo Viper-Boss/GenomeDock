@@ -89,7 +89,7 @@ pub(crate) async fn prepare(app: &App, req: &CreateJobRequest, params: &mut Valu
         let path = reference(app, rid).await.map_err(for_reads)?;
         Stamp::read(app, &path)?;
     }
-    jobs::check_space(
+    space::check_budget(
         app,
         out.parent().ok_or_else(invalid_folder)?,
         summary.estimated_output_bytes,
@@ -125,7 +125,7 @@ pub(crate) async fn execute(ctx: &Ctx) -> FResult<Value> {
     let root = instrument::checked_root(&app.policy, &root)?;
     output(app, &out, false).await?;
     out_of_tree(&root, &out)?;
-    jobs::check_space(app, parent, needed).await?;
+    space::check_budget(app, parent, needed).await?;
     let (info, reference_stamp) = archive_reference(ctx).await?;
     ctx.stage("ZIP · 复核目录 / Check inventory", ProgressKind::Unsupported, None)
         .await;

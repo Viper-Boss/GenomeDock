@@ -358,7 +358,7 @@ impl<'a> Staging<'a> {
                 .saturating_add(SPACE_INTERVAL)
                 .saturating_add((BLOCK * self.writers.len()) as u64)
                 .max(128 << 20);
-            if crate::volume_space(self.dir).is_some_and(|(_, available)| available < needed) {
+            if super::zip_space::available(self.dir).is_some_and(|available| available < needed) {
                 return Err(AppError::new(ErrorCode::DiskSpaceLow));
             }
             self.remaining = SPACE_INTERVAL;

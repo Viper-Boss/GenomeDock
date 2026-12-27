@@ -1028,7 +1028,12 @@ pub(crate) async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned
             let needed = params["estimated_output_bytes"].as_u64().unwrap_or_else(|| {
                 estimate_output(req.kind, &f).saturating_add(params["staging_bytes"].as_u64().unwrap_or(0))
             });
-            check_space(app, out.parent().unwrap_or(Path::new(".")), needed).await?;
+            let dir = out.parent().unwrap_or(Path::new("."));
+            if matches!(req.kind, JobKind::ReadsZip | JobKind::ReadsCram) {
+                crate::transform::reads::space::check_budget(app, dir, needed).await?;
+            } else {
+                check_space(app, dir, needed).await?;
+            }
             params["estimated_output_bytes"] = json!(needed);
         }
     }

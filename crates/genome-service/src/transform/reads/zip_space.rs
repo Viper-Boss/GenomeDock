@@ -10,7 +10,7 @@ use std::{
 };
 
 #[cfg(unix)]
-fn available(directory: &Path) -> Option<u64> {
+pub(super) fn available(directory: &Path) -> Option<u64> {
     available_from(rustix::fs::statvfs(directory).ok()?)
 }
 

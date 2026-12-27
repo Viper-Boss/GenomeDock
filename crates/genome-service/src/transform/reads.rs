@@ -398,7 +398,7 @@ pub(crate) async fn execute(ctx: &Ctx, first: &FileRecord) -> FResult<Value> {
     let estimated = ctx.job.params["estimated_output_bytes"]
         .as_u64()
         .ok_or_else(wrong_input)?;
-    jobs::check_space(app, parent, estimated).await?;
+    space::check_budget(app, parent, estimated).await?;
     let inputs = inputs(app, first, ctx.param_str("second_file_id").as_deref()).await?;
     let paths: Vec<_> = inputs.iter().map(|r| r.stamp.path.clone()).collect();
     let scratch = private_stage(parent)?;
@@ -457,7 +457,7 @@ pub(crate) async fn execute(ctx: &Ctx, first: &FileRecord) -> FResult<Value> {
         } else {
             p.join("single.fq").metadata()?.len()
         };
-        jobs::check_space(app, parent, normalized.saturating_mul(3).saturating_add(128 << 20)).await?;
+        space::check_budget(app, parent, normalized.saturating_mul(3).saturating_add(128 << 20)).await?;
         let mapped = cram::encode(ctx, p, &dst, &stats, plan).await?;
         record["mapped_reads"] = json!(mapped);
         record["resources"] = json!(plan);

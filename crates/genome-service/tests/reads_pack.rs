@@ -487,6 +487,30 @@ async fn invalid_pairs_missing_reference_and_cancel_publish_nothing() {
         *f.app.engines.write().await = original.clone();
     }
     assert_eq!(jobs::list(&f.app, "all", 1, 10).await.unwrap().1, before);
+    // The admission check must use the actual output volume even when
+    // the optional UI estimate has not been requested.
+    {
+        use genome_service::settings::{StorageSettings, KEY_STORAGE};
+        let storage: StorageSettings = f.app.get_setting(KEY_STORAGE).await.unwrap();
+        f.app
+            .put_setting(
+                KEY_STORAGE,
+                StorageSettings {
+                    low_water_bytes: 1 << 52,
+                    ..storage.clone()
+                },
+            )
+            .await
+            .unwrap();
+        for kind in [JobKind::ReadsZip, JobKind::ReadsCram] {
+            let err = jobs::create(&f.app, f.request(kind, &first, None)).await.unwrap_err();
+            assert_eq!(err.code, ErrorCode::DiskSpaceLow);
+            assert!(err.detail.is_none());
+            assert_eq!(jobs::list(&f.app, "all", 1, 10).await.unwrap().1, before);
+            f.assert_clean();
+        }
+        f.app.put_setting(KEY_STORAGE, storage).await.unwrap();
+    }
     let mut no_ref = f.request(JobKind::ReadsCram, &first, None);
     no_ref.reference_id = None;
     assert_eq!(
