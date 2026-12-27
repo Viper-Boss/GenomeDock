@@ -95,7 +95,11 @@ pub fn run() {
                     .collect(),
             };
             let (backend_app, listener) = tauri::async_runtime::block_on(async {
-                let a = App::start(cfg).await.map_err(|e| e.to_string())?;
+                #[cfg(feature = "offline-first")]
+                let start = App::start_offline_by_default(cfg);
+                #[cfg(not(feature = "offline-first"))]
+                let start = App::start(cfg);
+                let a = start.await.map_err(|e| e.to_string())?;
                 let l = tokio::net::TcpListener::bind(("127.0.0.1", 0))
                     .await
                     .map_err(|e| e.to_string())?;

@@ -89,7 +89,21 @@ pub struct About {
 impl App {
     /// Initialise storage, probe engines, recover jobs and start background
     /// loops (job queue, monitor, downloads, usage statistics).
-    pub async fn start(mut cfg: AppConfig) -> AppResult<Arc<App>> {
+    pub async fn start(cfg: AppConfig) -> AppResult<Arc<App>> {
+        Self::start_inner(cfg, false).await
+    }
+
+    /// Opt-in for offline-first desktop distributions. Persist the initial
+    /// preference before probing backends, recovering jobs or starting aria2.
+    /// A user's later explicit choice wins at the next launch.
+    pub async fn start_offline_by_default(cfg: AppConfig) -> AppResult<Arc<App>> {
+        if cfg.mode != Mode::Desktop {
+            return Err(AppError::new(ErrorCode::InvalidInput));
+        }
+        Self::start_inner(cfg, true).await
+    }
+
+    async fn start_inner(mut cfg: AppConfig, offline_default: bool) -> AppResult<Arc<App>> {
         std::fs::create_dir_all(&cfg.data_dir)?;
         let db = Db::open(&cfg.db_path())?;
         if cfg.mode == Mode::Desktop && std::env::var_os("GENOMEDOCK_PUBLIC_DIR").is_none() {
@@ -122,7 +136,11 @@ impl App {
             .excluded
             .push(genome_core::paths::canonical(&cfg.managed_engines_dir())?);
         policy.excluded.push(genome_core::paths::canonical(&cfg.private_dir())?);
-        let offline: bool = db.with(|c| genome_storage::settings::get_or_default(c, "offline"))?;
+        let offline = if offline_default {
+            settings::initial_offline(&db)?
+        } else {
+            db.with(|c| genome_storage::settings::get_or_default(c, "offline"))?
+        };
         let engines = probe_engines(&cfg).await;
         let (backends, dynamic_engines) = probe_dynamic_and_backends(&cfg, offline).await;
         tracing::info!(

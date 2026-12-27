@@ -11,6 +11,10 @@ repository.workspace = true
 name = "genomedock_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# Opt-in for a separate desktop build, never forced on an existing profile.
+offline-first = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
