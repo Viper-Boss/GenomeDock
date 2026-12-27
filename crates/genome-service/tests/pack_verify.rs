@@ -484,6 +484,104 @@ async fn reads_zip_request_id_is_bound_to_the_original_submission_in_both_direct
 }
 
 #[tokio::test]
+async fn zip_round_trip_counts_original_bytes_across_gzip_members_and_mixed_mates() {
+    use std::io::{Read, Write};
+    let tmp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(tmp.path(), 1).await;
+    let root = f.copy.parent().unwrap();
+    let r1 = root.join("PrivateQA-读段.FQ.GZ");
+    let r2 = root.join("PrivateQA-另一端.FASTQ");
+    // One record spans a CRLF split over gzip members, including an empty member.
+    let mut first = Vec::new();
+    for part in [
+        b"@PrivateQA-0/1 1:N:0:TAG comment\r\nacGT\r".as_slice(),
+        b"",
+        b"\n+PrivateQA-0/1\r\n@+!!\r\n@PrivateQA-1/1 1:N:0:TAG\r\nRY\r\nN\r\n+\r\n@!\r\n+",
+    ] {
+        let mut encoder = flate2::write::GzEncoder::new(&mut first, flate2::Compression::fast());
+        encoder.write_all(part).unwrap();
+        encoder.finish().unwrap();
+    }
+    let second = b"@PrivateQA-0/2 2:N:0:TAG\nAC\n+\nII\n@PrivateQA-1/2 2:N:0:TAG\nTGA\n+\n~~~\n";
+    fs::write(&r1, &first).unwrap();
+    fs::write(&r2, second).unwrap();
+    let a = files::register(&f.app, r1.to_str().unwrap(), true).await.unwrap();
+    let b = files::register(&f.app, r2.to_str().unwrap(), true).await.unwrap();
+    for paired in [false, true] {
+        let req = CreateJobRequest {
+            kind: JobKind::ReadsZip,
+            file_id: Some(a.id.clone()),
+            second_file_id: paired.then(|| b.id.clone()),
+            output_name: paired.then(|| "pair.zip".into()),
+            ..Default::default()
+        };
+        let job = jobs::create(&f.app, req).await.unwrap();
+        let total = first.len() + if paired { second.len() } else { 0 };
+        assert_eq!(
+            job.params["estimated_output_bytes"],
+            total + total.div_ceil(50) + (16 << 20)
+        );
+        let result = wait(&f.app, job, JobState::Completed).await.result.unwrap();
+        let path = root.join(if paired {
+            "pair.zip"
+        } else {
+            "PrivateQA-读段.reads.zip"
+        });
+        let bytes = fs::read(path).unwrap();
+        assert_eq!(result["sha256"], sha(&bytes));
+        assert_eq!(result["bytes"], bytes.len());
+        assert_eq!(result["input_bytes"], total);
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut entries = Vec::new();
+        for (name, raw, bases) in [("R1.fastq.gz", first.as_slice(), 7), ("R2.fastq", second, 5)] {
+            let mut restored = Vec::new();
+            zip.by_name(name).unwrap().read_to_end(&mut restored).unwrap();
+            assert_eq!(restored, raw);
+            entries.push(json!({"entry":name,"bytes":raw.len(),"sha256":sha(raw),"reads":2,"bases":bases}));
+            if !paired {
+                break;
+            }
+        }
+        assert_eq!(zip.len(), entries.len() + 1);
+        assert_eq!(result["files"], json!(entries));
+        let manifest: serde_json::Value = serde_json::from_reader(zip.by_name("manifest.json").unwrap()).unwrap();
+        let layout = if paired { "paired" } else { "single" };
+        assert_eq!(
+            manifest,
+            json!({"schema":1,"layout":layout,"files":entries,"reference":null})
+        );
+    }
+    assert_eq!(fs::read(r1).unwrap(), first);
+    assert_eq!(fs::read(r2).unwrap(), second);
+    f.app.stop().await;
+}
+
+#[tokio::test]
+async fn zip_rejects_gapped_later_record_after_successful_format_detection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(tmp.path(), 1).await;
+    let root = f.copy.parent().unwrap();
+    let source = root.join("PrivateQA-gaps.fq");
+    let raw = b"@PrivateQA-0\nAC\n+\n!!\n@PrivateQA-1\nA-C.\n+\n!!!!\n";
+    fs::write(&source, raw).unwrap();
+    let input = files::register(&f.app, source.to_str().unwrap(), true).await.unwrap();
+    let req = CreateJobRequest {
+        kind: JobKind::ReadsZip,
+        file_id: Some(input.id),
+        ..Default::default()
+    };
+    let job = jobs::create(&f.app, req).await.unwrap();
+    let mut failed = wait(&f.app, job, JobState::Failed).await;
+    assert_eq!(failed.error_code.as_deref(), Some(ErrorCode::InvalidInput.as_str()));
+    assert!(failed.result.is_none());
+    jobs::public_job(&mut failed);
+    check_privacy(&failed);
+    assert_eq!(fs::read(source).unwrap(), raw);
+    assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+    f.app.stop().await;
+}
+
+#[tokio::test]
 async fn recovered_paired_uses_exact_gzip_bytes_and_checks_both_originals() {
     use std::io::Write;
     let tmp = tempfile::tempdir().unwrap();
