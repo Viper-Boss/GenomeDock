@@ -6,7 +6,7 @@ import { BookUser, LockKeyhole } from 'lucide-vue-next'
 import { api, errorText } from '../api/client'
 import type { FileRecord, ReferenceRecord } from '../api/types'
 import VariantDesk from '../components/VariantDesk.vue'
-const { locale } = useI18n(),
+const { t, locale } = useI18n(),
   l = (a: string, b: string) => (locale.value === 'en' ? b : a)
 type Profile = { id: string; alias: string; active: boolean }
 const profiles = ref<Profile[]>([]),
@@ -111,6 +111,7 @@ function submit() {
           }}
         </p>
       </div>
+      <router-link class="btn" to="/personal?tab=locus">{{ t('nav.locus') }}</router-link>
       <button class="btn primary" :disabled="busy" @click="createProfile">
         ＋ {{ l('新建档案', 'New profile') }}
       </button>

@@ -15,6 +15,7 @@ import {
   ListChecks,
   ListTree,
   PieChart,
+  ClipboardCheck,
   ShieldCheck,
 } from 'lucide-vue-next'
 import WorkspaceHelix from '../components/WorkspaceHelix.vue'
@@ -53,6 +54,12 @@ const failed = ref(false)
 const l = (zh: string, en: string) => (locale.value === 'en' ? en : zh)
 let requestId = 0
 const entrances = computed(() => [
+  {
+    icon: ClipboardCheck,
+    to: '/personal',
+    label: t('nav.personal'),
+    desc: l('验收文件与复查位点证据', 'Check files and revisit evidence'),
+  },
   {
     icon: BookUser,
     to: '/profiles',

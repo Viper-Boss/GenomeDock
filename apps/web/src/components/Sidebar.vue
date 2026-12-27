@@ -17,6 +17,7 @@ import {
   Home,
   ListChecks,
   Settings,
+  ClipboardCheck,
   ShieldCheck,
 } from 'lucide-vue-next'
 import Logo from './Logo.vue'
@@ -55,6 +56,7 @@ const sections = computed(() => [
       { to: '/profiles', icon: BookUser, label: t('nav.profiles') },
       { to: '/vcf', icon: FileCode2, label: locale.value === 'en' ? 'VCF workbench' : 'VCF 工作台' },
       { to: '/kinship', icon: Users, label: t('nav.kinship') },
+      { to: '/personal', icon: ClipboardCheck, label: t('nav.personal') },
       { to: '/traits', icon: Dna, label: t('nav.traits') },
       { to: '/tools', icon: Box, label: t('nav.tools') },
     ],

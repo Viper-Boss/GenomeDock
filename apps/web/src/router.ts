@@ -12,6 +12,7 @@ export const router = createRouter({
     { path: '/convert', component: () => import('./views/ConvertView.vue') },
     { path: '/references', component: () => import('./views/ReferencesView.vue') },
     { path: '/downloads', component: () => import('./views/DownloadsView.vue') },
+    { path: '/personal', component: () => import('./views/PersonalView.vue') },
     { path: '/jobs', component: () => import('./views/JobsView.vue') },
     { path: '/profiles', component: () => import('./views/ProfilesView.vue') },
     { path: '/kinship', component: () => import('./views/KinshipView.vue') },

@@ -47,6 +47,7 @@ export default {
     localOnly: '本地运行，不上传私人数据',
   },
   nav: {
+    personal: '我的基因组', delivery: '交付验收', locus: '位点证据', changes: '证据变化',
     profiles: '个人变异档案', kinship: '亲子比对', traits: '遗传特征',
     dashboard: '首页', files: '基因组文件', convert: '格式转换', references: '参考基因组',
     downloads: '下载管理', jobs: '任务中心', explorer: '可视化浏览', tools: '工具箱', settings: '系统设置',

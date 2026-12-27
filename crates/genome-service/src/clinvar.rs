@@ -180,9 +180,14 @@ pub(crate) fn evidence(
             let review = field(2)?;
             let conflicts = field(3)?;
             let conflict = conflicts.is_some()
-                || [&sig, &review]
-                    .iter()
-                    .any(|v| v.as_ref().is_some_and(|s| s.to_ascii_lowercase().contains("conflict")));
+                || [&sig, &review].iter().any(|v| {
+                    v.as_ref().is_some_and(|s| {
+                        s.to_ascii_lowercase()
+                            .replace("no_conflicts", "")
+                            .replace("no conflicts", "")
+                            .contains("conflict")
+                    })
+                });
             Ok(json!({
                 "variation_id":r.get::<_,i64>(0)?,
                 "classification":sig, "review":review,
@@ -426,6 +431,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out["rows"], json!([]));
+    }
+    #[test]
+    fn explicit_no_conflicts_does_not_trigger_warning() {
+        for (status, expected) in [
+            ("criteria_provided,_multiple_submitters,_no_conflicts", false),
+            ("criteria_provided,_conflicting_classifications", true),
+            ("no_conflicts|conflicting_interpretations", true),
+            ("no_conflicts;CLNSIGCONF=discordant", true),
+            ("no_conflicts;CLNSIG=Conflicting_classifications_of_pathogenicity", true),
+        ] {
+            let data = VCF.replace("ALLELEID=2", &format!("ALLELEID=2;CLNREVSTAT={status}"));
+            let (tmp, sha) = fixture(data.as_bytes(), &CancellationToken::new()).unwrap();
+            let db = open(tmp.path(), &sha).unwrap();
+            let rows = query(
+                &db,
+                Lookup {
+                    sha256: sha,
+                    assembly: "GRCh37".into(),
+                    chrom: "1".into(),
+                    pos: 43,
+                    reference: "A".into(),
+                    alternate: "G".into(),
+                },
+            )
+            .unwrap();
+            assert_eq!(rows[0]["conflict"], expected, "{status}");
+        }
     }
     #[test]
     fn evidence_is_assembly_and_allele_specific() {

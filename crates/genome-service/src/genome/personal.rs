@@ -290,7 +290,43 @@ fn mutate(db: &Connection, q: Request) -> AppResult<Value> {
     Ok(Value::Null)
 }
 
+/// Resolve optional sample fields only from standard FORMAT declarations.
+/// In particular, never substitute a site-wide INFO/DP for the sample depth.
+fn locus_format(header: &[u8]) -> String {
+    let text = std::str::from_utf8(header).unwrap_or_default();
+    let mut fmt = String::from("%POS\t%REF\t%ALT\t%FILTER\t%QUAL[\t%GT");
+    for (id, number) in [("DP", "1"), ("GQ", "1"), ("AD", "R")] {
+        let prefix = format!("##FORMAT=<ID={id},");
+        let mut definitions = text.lines().filter(|line| line.starts_with(&prefix));
+        let tag = format!("##FORMAT=<ID={id},Number={number},Type=Integer,");
+        if definitions.next().is_some_and(|line| line.starts_with(&tag)) && definitions.next().is_none() {
+            fmt.push_str("\t%");
+            fmt.push_str(id);
+        } else {
+            fmt.push_str("\t.");
+        }
+    }
+    fmt.push_str("]\n");
+    fmt
+}
+
+fn sample_count(field: &str) -> Option<u32> {
+    field.parse::<u32>().ok()
+}
+
+fn allele_depths(field: &str, alternatives: usize) -> Option<Vec<Option<u32>>> {
+    let mut values = Vec::new();
+    for part in field.split(',') {
+        if values.len() > alternatives {
+            return None;
+        }
+        values.push(if part == "." { None } else { Some(sample_count(part)?) });
+    }
+    (values.len() == alternatives + 1).then_some(values)
+}
+
 pub(super) struct Source {
+    locus_format: String,
     pub(super) engine: PathBuf,
     pub(super) path: PathBuf,
     pub(super) fasta: PathBuf,
@@ -329,6 +365,7 @@ async fn source(app: &App, id: &str, rid: &str) -> AppResult<Source> {
             .finalize()
     );
     Ok(Source {
+        locus_format: locus_format(&header),
         engine,
         path,
         fasta,
@@ -439,7 +476,12 @@ pub async fn handle(app: &App, q: Request) -> AppResult<Value> {
                 }
                 Value::Array(reports)
             } else if let Browse { query, .. } = q {
-                browse(app, src, query).await?
+                let result = browse(app, src, query).await?;
+                // Revalidate the registered VCF, its index and header after the external query.
+                if source(app, &b.vcf, &b.rid).await?.fingerprint != b.fingerprint {
+                    return Err(conflict());
+                }
+                result
             } else {
                 let sequences = src
                     .sequences
@@ -523,7 +565,11 @@ async fn browse(app: &App, src: Source, q: Query) -> AppResult<Value> {
                 "-r",
                 &region,
                 "-f",
-                "%POS\t%REF\t%ALT\t%FILTER\t%QUAL[\t%GT]\n",
+                if q.lo == q.hi {
+                    &src.locus_format
+                } else {
+                    "%POS\t%REF\t%ALT\t%FILTER\t%QUAL[\t%GT]\n"
+                },
             ])
             .arg(src.path),
     )
@@ -550,21 +596,32 @@ fn filter(q: &Query, data: &[u8], seq: &[u8], db: Option<&Connection>) -> AppRes
             return Err(dense());
         }
         let fields = line.split('\t').collect::<Vec<_>>();
-        let [pos, r, alts, status, quality, gt] = fields.as_slice() else {
+        let [pos, r, alts, status, quality, gt, extra @ ..] = fields.as_slice() else {
             return Err(invalid());
         };
+        if !extra.is_empty() && (extra.len() != 3 || q.lo != q.hi) {
+            return Err(invalid());
+        }
         let pos = pos.parse::<u64>().map_err(|_| invalid())?;
         if !(q.lo..=q.hi).contains(&pos) {
             return Err(mismatch());
         }
         let off = (pos - q.lo) as usize;
-        let alts = alts.split(',').collect::<Vec<_>>();
+        let alts = if *alts == "." {
+            Vec::new()
+        } else {
+            alts.split(',').collect::<Vec<_>>()
+        };
         if !dna(r) || alts.iter().any(|a| !dna(a) || a == r) || status.len() > 200 {
             unsupported += 1;
             continue;
         }
         if seq.get(off..off + r.len()) != Some(r.as_bytes()) {
             return Err(mismatch());
+        }
+        if gt.split(['|', '/']).count() > 2 {
+            unsupported += 1;
+            continue;
         }
         let Some(indices) = called(gt, alts.len())? else {
             missing += 1;
@@ -597,6 +654,7 @@ fn filter(q: &Query, data: &[u8], seq: &[u8], db: Option<&Connection>) -> AppRes
         {
             continue;
         }
+        let depths = extra.get(2).and_then(|v| allele_depths(v, alts.len()));
         for i in indices {
             let alt = alts[i - 1];
             let kind = if alt.len() != r.len() {
@@ -621,11 +679,18 @@ fn filter(q: &Query, data: &[u8], seq: &[u8], db: Option<&Connection>) -> AppRes
                 continue;
             }
             if total >= q.page * PAGE && rows.len() < PAGE {
-                rows.push(json!({
+                let mut item = json!({
                     "pos":pos,"reference":r,"alt":alt,"kind":kind,"filter":status,"qual":qual,
                     "zygosity":zygosity,"gt":gt,"index":i,"count":count,"conflict":conflict,
                     "evidence":hits.unwrap_or_default().into_iter().take(3).collect::<Vec<_>>()
-                }));
+                });
+                if let [dp, gq, _] = extra {
+                    item["dp"] = json!(sample_count(dp));
+                    item["gq"] = json!(sample_count(gq));
+                    item["ref_depth"] = json!(depths.as_ref().and_then(|values| values[0]));
+                    item["alt_depth"] = json!(depths.as_ref().and_then(|values| values[i]));
+                }
+                rows.push(item);
             }
             total += 1;
         }
@@ -638,6 +703,53 @@ fn filter(q: &Query, data: &[u8], seq: &[u8], db: Option<&Connection>) -> AppRes
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sample_fields_are_optional_and_allele_indexed() {
+        let header = b"##INFO=<ID=DP,Number=1,Type=Integer,Description=\"site\">\n##FORMAT=<ID=AD,Number=R,Type=Integer,Description=\"depth\">\n##FORMAT=<ID=GQ,Number=1,Type=String,Description=\"not an integer\">\n";
+        assert!(locus_format(header).ends_with("[\t%GT\t.\t.\t%AD]\n"));
+        assert!(locus_format(b"##FORMAT=<ID=DP,Number=1,Type=Integer,Description=\"DP\">\n##FORMAT=<ID=GQ,Number=1,Type=Integer,Description=\"GQ\">\n").ends_with("[\t%GT\t%DP\t%GQ\t.]\n"));
+        let q = Query {
+            chr: "chr1".into(),
+            lo: 1,
+            hi: 1,
+            page: 0,
+            kind: "".into(),
+            zygosity: "".into(),
+            pass: false,
+            min_qual: None,
+            clinvar: None,
+            evidence: "".into(),
+        };
+        let summary = filter(
+            &q,
+            b"1\tA\t.\tq10\t.\t0/0\n1\tA\t.\tPASS\t.\t./.\n1\tA\tC\tPASS\t.\t./1\n1\tA\tC,G\tPASS\t.\t0/1/2\n",
+            b"A",
+            None,
+        )
+        .unwrap();
+        assert_eq!(summary["reference_only"], 1);
+        assert_eq!(summary["missing"], 2);
+        assert_eq!(summary["unsupported"], 1);
+        assert_eq!(summary["total"], 0);
+        assert!(filter(&q, b"1\tA\t.\tPASS\t.\t0/1\n", b"A", None).is_err());
+        assert!(filter(&q, b"1\tC\t.\tPASS\t.\t0/0\n", b"A", None).is_err());
+        let rows = |data: &[u8]| filter(&q, data, b"A", None).unwrap()["rows"].clone();
+        let a = rows(b"1\tA\tC,G\tPASS\t99\t1|2\t18\t41\t0,11,7\n");
+        assert_eq!(a[0]["dp"], 18);
+        assert_eq!(a[0]["gq"], 41);
+        assert_eq!(a[0]["ref_depth"], 0);
+        assert_eq!(a[0]["alt_depth"], 11);
+        assert_eq!(a[1]["alt_depth"], 7);
+        let b = rows(b"1\tA\tC,G\tPASS\t99\t0/2\t.\t-3\t12,4\n");
+        for field in ["dp", "gq", "ref_depth", "alt_depth"] {
+            assert!(b[0].get(field).unwrap().is_null());
+        }
+        assert_eq!(allele_depths(".,8", 1), Some(vec![None, Some(8)]));
+        assert!(allele_depths("12,1,4", 1).is_none());
+        assert!(allele_depths("12,-1", 1).is_none());
+        assert!(rows(b"1\tA\tC\tPASS\t.\t0/1\n")[0].get("dp").is_none());
+    }
+
     #[test]
     fn alternate_filters_and_boundaries() {
         let mut q = Query {

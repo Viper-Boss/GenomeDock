@@ -5,6 +5,14 @@
 GenomeDock 是在**你自己的电脑或 NAS 上**运行的开源软件，NAS 登录账号保存在本地，项目方不运营基因数据服务器。
 项目维护者收不到、也存不下你的任何数据。本页列出软件会进行的**全部**联网行为。
 
+## 我的基因组 · 开发预览
+
+交付清单和手填的预期 SHA-256 仅在当前面板比较。文件检查和哈希计算由本机或自管 NAS 的任务服务执行，离开面板不会取消已提交的任务。个人档案和位点查询通过请求体传给本地服务，面板地址只记录功能页。切换面板会移除查询界面，主动选择对比时只带入参考版本、染色体、位置及等位序列。
+
+对比只查询本地 ClinVar 库。明确确认导出后，浏览器生成明文 JSON，包含位点、证据、快照日期和校验值，不附加个人档案代号、源文件名或本地路径。位点仍可能敏感。下载目录、浏览器历史及同步备份由你管理。此次功能未增加外部请求。
+
+My genome uses the local service and local ClinVar snapshots. Supplier checksums stay in the panel. Jobs can continue after navigation. Explicit JSON exports include sensitive locus information in plain text. Protect the download and any synchronized copies.
+
 ## 1. 你的基因数据
 
 - CRAM/BAM/SAM/VCF/FASTQ/FASTA 文件只在自己的电脑或 NAS 上处理，**从不上传**，也从不做种或加入 BT。

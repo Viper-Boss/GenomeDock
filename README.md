@@ -196,6 +196,12 @@ pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build  # 桌面安装
 
 架构与决策见 [docs/ADR-001.md](docs/ADR-001.md)，接口见 [docs/API.md](docs/API.md)。
 
+## 我的基因组 / My genome · 开发预览
+
+在[个人工作台](docs/USER_GUIDE.md#我的基因组)核对测序交付清单、查看授权档案的位点证据，并对比两份本地 ClinVar 快照。缺失与未匹配单独显示。示例均使用合成数据。
+
+[Check deliveries](docs/media/incremental/personal-delivery.png), [review a locus](docs/media/incremental/personal-locus.png) and [compare local ClinVar snapshots](docs/media/incremental/personal-changes.png). Research preview only.
+
 ## 全基因组质控与浏览 / Genome workspace
 
 实验预览。从首页「全基因组质控」或侧栏「可视化浏览」进入[基因组工作台](docs/USER_GUIDE.md#基因组工作台)。对本地 BAM / CRAM 检查结构、补建索引、汇总读段与逐染色体覆盖，点选染色体可在离线 IGV.js 窗口查看读段和兼容的变异。需要更换参考时，先预览资源预算，再单独确认重新比对。

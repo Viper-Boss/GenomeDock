@@ -102,6 +102,7 @@ function closePicker() {
     <div class="page-head">
       <div><h1>{{ t('files.title') }}</h1><p>{{ t('files.subtitle') }}</p></div>
       <span class="spacer" />
+      <router-link class="btn" to="/personal">{{ t('nav.delivery') }}</router-link>
       <button class="btn primary" @click="picking = true"><Plus :size="16" />{{ t('files.import') }}</button>
     </div>
 
