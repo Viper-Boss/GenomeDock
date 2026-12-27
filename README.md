@@ -204,6 +204,29 @@ pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build  # 桌面安装
 
 架构与决策见 [docs/ADR-001.md](docs/ADR-001.md)，接口见 [docs/API.md](docs/API.md)。
 
+## 测序归档 / Sequencing archives · 开发预览
+
+在「格式转换」中按[交付文件类型](docs/USER_GUIDE.md#测序归档与参考压缩)选择操作。先检查输出位置和空间，确认后才会创建任务。
+
+| 拿到的文件 | 选择 | 参考基因组 |
+|---|---|---|
+| 仪器原始目录 | [仪器目录归档](docs/media/incremental/instrument-pack.png) 会预览七类支持的文件和跳过原因，在 ZIP 中保留入选文件的原始字节及相对路径 | 可选，仅记录指纹 |
+| 单端或双端 FASTQ、FQ，也可带 `.gz` | [原样归档 · ZIP](docs/media/incremental/fastq-zip.png) 保留文件字节。[多组归档](docs/media/incremental/batch-plan.png) 每组一份 ZIP，每批最多 12 组 | 可选，仅记录指纹 |
+| 用于浏览和质控的短读段 FASTQ | [参考压缩 · CRAM](docs/media/incremental/fastq-cram.png) 生成新比对及 CRAI 索引 | 必选。可[导入并校验本地 FASTA](docs/media/incremental/reference-choice.png)，再点「使用这份参考」 |
+
+请保留原始目录、FASTQ 和准确的 FASTA。ZIP 未加密，已有压缩的文件可能不会变小。CRAM 会重排读段并丢弃 FASTQ 头部注释。任务中心可[复查副本](docs/media/incremental/archive-verify.png)或[核对解包文件](docs/USER_GUIDE.md#核对解包文件)。[换机前先导出校验记录](docs/USER_GUIDE.md#换机或重装后用清单复查)，在新设备复查 ZIP 后还能[核对已解出的文件](docs/media/incremental/transfer-folder.png)。
+
+Use **Convert** to archive supported instrument files or FASTQ groups, or to align short reads locally and create a CRAM and CRAI. A ZIP stores the selected bytes and an optional reference fingerprint. It omits unsupported files, including run metadata. CRAM needs the exact verified FASTA, reorders reads and drops header comments. Keep the original data and reference privately. Export trusted checksums and recovery records separately to verify backups in a new workspace.
+
+
+## 我的基因组 / My genome · 开发预览
+
+拿到测序文件后，可先[导入交付方的 SHA-256 清单](docs/USER_GUIDE.md#批量核对并打包)。[预览读取量和顺序](docs/media/incremental/delivery-review-zh-CN-1280.png)后逐份核对，遇到不一致会停下。已核对的 R1 和 R2 可以一起带入打包页，由你确认原样 ZIP 或选择已验证参考生成 CRAM。
+
+在[个人工作台](docs/USER_GUIDE.md#我的基因组)核对测序交付清单、查看授权档案的位点证据，并对比两份本地 ClinVar 快照。缺失与未匹配单独显示。还可检查局部低覆盖区间、批量复查收藏的变异和查看工作区年度回顾。个人数据示例均为合成。
+
+[Review a supplier’s checksum list](docs/USER_GUIDE.md#批量核对并打包) locally and confirm each batch before reading the files. After the [batch preview](docs/media/incremental/delivery-review-en-1280-dark.png), a verified FASTQ pair can open together in the ZIP or CRAM packing form. You can also [review a locus](docs/media/incremental/personal-locus.png), [compare local ClinVar snapshots](docs/media/incremental/personal-changes.png), inspect coverage gaps, recheck favorites and [review workspace activity](docs/media/incremental/personal-year.png). Research preview only.
+
 ## 全基因组质控与浏览 / Genome workspace
 
 实验预览。从首页「全基因组质控」或侧栏「可视化浏览」进入[基因组工作台](docs/USER_GUIDE.md#基因组工作台)。对本地 BAM / CRAM 检查结构、补建索引、汇总读段与逐染色体覆盖，点选染色体可在离线 IGV.js 窗口查看读段和兼容的变异。需要更换参考时，先预览资源预算，再单独确认重新比对。

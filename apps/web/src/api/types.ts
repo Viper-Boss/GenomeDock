@@ -108,7 +108,7 @@ export type JobState =
   | 'completed' | 'cancel_requested' | 'cancelling' | 'cancelled' | 'failed' | 'interrupted'
 export type JobKind =
   | 'quickcheck' | 'index' | 'faidx' | 'cram_to_bam' | 'bam_to_cram' | 'to_fastq' | 'bam_to_sam' | 'sam_to_bam'
-  | 'realign' | 'vcf_normalize' | 'vcf_liftover' | 'vcf_stats' | 'vcf_filter' | 'vcf_bgzip' | 'flagstat' | 'stats' | 'coverage' | 'sha256' | 'clinvar_update' | 'clinvar_annotate' | 'gencode_update' | 'gene_import' | 'clinvar_import' | 'reference_import' | 'extract' | 'tool_run' | 'tool_install'
+  | 'pack_verify' | 'instrument_zip' | 'reads_zip' | 'reads_cram' | 'realign' | 'vcf_normalize' | 'vcf_liftover' | 'vcf_stats' | 'vcf_filter' | 'vcf_bgzip' | 'flagstat' | 'stats' | 'coverage' | 'sha256' | 'clinvar_update' | 'clinvar_annotate' | 'gencode_update' | 'gene_import' | 'clinvar_import' | 'reference_import' | 'extract' | 'tool_run' | 'tool_install'
 export interface Job {
   id: string; kind: JobKind; title: string
   input_file_id: string | null; input_redacted: string | null

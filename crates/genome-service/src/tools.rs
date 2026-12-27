@@ -147,7 +147,7 @@ pub async fn install(app: &Arc<App>, pkg_id: &str) -> AppResult<Job> {
 }
 
 pub async fn uninstall(app: &App, pkg_id: &str) -> AppResult<()> {
-    let _lock = app.tool_lock.write().await;
+    let lock = app.tool_lock.write().await;
     let _ = manifest::find_package(pkg_id).ok_or_else(AppError::not_found)?;
     let root = genome_core::paths::canonical(&app.cfg.managed_engines_dir())?;
     let target = root.join(pkg_id);
@@ -159,7 +159,7 @@ pub async fn uninstall(app: &App, pkg_id: &str) -> AppResult<()> {
         return Err(AppError::new(ErrorCode::PathForbidden));
     }
     std::fs::remove_dir_all(&canon)?;
-    app.reprobe_engines().await;
+    app.reprobe_locked(&lock).await;
     Ok(())
 }
 
@@ -381,7 +381,7 @@ pub(crate) async fn execute_install(ctx: &Ctx) -> FResult<Value> {
         .ok_or_else(|| AppError::invalid("缺少工具 ID", "missing tool_id"))?;
     let pkg = manifest::find_package(&pkg_id).ok_or_else(AppError::not_found)?;
     let _permit = ctx.app.online().await?;
-    let _lock = ctx.app.tool_lock.write().await;
+    let lock = ctx.app.tool_lock.write().await;
     ctx.check_cancel()?;
     pkg.artifact_for_current_platform()
         .ok_or_else(|| AppError::new(ErrorCode::EngineNotFound))?;
@@ -395,12 +395,12 @@ pub(crate) async fn execute_install(ctx: &Ctx) -> FResult<Value> {
         if !rt_ok {
             if let Some(rt_pkg) = manifest::find_package(rt_id) {
                 download_and_install_pkg(ctx, &rt_pkg).await?;
-                ctx.app.reprobe_engines().await;
+                ctx.app.reprobe_locked(&lock).await;
             }
         }
     }
     let res = download_and_install_pkg(ctx, &pkg).await?;
-    ctx.app.reprobe_engines().await;
+    ctx.app.reprobe_locked(&lock).await;
     Ok(res)
 }
 

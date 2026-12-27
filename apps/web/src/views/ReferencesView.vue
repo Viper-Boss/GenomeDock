@@ -1,11 +1,12 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { Database, Download, ExternalLink, FileUp, Info, ListTree, Trash2, Zap } from 'lucide-vue-next'
 import PathPicker from '../components/PathPicker.vue'
 import Modal from '../components/Modal.vue'
+import RemoveRegistration from '../components/RemoveRegistration.vue'
 import VersionEvidencePanel from '../components/VersionEvidencePanel.vue'
 import { api, requestId } from '../api/client'
 import type { CatalogEntry, ReferenceRecord, VersionEvidence } from '../api/types'
@@ -28,17 +29,22 @@ watch(()=>route.query.import,v=>{picking.value=v==='1'})
 const importName = ref('')
 const contigs = ref<{ ref: ReferenceRecord; versions: VersionEvidence[]; rows: { name: string; length: number; md5: string }[] } | null>(null)
 const liveLoading = ref(false)
+const removing = ref('')
+const tabs = ref<HTMLElement>()
+let loadVersion = 0
 
 async function load(liveSizes = false) {
+  const version = ++loadVersion
   try {
     const [r, c] = await Promise.all([api.get<ReferenceRecord[]>('/api/v1/references'), api.get<CatalogEntry[]>(`/api/v1/references/catalog?live=${liveSizes}`)])
+    if (version !== loadVersion) return
     refs.value = r
     catalog.value = c
     if (!r.length && tab.value === 'local' && !route.query.import) tab.value = 'catalog'
-  } catch (e) {
-    app.fail(e)
+  } catch {
+    if (version === loadVersion) app.toast(locale.value === 'en' ? 'Cannot refresh references.' : '无法刷新参考基因组列表。', 'err')
   } finally {
-    loading.value = false
+    if (version === loadVersion) loading.value = false
   }
 }
 onMounted(() => load())
@@ -70,14 +76,13 @@ async function download(c: CatalogEntry) {
     app.fail(e)
   }
 }
-async function remove(r: ReferenceRecord) {
-  if (!confirm(t('refs.deleteConfirm'))) return
-  try {
-    await api.del(`/api/v1/references/${r.id}`)
-    load()
-  } catch (e) {
-    app.fail(e)
-  }
+function removed() {
+  refs.value = refs.value.filter(r => r.id !== removing.value)
+  if (!refs.value.length && !route.query.import) tab.value = 'catalog'
+  removing.value = ''
+  app.toast(locale.value === 'en' ? 'Registration removed. FASTA and indexes kept.' : '已移除登记，FASTA 和索引文件已保留。', 'ok')
+  nextTick(() => tabs.value?.querySelector<HTMLButtonElement>('button.active')?.focus())
+  load()
 }
 async function showContigs(r: ReferenceRecord) {
   try {
@@ -103,7 +108,7 @@ function closePicker() {
       <button class="btn primary" @click="picking = true"><FileUp :size="16" />{{ t('refs.importLocal') }}</button>
     </div>
 
-    <div class="tabs">
+    <div ref="tabs" class="tabs">
       <button :class="{ active: tab === 'local' }" @click="tab = 'local'">{{ t('refs.local') }} ({{ refs.length }})</button>
       <button :class="{ active: tab === 'catalog' }" @click="tab = 'catalog'">{{ t('refs.catalog') }} ({{ catalog.length }})</button>
     </div>
@@ -116,7 +121,7 @@ function closePicker() {
         <table class="table">
           <thead><tr><th>{{ t('common.name') }}</th><th>{{ t('common.status') }}</th><th>{{ t('refs.seqCount') }}</th><th>{{ t('refs.totalLength') }}</th><th>{{ t('common.size') }}</th><th>{{ t('refs.linked') }}</th><th>{{ t('refs.source') }}</th><th>{{ t('common.time') }}</th><th></th></tr></thead>
           <tbody>
-            <tr v-for="r in refs" :key="r.id">
+            <tr v-for="(r, i) in refs" :key="r.id">
               <td><b>{{ r.name }}</b><div class="small faint">{{ r.release_id ?? '' }}</div></td>
               <td><span class="tag" :class="stCls(r.validation_status)">{{ t('refs.' + r.validation_status) }}</span></td>
               <td class="num">{{ num(r.seq_count) }}</td>
@@ -127,7 +132,7 @@ function closePicker() {
               <td class="small">{{ dateTime(r.downloaded_at ?? r.created_at, locale) }}</td>
               <td class="row">
                 <button class="btn sm icon-only" :title="t('refs.contigs')" :disabled="r.validation_status !== 'verified'" @click="showContigs(r)"><ListTree :size="15" /></button>
-                <button class="btn sm icon-only danger" :title="t('common.delete')" @click="remove(r)"><Trash2 :size="15" /></button>
+                <button class="btn sm icon-only danger" aria-haspopup="dialog" :title="locale === 'en' ? 'Remove registration' : '移除登记'" :aria-label="locale === 'en' ? `Remove reference registration, row ${i + 1}` : `移除第 ${i + 1} 行参考基因组登记`" @click="removing = r.id"><Trash2 :size="15" /></button>
               </td>
             </tr>
           </tbody>
@@ -166,6 +171,7 @@ function closePicker() {
       </div>
     </template>
 
+    <RemoveRegistration v-if="removing" :key="removing" kind="reference" :id="removing" @close="removing = ''" @removed="removed" />
     <PathPicker v-if="picking" mode="files" :multiple="false" :filter-ext="['fa', 'fasta', 'fna', 'gz', 'bgz']" @pick="importFasta" @close="closePicker" />
     <Modal v-if="contigs" :title="`${contigs.ref.name} · ${t('refs.contigs')}`" :width="760" @close="contigs = null">
       <VersionEvidencePanel :items="contigs.versions" />

@@ -3,11 +3,24 @@
 //! private storage until publish or explicit discard. Never append to a stream.
 use super::*;
 use genome_tools::samtools::Tools;
+use same_file::Handle;
 use std::fs::{self, File};
+
+// Close-on-exec still allows a concurrent fork to hold the same open file
+// description briefly. Dropping the file alone may leave the next retry
+// locked out. Release our lock explicitly, including on validation errors.
+struct CheckpointLock(File);
+
+impl Drop for CheckpointLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
 
 pub(crate) struct Session {
     pub(crate) root: PathBuf,
-    _lock: File,
+    _lock: CheckpointLock,
+    directory: Option<Handle>,
     pub reused: usize,
     pub total: usize,
     pub records: u64,
@@ -21,19 +34,37 @@ pub(crate) fn conflict() -> AppError {
 }
 impl Session {
     pub(crate) fn open(app: &App, job: &Job) -> AppResult<Self> {
-        let id = job.params["checkpoint_id"]
-            .as_str()
-            .filter(|s| s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit()))
-            .ok_or_else(conflict)?;
-        let base = genome_core::paths::canonical(&app.cfg.private_dir())?;
+        Self::acquire(&app.cfg.private_dir(), checkpoint_id(job)?, true)
+    }
+
+    fn acquire(dir: &Path, id: &str, create: bool) -> AppResult<Self> {
+        if !valid_id(id) {
+            return Err(conflict());
+        }
+        let base = genome_core::paths::canonical(dir)?;
+        if dir.is_symlink()
+            || base
+                != genome_core::paths::canonical(dir.parent().ok_or_else(conflict)?)?
+                    .join(dir.file_name().ok_or_else(conflict)?)
+        {
+            return Err(conflict());
+        }
         let root = base.join(id);
+        let lock_path = base.join(format!("{id}.lock"));
+        if lock_path.is_symlink() || (lock_path.try_exists()? && !lock_path.is_file()) {
+            return Err(conflict());
+        }
         let lock = File::options()
             .write(true)
             .create(true)
             .truncate(false)
-            .open(base.join(format!("{id}.lock")))?;
+            .open(&lock_path)?;
         lock.try_lock().map_err(|_| conflict())?;
-        if !root.try_exists()? {
+        let lock = CheckpointLock(lock);
+        if root.is_symlink() || genome_core::paths::canonical(&lock_path)? != lock_path {
+            return Err(conflict());
+        }
+        if create && !root.try_exists()? {
             let builder = &mut fs::DirBuilder::new();
             #[cfg(unix)]
             {
@@ -42,20 +73,113 @@ impl Session {
             }
             builder.create(&root)?;
         }
-        if root.is_symlink() || !root.is_dir() || genome_core::paths::canonical(&root)? != root {
-            return Err(conflict());
-        }
+        let directory = if root.try_exists()? {
+            if root.is_symlink() || !root.is_dir() || genome_core::paths::canonical(&root)? != root {
+                return Err(conflict());
+            }
+            inspect(&root, false)?;
+            Some(Handle::from_path(&root)?)
+        } else {
+            None
+        };
         Ok(Self {
             root,
             _lock: lock,
+            directory,
             reused: 0,
             total: 0,
             records: 0,
         })
     }
-    pub(crate) fn clear(&self) -> std::io::Result<()> {
-        fs::remove_dir_all(&self.root)
+    pub(crate) fn clear(&self) -> AppResult<()> {
+        let Some(handle) = self.directory.as_ref() else {
+            return if self.root.is_symlink() || self.root.try_exists()? {
+                Err(conflict())
+            } else {
+                Ok(())
+            };
+        };
+        if self.root.is_symlink()
+            || genome_core::paths::canonical(&self.root)? != self.root
+            || &Handle::from_path(&self.root)? != handle
+        {
+            return Err(conflict());
+        }
+        // Never recursively remove an unchecked tree. A new, unknown entry
+        // makes remove_dir fail instead of silently removing unrelated data.
+        let entries = inspect(&self.root, false)?;
+        for path in entries {
+            if path.is_symlink()
+                || genome_core::paths::canonical(&path)? != path
+                || &Handle::from_path(&self.root)? != handle
+            {
+                return Err(conflict());
+            }
+            if path.is_dir() {
+                fs::remove_dir(path)?;
+            } else {
+                fs::remove_file(path)?;
+            }
+        }
+        if self.root.is_symlink() || &Handle::from_path(&self.root)? != handle {
+            return Err(conflict());
+        }
+        fs::remove_dir(&self.root)?;
+        Ok(())
     }
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+fn checkpoint_id(job: &Job) -> AppResult<&str> {
+    job.params["checkpoint_id"]
+        .as_str()
+        .filter(|id| valid_id(id))
+        .ok_or_else(conflict)
+}
+
+// Temp directories from an interrupted conversion may still contain a staged
+// index or a shard. Limit traversal to that one extra level.
+fn inspect(dir: &Path, temporary: bool) -> AppResult<Vec<PathBuf>> {
+    let mut allowed = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_str().ok_or_else(conflict)?;
+        let kind = entry.file_type()?;
+        if kind.is_symlink() || genome_core::paths::canonical(&path)? != path {
+            return Err(conflict());
+        }
+        let tmp = name
+            .strip_prefix(".tmp")
+            .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()));
+        let numbered = name.split_once('.').is_some_and(|(n, ext)| {
+            n.parse::<u16>().is_ok_and(|i| i <= 257)
+                && (if temporary {
+                    ext == "part"
+                } else {
+                    matches!(ext, "bam" | "cram" | "sha256")
+                })
+        });
+        if kind.is_dir() && tmp && !temporary {
+            allowed.extend(inspect(&path, true)?);
+        } else if !(kind.is_file()
+            && (numbered
+                || tmp
+                || if temporary {
+                    matches!(name, "source.csi" | "source.crai" | "shard.bam" | "segments.list")
+                } else {
+                    name == "source.json"
+                }))
+        {
+            return Err(conflict());
+        }
+        allowed.push(path);
+    }
+    Ok(allowed)
 }
 
 pub async fn discard(app: &App, id: &str) -> AppResult<()> {
@@ -63,7 +187,37 @@ pub async fn discard(app: &App, id: &str) -> AppResult<()> {
     if !job.state.is_terminal() {
         return Err(conflict());
     }
-    Session::open(app, &job)?.clear()?;
+    let base = app.cfg.private_dir();
+    let db = app.db.clone();
+    // Claim the group first: a forbidden discard must never take a lock
+    // away from a queued retry. Do not hold SQLite across file operations.
+    let result = tokio::task::spawn_blocking(move || {
+        let key = checkpoint_id(&job)?;
+        db.with(|c| store::begin_discard(c, &job.id, key))?;
+        let session = Session::acquire(&base, key, false)?;
+        // Another request may have finished this cleanup between the
+        // transaction and the nonblocking lock. Check again under the lock.
+        let current = db.with(|c| store::get(c, &job.id))?.ok_or_else(conflict)?;
+        if checkpoint_id(&current)? != key || current.params["discard_pending"] != true {
+            return Err(conflict());
+        }
+        session.clear()?;
+        db.with(|c| store::finish_discard(c, key))
+    })
+    .await
+    .map_err(AppError::internal)?;
+    let updates = match result {
+        Ok(updates) => updates,
+        Err(error) => {
+            if let Ok(current) = get(app, id).await {
+                app.emit(Event::JobUpdated(current));
+            }
+            return Err(error);
+        }
+    };
+    for updated in updates {
+        app.emit(Event::JobUpdated(updated));
+    }
     Ok(())
 }
 
@@ -265,4 +419,89 @@ pub(super) async fn convert(ctx: &Ctx, tools: &Tools, input: &Path, reference: &
         }
     }
     Ok(cp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn releasing_a_checkpoint_does_not_wait_for_inherited_handles() -> AppResult<()> {
+        let tmp = tempfile::tempdir()?;
+        let base = tmp.path().join("local-analysis");
+        fs::create_dir(&base)?;
+        let first = Session::acquire(&base, ID, true)?;
+        // Duplicate the open file description without racing a real fork.
+        let inherited = first._lock.0.try_clone()?;
+        assert!(Session::acquire(&base, ID, false).is_err());
+        drop(first);
+        let second = Session::acquire(&base, ID, false)?;
+        drop(inherited);
+        assert!(Session::acquire(&base, ID, false).is_err());
+        second.clear()?;
+        drop(second);
+        Session::acquire(&base, ID, false)?.clear()?;
+        Ok(())
+    }
+
+    #[test]
+    fn lock_and_inventory_protect_adjacent_and_unexpected_files() -> AppResult<()> {
+        let tmp = tempfile::tempdir()?;
+        let base = tmp.path().join("local-analysis");
+        fs::create_dir(&base)?;
+        for key in ["", "..", "../outside", "0123456789abcdef0123456789abcde/"] {
+            assert!(Session::acquire(&base, key, false).is_err());
+        }
+        let missing = Session::acquire(&base, ID, false)?;
+        missing.clear()?;
+        assert!(!missing.root.exists());
+        drop(missing);
+        let cp = Session::acquire(&base, ID, true)?;
+        assert!(Session::acquire(&base, ID, false).is_err());
+        let neighbor = Session::acquire(&base, "00000000000000000000000000000000", true)?;
+        fs::write(neighbor.root.join("0.bam"), b"keep")?;
+        for name in ["0.bam", "0.sha256", "source.json", ".tmp1234aB"] {
+            fs::write(cp.root.join(name), b"segment")?;
+        }
+        let staging = cp.root.join(".tmpabc123");
+        fs::create_dir(&staging)?;
+        fs::write(staging.join("0.part"), b"part")?;
+        fs::write(staging.join("unexpected"), b"keep")?;
+        assert_eq!(cp.clear().unwrap_err().code, ErrorCode::Conflict);
+        assert_eq!(fs::read(cp.root.join("0.bam"))?, b"segment");
+        drop(cp);
+        assert!(Session::acquire(&base, ID, false).is_err());
+        assert_eq!(fs::read(staging.join("unexpected"))?, b"keep");
+        fs::remove_file(staging.join("unexpected"))?;
+        Session::acquire(&base, ID, false)?.clear()?;
+        assert!(!base.join(ID).exists());
+        assert_eq!(fs::read(neighbor.root.join("0.bam"))?, b"keep");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn substituted_directory_and_symlinks_are_not_owned() -> AppResult<()> {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir()?;
+        let base = tmp.path().join("local-analysis");
+        fs::create_dir(&base)?;
+        let cp = Session::acquire(&base, ID, true)?;
+        let original = base.join("original");
+        fs::rename(&cp.root, &original)?;
+        fs::create_dir(&cp.root)?;
+        fs::write(cp.root.join("0.bam"), b"keep")?;
+        assert_eq!(cp.clear().unwrap_err().code, ErrorCode::Conflict);
+        assert_eq!(fs::read(cp.root.join("0.bam"))?, b"keep");
+        drop(cp);
+        fs::rename(base.join(ID), base.join("other"))?;
+        symlink(base.join("other").join("0.bam"), original.join("0.bam"))?;
+        symlink(&original, base.join(ID))?;
+        assert!(Session::acquire(&base, ID, false).is_err());
+        fs::remove_file(base.join(ID))?;
+        fs::rename(original, base.join(ID))?;
+        assert!(Session::acquire(&base, ID, false).is_err());
+        Ok(())
+    }
 }

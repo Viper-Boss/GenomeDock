@@ -89,7 +89,21 @@ pub struct About {
 impl App {
     /// Initialise storage, probe engines, recover jobs and start background
     /// loops (job queue, monitor, downloads, usage statistics).
-    pub async fn start(mut cfg: AppConfig) -> AppResult<Arc<App>> {
+    pub async fn start(cfg: AppConfig) -> AppResult<Arc<App>> {
+        Self::start_inner(cfg, false).await
+    }
+
+    /// Opt-in for offline-first desktop distributions. Persist the initial
+    /// preference before probing backends, recovering jobs or starting aria2.
+    /// A user's later explicit choice wins at the next launch.
+    pub async fn start_offline_by_default(cfg: AppConfig) -> AppResult<Arc<App>> {
+        if cfg.mode != Mode::Desktop {
+            return Err(AppError::new(ErrorCode::InvalidInput));
+        }
+        Self::start_inner(cfg, true).await
+    }
+
+    async fn start_inner(mut cfg: AppConfig, offline_default: bool) -> AppResult<Arc<App>> {
         std::fs::create_dir_all(&cfg.data_dir)?;
         let db = Db::open(&cfg.db_path())?;
         if cfg.mode == Mode::Desktop && std::env::var_os("GENOMEDOCK_PUBLIC_DIR").is_none() {
@@ -122,7 +136,11 @@ impl App {
             .excluded
             .push(genome_core::paths::canonical(&cfg.managed_engines_dir())?);
         policy.excluded.push(genome_core::paths::canonical(&cfg.private_dir())?);
-        let offline: bool = db.with(|c| genome_storage::settings::get_or_default(c, "offline"))?;
+        let offline = if offline_default {
+            settings::initial_offline(&db)?
+        } else {
+            db.with(|c| genome_storage::settings::get_or_default(c, "offline"))?
+        };
         let engines = probe_engines(&cfg).await;
         let (backends, dynamic_engines) = probe_dynamic_and_backends(&cfg, offline).await;
         tracing::info!(
@@ -199,13 +217,33 @@ impl App {
         })
     }
 
-    pub async fn reprobe_engines(&self) -> EngineSet {
+    /// User request: return immediately if a job, installer or probe holds
+    /// the tools. Keep the permit on this future so cancellation releases it.
+    pub async fn reprobe_engines(&self) -> AppResult<EngineSet> {
+        let lock = self.tool_lock.try_write().map_err(|_| {
+            AppError::new(ErrorCode::InUse).with_messages(
+                "工具正在使用、安装、卸载或检测中，请稍后重试",
+                "Tools are in use or being installed, removed or checked. Try again shortly.",
+            )
+        })?;
+        Ok(self.reprobe_locked(&lock).await)
+    }
+
+    // Install/uninstall already own the write guard. Never acquire it twice.
+    async fn reprobe_locked(&self, _lock: &tokio::sync::RwLockWriteGuard<'_, ()>) -> EngineSet {
         let _guard = self.network.read().await;
         let e = probe_engines(&self.cfg).await;
         let (b, dyn_e) = probe_dynamic_and_backends(&self.cfg, self.offline()).await;
-        *self.engines.write().await = e.clone();
-        *self.backends.write().await = b;
-        *self.dynamic_engines.write().await = dyn_e;
+        // Cancellation during a probe or lock wait must leave all three
+        // caches intact. No yield between the first assignment and the event.
+        {
+            let mut engines = self.engines.write().await;
+            let mut backends = self.backends.write().await;
+            let mut dynamic = self.dynamic_engines.write().await;
+            *engines = e.clone();
+            *backends = b;
+            *dynamic = dyn_e;
+        }
         self.emit(Event::EnginesChanged);
         e
     }
@@ -358,4 +396,55 @@ pub fn volume_space(path: &std::path::Path) -> Option<(u64, u64)> {
         .filter(|d| canon.starts_with(d.mount_point()))
         .max_by_key(|d| d.mount_point().as_os_str().len())
         .map(|d| (d.total_space(), d.available_space()))
+}
+
+#[cfg(test)]
+mod reprobe_tests {
+    use super::*;
+    use tokio::time::{timeout, Duration};
+
+    #[tokio::test]
+    async fn reprobe_respects_tool_users_and_allows_the_installers_own_refresh() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = AppConfig {
+            mode: Mode::Server,
+            data_dir: tmp.path().join("data"),
+            public_dir: tmp.path().join("public"),
+            engine_dirs: vec![],
+            allowed_roots: vec![],
+            allow_private_downloads: false,
+            platform_label: "test".into(),
+            usage_optout_markers: vec![],
+        };
+        cfg.ensure_dirs().unwrap();
+        Db::open(&cfg.db_path())
+            .unwrap()
+            .with(|db| genome_storage::settings::set(db, "offline", &true))
+            .unwrap();
+        let app = App::start(cfg).await.unwrap();
+        let mut events = app.subscribe();
+        let busy = async || {
+            let err = timeout(Duration::from_secs(1), app.reprobe_engines())
+                .await
+                .expect("manual probe queued behind a tool user")
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::InUse);
+            assert!(err.detail.is_none());
+        };
+        let reader = app.tool_lock.read().await;
+        busy().await;
+        drop(reader);
+        let installer = app.tool_lock.write().await;
+        busy().await;
+        timeout(Duration::from_secs(60), app.reprobe_locked(&installer))
+            .await
+            .expect("nested tool lock");
+        busy().await;
+        drop(installer);
+        let changes = std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|e| matches!(e, Event::EnginesChanged))
+            .count();
+        assert_eq!(changes, 1);
+        app.stop().await;
+    }
 }

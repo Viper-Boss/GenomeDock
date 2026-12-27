@@ -161,8 +161,14 @@ pub(crate) fn session_token(req: &Request) -> Option<String> {
 }
 
 async fn security_headers(req: Request, next: Next) -> Response {
+    let api = req.uri().path().starts_with("/api/");
     let mut res = next.run(req).await;
     let h = res.headers_mut();
+    // API results and error bodies can include personal data. Static assets
+    // retain their own cache policy. This also covers auth failures and SSE.
+    if api {
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    }
     h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
     h.insert("x-frame-options", HeaderValue::from_static("DENY"));
     h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
@@ -182,15 +188,20 @@ pub fn router(state: ApiState) -> Router {
         .route("/account/sessions/{prefix}", delete(h::revoke_session))
         .route("/dashboard", get(h::dashboard))
         .route("/files", get(h::list_files))
+        .route("/files/search", post(h::search_files))
         .route("/files/register", post(h::register_files))
         .route("/files/{id}", get(h::file_detail))
         .route("/files/{id}/window", post(h::genome_window))
+        .route("/genome/coverage-options", get(h::coverage_options))
+        .route("/files/{id}/coverage-contigs", get(h::coverage_contigs))
+        .route("/files/{id}/coverage-gaps", post(h::coverage_gaps))
+        .route("/genome/year-review", post(h::year_review))
         .route("/files/{id}/vcf/query", post(h::query_vcf))
         .route("/files/{id}/check", post(h::check_file))
         .route("/files/{id}/registration", delete(h::remove_file))
         .route("/files/{id}/match", post(h::match_file))
         .route("/files/{id}/reference", put(h::bind_reference))
-        .route("/fs/browse", get(h::browse))
+        .route("/fs/browse", get(h::browse).post(h::browse_private))
         .route("/fs/discover", post(h::discover))
         .route("/frequencies", post(h::frequencies))
         .route("/recombination", post(h::recombination))
@@ -219,8 +230,16 @@ pub fn router(state: ApiState) -> Router {
         .route("/references/{id}", delete(h::delete_reference))
         .route("/references/{id}/versions", get(h::reference_versions))
         .route("/references/{id}/contigs", get(h::reference_contigs))
+        .route("/instrument/preview", post(h::preview_instrument))
+        .route(
+            "/archive/space",
+            post(h::archive_space).layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
+        )
         .route("/jobs", get(h::list_jobs).post(h::create_job))
+        .route("/jobs/lookup", post(h::lookup_job))
         .route("/jobs/{id}", get(h::get_job))
+        .route("/jobs/{id}/archive-path", post(h::archive_path))
+        .route("/jobs/{id}/archive-inspection", post(h::archive_inspection))
         .route("/jobs/{id}/events", get(h::job_events))
         .route("/jobs/{id}/cancel", post(h::cancel_job))
         .route("/jobs/{id}/retry", post(h::retry_job))

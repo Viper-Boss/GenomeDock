@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createRouter, createWebHistory } from 'vue-router'
-import { onUnauthorized } from './api/client'
+import { invalidateSession, onUnauthorized, requiresSignIn, resetDesktopConnection } from './api/client'
+import { isTauri } from './utils/desktop'
 import { useApp } from './stores/app'
 import { useLive } from './stores/live'
 
@@ -12,6 +13,7 @@ export const router = createRouter({
     { path: '/convert', component: () => import('./views/ConvertView.vue') },
     { path: '/references', component: () => import('./views/ReferencesView.vue') },
     { path: '/downloads', component: () => import('./views/DownloadsView.vue') },
+    { path: '/personal', component: () => import('./views/PersonalView.vue') },
     { path: '/jobs', component: () => import('./views/JobsView.vue') },
     { path: '/profiles', component: () => import('./views/ProfilesView.vue') },
     { path: '/kinship', component: () => import('./views/KinshipView.vue') },
@@ -22,6 +24,7 @@ export const router = createRouter({
     { path: '/tools', component: () => import('./views/ToolsView.vue') },
     { path: '/settings', component: () => import('./views/SettingsView.vue') },
     { path: '/sponsor', component: () => import('./views/SponsorView.vue') },
+    { path: '/local-service', component: () => import('./views/LocalServiceView.vue'), meta: { bare: true, public: true } },
     { path: '/login', component: () => import('./views/LoginView.vue'), meta: { bare: true, public: true } },
     { path: '/welcome', component: () => import('./views/OnboardingView.vue'), meta: { bare: true } },
     { path: '/:pathMatch(.*)*', redirect: '/' },
@@ -29,24 +32,59 @@ export const router = createRouter({
 })
 
 let loaded = false
-onUnauthorized(() => {
+let revision = 0
+function endSession() {
+  revision++
   loaded = false
-  if (router.currentRoute.value.path !== '/login') router.push('/login')
+  invalidateSession()
+  useLive().stopAll()
+  useApp().clearSession()
+  if (isTauri()) resetDesktopConnection()
+}
+
+function accessPage() {
+  return isTauri() ? '/local-service' : '/login'
+}
+
+function accessFailed() {
+  // On a second failed retry Vue Router can stay on the same public page
+  // without running its guard. Invalidate the partial desktop session now.
+  if (isTauri()) endSession()
+  return accessPage()
+}
+
+onUnauthorized(() => {
+  endSession()
+  const target = accessPage()
+  if (router.currentRoute.value.path !== target) void router.replace(target)
 })
 
 router.beforeEach(async (to) => {
   const app = useApp()
-  if (to.meta.public) return true
+  if (to.meta.public) {
+    if (to.path !== accessPage()) return accessPage()
+    endSession()
+    return true
+  }
+  if (requiresSignIn()) return accessPage()
+  const current = revision
   try {
     const a = app.auth ?? (await app.loadAuth())
-    if (!a?.authenticated) return '/login'
+    if (current !== revision) return false
+    if (!a?.authenticated || (isTauri() && a.mode !== 'desktop')) return accessFailed()
     if (!loaded) {
       await app.loadAfterLogin()
+      if (current !== revision) return false
+      if (!app.auth?.authenticated) return accessFailed()
       useLive().start()
       loaded = true
     }
   } catch {
-    // service unreachable: show the page, the offline banner explains it
+    if (current !== revision) return false
+    // An incomplete desktop startup must not skip the privacy setup wizard.
+    if (isTauri() || !app.auth?.authenticated) return accessFailed()
+    // Permit the current authenticated workspace to show its offline state.
+    useLive().start()
     return true
   }
   if (!app.onboardingDone && to.path !== '/welcome') return '/welcome'

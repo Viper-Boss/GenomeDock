@@ -26,7 +26,7 @@ fn verify_error() -> AppError {
     AppError::new(ErrorCode::EngineFailed)
         .with_messages("重新比对结果未通过完整性校验", "Realigned BAM failed integrity checks")
 }
-async fn aligner(app: &App) -> AppResult<EngineInfo> {
+pub(super) async fn aligner(app: &App) -> AppResult<EngineInfo> {
     let m = app.engines.read().await.minimap2.clone();
     if !m.ok || m.version.as_deref() != Some("2.31-r1302") {
         return Err(AppError::new(ErrorCode::EngineNotFound).with_detail("Minimap2 2.31-r1302"));
@@ -178,7 +178,7 @@ async fn recover(
 
 // Check minimap2's dictionary in order before adding the verified target M5s.
 // Use only fixed filenames in @PG. Never pass sample metadata as a CLI argument.
-fn target_header(dir: &Path, h: &SamHeader, dst: &Reference, source: &SamHeader) -> AppResult<()> {
+fn target_header(dir: &Path, h: &SamHeader, dst: &Reference, source: Option<&SamHeader>) -> AppResult<()> {
     let dict = fs::read_to_string(dst.path.with_extension("dict"))?;
     let expected = SamHeader::parse(&dict);
     if h.sort_order.as_deref() != Some("coordinate")
@@ -195,7 +195,7 @@ fn target_header(dir: &Path, h: &SamHeader, dst: &Reference, source: &SamHeader)
     for row in dict.lines().skip(1) {
         writeln!(header, "{row}")?;
     }
-    if let Some(rg) = source.read_groups.first() {
+    if let Some(rg) = source.and_then(|h| h.read_groups.first()) {
         write!(header, "@RG\tID:gd")?;
         if let Some(name) = &rg.sample {
             if name.chars().any(char::is_control) {
@@ -205,10 +205,11 @@ fn target_header(dir: &Path, h: &SamHeader, dst: &Reference, source: &SamHeader)
         }
         writeln!(header)?;
     }
-    writeln!(
-        header,
-        "@PG\tID:minimap2\tPN:minimap2\tVN:2.31-r1302\tCL:minimap2 -ax sr --secondary=no"
-    )?;
+    write!(header, "@PG\tID:minimap2\tPN:minimap2\tVN:2.31-r1302")?;
+    if source.is_some() {
+        write!(header, "\tCL:minimap2 -ax sr --secondary=no")?;
+    }
+    writeln!(header)?;
     header.flush()?;
     Ok(())
 }
@@ -279,6 +280,62 @@ impl Alignment<'_> {
             .await?;
         Ok(())
     }
+}
+
+// Accept only normalized FASTQ in the caller's private scratch directory.
+// The alignment, memory budget and target dictionary checks are shared with
+// cross-reference realignment. A raw input has no source header or read group.
+pub(super) async fn align_reads(ctx: &Ctx, dir: &Path, dst: &Reference, paired: bool, plan: Plan) -> FResult<()> {
+    let tools = ctx.app.tools().await?;
+    let mm = aligner(&ctx.app).await?;
+    let work = Alignment {
+        ctx,
+        tools: &tools,
+        dir,
+        mm: &mm,
+        paired,
+        has_rg: false,
+        plan,
+    };
+    let sorted = dir.join("sorted.bam");
+    work.map(false, &sorted, "Minimap2 · FASTQ → BAM").await?;
+    ctx.check_cancel()?;
+    let hdr = crate::files::read_header(&ctx.app, &sorted).await?;
+    target_header(dir, &hdr, dst, None)?;
+    Ok(())
+}
+
+pub(super) async fn check_reads(
+    ctx: &Ctx,
+    path: &Path,
+    dst: &Reference,
+    n: u64,
+    paired: bool,
+    plan: Plan,
+) -> FResult<u64> {
+    let tools = ctx.app.tools().await?;
+    let hdr = crate::files::read_header(&ctx.app, path).await?;
+    check_source(&hdr, dst)?;
+    let counts = Quality::measure(ctx, &tools, path, Some(&dst.path), plan.threads).await?;
+    if hdr.sort_order.as_deref() != Some("coordinate")
+        || hdr.sequences.len() != dst.rows.len()
+        || hdr.sequences.iter().any(|s| s.uri.is_some())
+        || !hdr.read_groups.is_empty()
+        || hdr.programs.iter().any(|program| program.command_line.is_some())
+        || counts.primary != n
+        || counts.paired != if paired { n } else { 0 }
+    {
+        return Err(verify_error().into());
+    }
+    if counts.mapped == 0 {
+        return Err(AppError::new(ErrorCode::ReferenceMismatch)
+            .with_messages(
+                "没有读段比对到所选参考，请核对参考或使用原样归档",
+                "No reads mapped to the selected reference. Check the reference or use a ZIP archive.",
+            )
+            .into());
+    }
+    Ok(counts.mapped)
 }
 
 pub(crate) async fn execute(ctx: &Ctx, input: PathBuf) -> FResult<Value> {
@@ -363,7 +420,7 @@ pub(crate) async fn execute(ctx: &Ctx, input: PathBuf) -> FResult<Value> {
     };
     ctx.check_cancel()?;
     let hdr = crate::files::read_header(app, &sorted).await?;
-    target_header(p, &hdr, &dst, &h)?;
+    target_header(p, &hdr, &dst, Some(&h))?;
     let bam = p.join("result.bam");
     let csi = p.join("result.bam.csi");
     run(

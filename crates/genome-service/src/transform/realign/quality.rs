@@ -3,6 +3,33 @@
 //! Duplicate and vendor QC flags are not restored; never compare their rates.
 use super::*;
 
+// HTSlib on Windows can truncate a multibyte absolute reference path when
+// loading its FAI for CRAM decoding. Only use relative names for the two
+// fixed files inside the raw-read encoder's private working directory.
+#[cfg(windows)]
+fn read_pack_flagstat(
+    tools: &Tools,
+    input: &Path,
+    reference: Option<&Path>,
+    threads: u32,
+) -> AppResult<Vec<ToolCommand>> {
+    let dir = input.parent().ok_or_else(verify_error)?;
+    let cram = Path::new("result.cram");
+    let fasta = Path::new("target_reference_id.fa");
+    if !tools.samtools.is_absolute()
+        || !dir.is_absolute()
+        || input != dir.join(cram)
+        || reference != Some(dir.join(fasta).as_path())
+    {
+        return Err(verify_error());
+    }
+    Ok(tools
+        .flagstat(cram, Some(fasta), threads)
+        .into_iter()
+        .map(|cmd| cmd.current_dir(dir))
+        .collect())
+}
+
 #[derive(Debug, serde::Serialize)]
 pub(super) struct Quality {
     pub primary: u64,
@@ -53,16 +80,42 @@ impl Quality {
             "QC · after"
         };
         ctx.check_cancel()?;
-        let res = ctx
-            .run_tools(
-                tools.flagstat(input, reference, threads),
-                stage,
-                Some(input.into()),
-                vec![],
-            )
-            .await?;
+        #[cfg(not(windows))]
+        let pipeline = tools.flagstat(input, reference, threads);
+        #[cfg(windows)]
+        let pipeline = if ctx.job.kind == JobKind::ReadsCram {
+            read_pack_flagstat(tools, input, reference, threads)?
+        } else {
+            tools.flagstat(input, reference, threads)
+        };
+        let res = ctx.run_tools(pipeline, stage, Some(input.into()), vec![]).await?;
         Ok(Self::parse(&res.stdout_text())?)
     }
+}
+#[cfg(windows)]
+#[test]
+fn windows_sample_qc_uses_only_fixed_names_in_its_private_folder() {
+    let mut tools = Tools {
+        samtools: "C:/tools/samtools.exe".into(),
+        bgzip: None,
+        tabix: None,
+        ref_cache: "C:/tools/local-cache".into(),
+    };
+    let root = PathBuf::from("C:/").join("临".repeat(145)).join(".reads-part-abcdef");
+    let input = root.join("result.cram");
+    let fasta = root.join("target_reference_id.fa");
+    let commands = read_pack_flagstat(&tools, &input, Some(&fasta), 1).unwrap();
+    assert_eq!(commands.len(), 2);
+    assert!(commands
+        .iter()
+        .all(|c| c.cwd.as_ref() == Some(&root) && c.program.is_absolute()));
+    assert_eq!(commands[0].args.last().unwrap(), "result.cram");
+    assert!(commands[0].args.iter().any(|arg| arg == "target_reference_id.fa"));
+    assert!(commands[0].envs.iter().any(|(key, _)| key == "REF_PATH"));
+    assert!(read_pack_flagstat(&tools, &input, Some(Path::new("D:/target_reference_id.fa")), 1).is_err());
+    assert!(read_pack_flagstat(&tools, &root.join("other.cram"), Some(&fasta), 1).is_err());
+    tools.samtools = "samtools.exe".into();
+    assert!(read_pack_flagstat(&tools, &input, Some(&fasta), 1).is_err());
 }
 #[test]
 fn qc_includes_failed_and_rejects_missing_counts() {

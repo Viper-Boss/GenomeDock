@@ -8,6 +8,7 @@ import FileDrawer from '../components/FileDrawer.vue'
 import FormatTag from '../components/FormatTag.vue'
 import PathPicker from '../components/PathPicker.vue'
 import { api } from '../api/client'
+import { searchError, useFileSearch } from '../api/fileSearch'
 import type { FileRecord } from '../api/types'
 import { useApp } from '../stores/app'
 import { useLive } from '../stores/live'
@@ -29,30 +30,36 @@ const format = ref('')
 const refFilter = ref('')
 const sort = ref('created')
 const loading = ref(true)
+const listFailed = ref(false)
 const selected = ref<string | null>((route.query.open as string) || null)
 const picking = ref(route.query.import === '1')
 
-let revision=0
+const beginSearch = useFileSearch(search)
 async function load() {
-  const current=++revision
+  const { list, signal } = beginSearch()
   loading.value = true
-  const q = new URLSearchParams({ page: String(page.value), page_size: String(pageSize), sort: sort.value })
-  if (search.value.trim()) q.set('search', search.value.trim())
-  if (format.value) q.set('format', format.value)
-  if (refFilter.value) q.set('reference', refFilter.value)
+  listFailed.value = false
   try {
-    const r = await api.get<{ items: FileRecord[]; total: number }>(`/api/v1/files?${q}`)
-    if(current!==revision)return
+    const r = await list({ page: page.value, page_size: pageSize, sort: sort.value,
+      format: format.value || undefined, reference: refFilter.value || undefined })
+    if (signal.aborted) return
     items.value = r.items
     total.value = r.total
-  } catch (e) {
-    if(current===revision)app.fail(e)
+  } catch {
+    if (!signal.aborted) {
+      listFailed.value = true
+      items.value = []
+      total.value = 0
+    }
   } finally {
-    if(current===revision)loading.value = false
+    if (!signal.aborted) loading.value = false
   }
 }
 onMounted(load)
 watch(search, (_,__,cleanup) => {
+  items.value = []
+  total.value = 0
+  loading.value = true
   const timer = window.setTimeout(() => {
     if(page.value===1) load()
     else page.value=1
@@ -68,19 +75,55 @@ watch(() => live.filesTick, load)
 watch(()=>route.query.import,v=>{picking.value=v==='1'})
 watch(() => route.query.open, (v) => v && (selected.value = v as string))
 
+// Only display counts and known categories. Backend messages and even
+// redacted paths may include identifying filenames or private tool output.
+function registrationFailures(errors: { error?: { code?: string } }[]) {
+  const en = locale.value === 'en'
+  const counts = new Map<string, number>()
+  for (const item of errors) {
+    let kind: string
+    switch (item?.error?.code) {
+      case 'NOT_FOUND':
+        kind = en ? 'Not found' : '未找到文件'
+        break
+      case 'PATH_FORBIDDEN':
+      case 'FORBIDDEN':
+      case 'UNAUTHORIZED':
+        kind = en ? 'Access denied' : '目录或访问权限受限'
+        break
+      case 'FORMAT_UNSUPPORTED':
+      case 'INVALID_INPUT':
+        kind = en ? 'Invalid input or format' : '输入或格式不支持'
+        break
+      case 'ENGINE_NOT_FOUND':
+      case 'ENGINE_FAILED':
+        kind = en ? 'Reader unavailable or failed' : '读取工具缺失或运行失败'
+        break
+      case 'CONFLICT':
+        kind = en ? 'Registration conflict' : '登记冲突'
+        break
+      default:
+        kind = en ? 'Other' : '其他'
+    }
+    counts.set(kind, (counts.get(kind) ?? 0) + 1)
+  }
+  const groups = [...counts].map(([label, n]) => label + ' ' + n)
+  const title = en ? 'Failed registrations' : '登记失败'
+  app.toast([title + ' ' + errors.length, ...groups].join(' · '), 'err')
+}
+
 async function register(paths: string[]) {
   if (!paths.length) return
   try {
-    const r = await api.post<{ registered: FileRecord[]; errors: { path: string; error: any }[] }>('/api/v1/files/register', { paths })
+    const r = await api.post<{ registered: FileRecord[]; errors: { error?: { code?: string } }[] }>('/api/v1/files/register', { paths })
     if (r.registered.length) app.toast(t('files.registered', { n: r.registered.length }), 'ok')
-    for (const e of r.errors) {
-      const msg = locale.value === 'en' ? e.error.message_en : e.error.message_zh
-      app.toast(`${e.path}: ${msg}${e.error.detail ? ` (${e.error.detail})` : ''}`, 'err')
-    }
+    if (r.errors.length) registrationFailures(r.errors)
     if (r.registered.length === 1) selected.value = r.registered[0].id
     load()
-  } catch (e) {
-    app.fail(e)
+  } catch {
+    app.toast(locale.value === 'en'
+      ? 'Registration could not be confirmed. Refresh the library before retrying.'
+      : '无法确认登记结果。请先刷新文件库，再重试。', 'err')
   }
 }
 const filtering = computed(()=>!!(search.value.trim() || format.value || refFilter.value))
@@ -102,11 +145,12 @@ function closePicker() {
     <div class="page-head">
       <div><h1>{{ t('files.title') }}</h1><p>{{ t('files.subtitle') }}</p></div>
       <span class="spacer" />
+      <router-link class="btn" to="/personal">{{ t('nav.delivery') }}</router-link>
       <button class="btn primary" @click="picking = true"><Plus :size="16" />{{ t('files.import') }}</button>
     </div>
 
     <div class="card toolbar">
-      <div class="searchbox"><Search :size="16" class="faint" /><input v-model="search" type="search" :aria-label="t('common.search')" class="input" :placeholder="t('common.search')" /></div>
+      <div class="searchbox"><Search :size="16" class="faint" /><input v-model="search" type="search" autocomplete="off" spellcheck="false" :aria-label="t('common.search')" class="input" :placeholder="t('common.search')" /></div>
       <select v-model="format" :aria-label="t('files.filterFormat')" class="select">
         <option value="">{{ t('files.filterFormat') }}</option>
         <option v-for="f in ['cram', 'bam', 'sam', 'vcf', 'vcf_gz', 'bcf', 'fastq', 'fastq_gz', 'fasta', 'fasta_gz']" :key="f" :value="f">{{ f.replace('_gz', '.gz').toUpperCase() }}</option>
@@ -127,6 +171,7 @@ function closePicker() {
     <div class="layout" :class="{ withDrawer: !!selected }">
       <section class="card" style="padding: 0">
         <div v-if="loading && !items.length" class="skeleton" style="height: 200px; margin: 16px" />
+        <div v-else-if="listFailed" class="empty" role="alert">{{ searchError(locale) }}</div>
         <div v-else-if="!items.length && filtering" class="empty">
           <Search :size="32" class="icon"/>{{locale==='en'?'No files match the filters':'没有符合筛选条件的文件'}}
           <button class="btn" @click="clearFilters">{{locale==='en'?'Clear filters':'清空筛选'}}</button>

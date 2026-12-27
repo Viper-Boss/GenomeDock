@@ -37,10 +37,18 @@ function cycleTheme() {
   app.setTheme(next)
 }
 const user = computed(() => (app.auth?.mode === 'server' ? app.auth?.username || 'admin' : t('top.thisDevice')))
+const signingOut = ref(false)
 async function logout() {
-  await api.post('/api/v1/auth/logout').catch(() => {})
-  await app.loadAuth()
-  router.push('/login')
+  if (signingOut.value) return
+  signingOut.value = true
+  try {
+    await api.post('/api/v1/auth/logout')
+    await router.replace('/login')
+  } catch {
+    app.toast(locale.value === 'en' ? 'Could not confirm sign-out. Reconnect and try again.' : '退出状态未确认，请连接服务后重试。', 'err')
+  } finally {
+    signingOut.value = false
+  }
 }
 </script>
 
@@ -81,6 +89,7 @@ async function logout() {
         v-if="app.auth?.mode === 'server'"
         class="btn ghost sm icon-only"
         :title="t('top.logout')"
+        :disabled="signingOut"
         @click="logout"
       >
         <LogOut :size="16" />

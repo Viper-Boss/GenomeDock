@@ -7,6 +7,23 @@ import type { DownloadsView, Job, MonitorSample, UsageStatus } from '../api/type
 import { useApp } from './app'
 
 const MAX_SAMPLES = 120
+const terminal = new Set(['completed', 'cancelled', 'failed', 'interrupted'])
+
+// SSE and REST can arrive in either order. A terminal job ID cannot be
+// reused, but its report and checkpoint metadata can be updated.
+export function latestJob(snapshot: Job, event?: Job) {
+  if (!event || snapshot.id !== event.id) return snapshot
+  if (terminal.has(snapshot.state)) {
+    if (snapshot.state !== event.state) return snapshot
+    if (snapshot.result?.checkpoint?.cleaned && !event.result?.checkpoint?.cleaned) return snapshot
+    if (!snapshot.params?.checkpoint_id && event.params?.checkpoint_id) return snapshot
+  }
+  if (snapshot.stage === 'publishing' && !terminal.has(event.state)) return snapshot
+  if (['cancel_requested', 'cancelling'].includes(snapshot.state) &&
+      !terminal.has(event.state) && event.state !== 'cancelling') return snapshot
+  if (snapshot.state === 'verifying' && event.state === 'running') return snapshot
+  return event
+}
 
 export const useLive = defineStore('live', () => {
   const connected = ref(true)
@@ -22,15 +39,27 @@ export const useLive = defineStore('live', () => {
   let stop: (() => void) | null = null
   let idleTimer: number | undefined
 
+  let generation = 0
+  const reconnectTick = ref(0)
+  function updateJob(job: Job) {
+    const old = jobs.value[job.id]
+    const newer = old ? latestJob(old, job) : job
+    if (newer === old) return
+    jobs.value[job.id] = newer
+    jobTick.value++
+  }
+
   function start() {
     if (stop) return
     const app = useApp()
+    const current = ++generation
+    let reconnecting = false
     stop = subscribeEvents(
       (e) => {
+        if (current !== generation) return
         switch (e.type) {
           case 'job_updated':
-            jobs.value[e.data.id] = e.data
-            jobTick.value++
+            updateJob(e.data)
             break
           case 'files_changed':
             filesTick.value++
@@ -65,14 +94,39 @@ export const useLive = defineStore('live', () => {
             break
         }
       },
-      (c) => (connected.value = c),
+      (c) => {
+        if (current !== generation) return
+        connected.value = c
+        if (!c) reconnecting = true
+        else if (reconnecting) {
+          reconnecting = false
+          // The event stream carries no replay cursor. Refresh authoritative
+          // snapshots after a disconnect instead of trusting stale progress.
+          for (const [id, job] of Object.entries(jobs.value)) {
+            if (!terminal.has(job.state)) delete jobs.value[id]
+          }
+          reconnectTick.value++
+          filesTick.value++
+          refsTick.value++
+          workflowsTick.value++
+          enginesTick.value++
+        }
+      },
     )
   }
 
   function stopAll() {
+    generation++
     stop?.()
     stop = null
+    connected.value = false
+    jobs.value = {}
+    downloads.value = null
+    window.clearTimeout(idleTimer)
+    idleTimer = undefined
+    samples.value = []
+    monitorActive.value = false
   }
 
-  return { connected, jobs, jobTick, filesTick, refsTick, enginesTick, workflowsTick, samples, monitorActive, downloads, start, stopAll }
+  return { connected, reconnectTick, jobs, updateJob, jobTick, filesTick, refsTick, enginesTick, workflowsTick, samples, monitorActive, downloads, start, stopAll }
 })

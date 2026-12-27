@@ -7,7 +7,8 @@ import { FolderOpen, RefreshCw } from 'lucide-vue-next'
 import PathPicker from '../components/PathPicker.vue'
 import UsagePanel from '../components/UsagePanel.vue'
 import { api, errorText } from '../api/client'
-import type { EngineSet, PerformanceSettings, StorageSettings } from '../api/types'
+import type { PerformanceSettings, StorageSettings } from '../api/types'
+import { minimapVersion, useAlignmentEngines } from '../utils/alignmentEngines'
 import { useApp, type Theme } from '../stores/app'
 import { setLocale } from '../i18n'
 import { dateTime } from '../utils/format'
@@ -24,7 +25,7 @@ watch(() => route.query.tab, (v) => v && (tab.value = v as string))
 
 const storage = ref<StorageSettings | null>(null)
 const perf = ref<PerformanceSettings | null>(null)
-const engines = ref<EngineSet | null>(null)
+const { engines, loading: checkingEngines, failed: engineError, mismatch, status: toolStatus, guidance, reprobe } = useAlignmentEngines(() => tab.value === 'engines')
 const onboarding = ref<any>(null)
 const sessions = ref<any[]>([])
 const pw = ref({ old: '', new1: '', new2: '' })
@@ -33,10 +34,9 @@ const picking = ref<'output' | 'temp' | 'public' | null>(null)
 
 onMounted(async () => {
   try {
-    ;[storage.value, perf.value, engines.value, onboarding.value] = await Promise.all([
+    ;[storage.value, perf.value, onboarding.value] = await Promise.all([
       api.get<StorageSettings>('/api/v1/settings/storage'),
       api.get<PerformanceSettings>('/api/v1/settings/performance'),
-      api.get<EngineSet>('/api/v1/engines'),
       api.get('/api/v1/onboarding'),
     ])
     if (app.auth?.mode === 'server') sessions.value = await api.get('/api/v1/account/sessions')
@@ -49,13 +49,6 @@ async function save(key: string, value: unknown) {
   try {
     await api.put(`/api/v1/settings/${key}`, value)
     app.toast(t('common.saved'), 'ok')
-  } catch (e) {
-    app.fail(e)
-  }
-}
-async function reprobe() {
-  try {
-    engines.value = await api.post<EngineSet>('/api/v1/engines/reprobe')
   } catch (e) {
     app.fail(e)
   }
@@ -83,7 +76,10 @@ const lowWaterGb = computed({
   get: () => (storage.value ? +(storage.value.low_water_bytes / 1024 ** 3).toFixed(1) : 0),
   set: (v: number) => storage.value && (storage.value.low_water_bytes = Math.round(v * 1024 ** 3)),
 })
-const engineList = computed(() => (engines.value ? [engines.value.bcftools, engines.value.samtools, ...(engines.value.minimap2 ? [engines.value.minimap2] : []), engines.value.bgzip, engines.value.tabix, engines.value.aria2c] : []))
+const engineList = computed(() => {
+  const e = engines.value
+  return e ? [e.bcftools, e.samtools, e.minimap2, e.bgzip, e.tabix, e.aria2c].filter(item => !!item) : []
+})
 async function setLang(l: 'zh-CN' | 'en') {
   setLocale(l)
   await api.put('/api/v1/settings/general', { language: l, theme: app.theme }).catch(() => {})
@@ -145,20 +141,35 @@ async function setLang(l: 'zh-CN' | 'en') {
     </section>
 
     <section v-else-if="tab === 'engines'" class="card stack">
-      <div class="table-wrap">
+      <div class="row wrap engine-summary">
+        <div>
+          <b>{{ locale === 'en' ? 'FASTQ to CRAM and realignment' : 'FASTQ 参考压缩与重新比对' }}</b>
+          <div class="small muted">Minimap2 {{ minimapVersion }} + samtools</div>
+          <div id="engine-status" :role="engineError ? 'alert' : 'status'">{{ toolStatus }}</div>
+        </div>
+        <button type="button" class="btn engine-check" :aria-disabled="checkingEngines" aria-describedby="engine-status"
+          data-test="settings-reprobe" @click="!checkingEngines && reprobe()">
+          <RefreshCw :size="15" aria-hidden="true" />{{ t('settings.reprobe') }}
+        </button>
+      </div>
+      <small v-if="guidance" class="notice">{{ guidance }}</small>
+      <div v-if="engines" class="table-wrap engine-table" tabindex="0" role="region" :aria-label="t('settings.engines')">
         <table class="table">
           <thead><tr><th>{{ t('settings.engine') }}</th><th>{{ t('settings.version') }}</th><th>{{ t('settings.sourceKind') }}</th><th>{{ t('common.status') }}</th></tr></thead>
           <tbody>
             <tr v-for="e in engineList" :key="e.name">
               <td><b>{{ e.name }}</b> <span class="small faint">{{ e.detail ?? '' }}</span></td>
               <td class="num">{{ e.version ?? '—' }}</td>
-              <td>{{ t('settings.' + (e.source === 'bundled' ? 'srcBundled' : e.source === 'override' ? 'srcOverride' : 'srcSystem')) }}</td>
-              <td><span class="tag" :class="e.ok ? 'ok' : 'err'">{{ e.ok ? t('onboard.ready') : t('onboard.missing') }}</span></td>
+              <td v-if="e.source === 'managed'">{{ locale === 'en' ? 'Managed' : '托管' }}</td>
+              <td v-else>{{ t('settings.' + (e.source === 'bundled' ? 'srcBundled' : e.source === 'override' ? 'srcOverride' : 'srcSystem')) }}</td>
+              <td>
+                <span v-if="e.name === 'minimap2' && mismatch" class="tag warn">{{ locale === 'en' ? 'Version mismatch' : '版本不符' }}</span>
+                <span v-else class="tag" :class="e.ok ? 'ok' : 'err'">{{ e.ok ? t('onboard.ready') : t('onboard.missing') }}</span>
+              </td>
             </tr>
           </tbody>
         </table>
       </div>
-      <div class="row"><span class="spacer" /><button class="btn" @click="reprobe"><RefreshCw :size="15" />{{ t('settings.reprobe') }}</button></div>
     </section>
 
     <section v-else-if="tab === 'privacy'" class="card narrow">
@@ -198,4 +209,13 @@ async function setLang(l: 'zh-CN' | 'en') {
 
 <style scoped>
 .narrow { max-width: 760px; }
+.engine-summary { justify-content: space-between; }
+.engine-check[aria-disabled="true"] { cursor: progress; color: var(--text-2); background: var(--card-2); }
+@media (max-width: 540px) {
+  .engine-check { width: 100%; }
+  .engine-table :is(th, td) { padding-inline: 4px; overflow-wrap: normal; }
+  .engine-table :is(th, td):first-child { padding-left: 0; }
+  .engine-table :is(th, td):last-child { padding-right: 0; }
+  .engine-table .tag { white-space: normal; height: auto; min-height: 22px; padding: 2px 5px; }
+}
 </style>

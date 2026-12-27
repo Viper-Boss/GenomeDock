@@ -1,0 +1,616 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Node 22+, same GD_QA_* settings as personal-workspace.mjs. Synthetic, offline, no real files.
+import assert from 'node:assert/strict'
+import { copyFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { basename, join, resolve } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { capture } from './archive-checks.mjs'
+import { connect, digest, freshWorkspace, run, workspace } from './local-session.mjs'
+import { fixtures } from './read-fixtures.mjs'
+import { zipEntries } from './zip-entries.mjs'
+
+let stage = 'environment'
+const shots = process.env.GD_QA_SHOTS ? resolve(process.env.GD_QA_SHOTS) : null
+const marker = 'delivery-canary'
+const badHash = 'fd'.repeat(32)
+const filename = marker + '-SHA256SUMS.txt'
+
+async function scenario(session, language, width) {
+  const step = (name) => {
+    stage = language + ' ' + name
+  }
+  const { pub, root } = session
+  const { ctx, base, api, completed, externalRequests } = await connect(session, {}, step, language)
+  // Exercise the system-theme setting without altering the ledger between captures.
+  if (shots) await api('/settings/general', { language, theme: 'system' }, 'PUT')
+  step('synthetic registration')
+  const { groups } = fixtures(pub)
+  const inputs = groups.flatMap((group) => group.inputs.map((f) => f.path))
+  const ambiguous = 'Demo-Shared.fastq'
+  const unselected = 'Demo-Extra.fastq'
+  const paths = [...inputs]
+  for (const [dir, name] of [
+    ['a', ambiguous],
+    ['b', ambiguous],
+    ['c', unselected],
+  ]) {
+    const folder = join(pub, marker + '-' + dir)
+    mkdirSync(folder)
+    const path = join(folder, name)
+    copyFileSync(inputs[0], path)
+    paths.push(path)
+  }
+  const original = paths.map(digest)
+  const mates = groups.find((g) => g.paired).inputs
+  const outputName = basename(mates[0].path).replace(/\.(?:fq|fastq)(?:\.gz)?$/i, '') + '.reads.zip'
+  const { registered } = await api('/files/register', { paths })
+  assert.equal(registered.length, paths.length)
+  const records = new Map(registered.map((file) => [file.id, file]))
+  const jobsURL = base + '/api/v1/jobs'
+  const jobs = () => api('/jobs?group=all')
+  assert.equal((await jobs()).total, 0)
+
+  // Registration above is local fixture setup. Start watching before opening the product UI.
+  const privateNames = [basename(root), marker, outputName, ...paths.map((p) => basename(p))]
+  const privateWords = [...privateNames, badHash, ...original].map((s) => s.toLowerCase())
+  const sensitive = (value) => {
+    const text = String(value).toLowerCase()
+    return privateWords.some((word) => text.includes(word))
+  }
+  const page = await ctx.newPage()
+  page.setDefaultTimeout(15000)
+  await page.setViewportSize({ width, height: 960 })
+  if (shots) await page.emulateMedia({ colorScheme: 'light' })
+  const panel = page.locator('.delivery')
+  const choices = panel.locator('.choice input')
+  const by = (id) => panel.locator('[data-test=delivery-' + id + ']')
+  const ledger = by('ledger')
+  const details = ledger
+    .locator('details')
+    .filter({ has: page.locator('[data-test=delivery-manifest-file]') })
+  const text = details.locator('textarea')
+  const posted = []
+  let confirmZip = false
+  let errors = 0
+  page.on('pageerror', () => errors++)
+  page.on('download', () => errors++)
+  page.on('console', (msg) => {
+    if (sensitive(msg.text())) errors++
+  })
+  page.on('request', (req) => {
+    let body = req.postData() ?? ''
+    if (req.url() === jobsURL && req.method() === 'POST') {
+      posted.push(req.postDataJSON())
+      // A single explicit ZIP submission pins the reviewed local destination.
+      // Check the exact request below. No other field or request may carry this path.
+      if (confirmZip) {
+        confirmZip = false
+        body = body.replace('"output_dir":' + JSON.stringify(pub), '"output_dir":null')
+      }
+    }
+    if (sensitive(decodeURIComponent(req.url())) || sensitive(body)) errors++
+    if (req.url().endsWith('/archive-path')) errors++
+  })
+  page.on('response', (res) => {
+    if (res.url().startsWith(jobsURL) && !res.headers()['cache-control']?.includes('no-store')) errors++
+  })
+  const privacy = async () => {
+    const state = await page.evaluate(async () => ({
+      url: location.href,
+      history: history.state,
+      session: { ...sessionStorage },
+      local: { ...localStorage },
+      databases: await indexedDB.databases(),
+      cache: await caches.keys(),
+    }))
+    assert(!sensitive(JSON.stringify(state)))
+    assert.equal(state.databases.length, 0)
+    assert.equal(state.cache.length, 0)
+    assert(!sensitive(JSON.stringify(await ctx.cookies())))
+    assert.equal(errors, 0)
+    assert.equal(externalRequests(), 0)
+  }
+  const fit = async () => {
+    assert(
+      await panel.evaluate(
+        (el) =>
+          el.scrollWidth <= el.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1,
+      ),
+    )
+  }
+  const stable = async (screenWidth, scheme) => {
+    const actual = await ledger.evaluate(async (node) => {
+      await document.fonts.ready
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      return [innerWidth, getComputedStyle(node).colorScheme]
+    })
+    assert.deepEqual(actual, [screenWidth, scheme])
+    await fit()
+  }
+  const saveLedger = async (label, screenWidth, scheme) => {
+    step('capture ' + label + ' ' + screenWidth + 'px ' + scheme)
+    await stable(screenWidth, scheme)
+    const content = await ledger.innerText()
+    assert(![basename(root), marker, ...paths, ...original, badHash].some((s) => content.includes(s)))
+    assert(!/[a-z]:[\\/]|\\\\|(?:^|\s)\/[a-z_]|[a-f0-9]{64}/i.test(content))
+    assert.equal(await text.count(), 0) // file imports only, never capture pasted text
+    assert.equal(await by('manifest-file').inputValue(), '')
+    const suffix = scheme === 'dark' ? '-dark' : ''
+    const file = 'delivery-' + label + '-' + language + '-' + screenWidth + suffix + '.png'
+    writeFileSync(join(shots, file), await capture(ledger), { flag: 'wx' })
+  }
+  const shot = async (label) => {
+    if (!shots) return
+    mkdirSync(shots, { recursive: true })
+    await saveLedger(label, width, 'light')
+    const initial = page.viewportSize()
+    try {
+      if (width !== 1280) {
+        await page.setViewportSize({ ...initial, width: 1280 })
+        await saveLedger(label, 1280, 'light')
+      }
+      await page.emulateMedia({ colorScheme: 'dark' })
+      await saveLedger(label, 1280, 'dark')
+    } finally {
+      await page.emulateMedia({ colorScheme: 'light' })
+      if (width !== 1280) await page.setViewportSize(initial)
+      await stable(width, 'light')
+    }
+  }
+  const summary = async (total, ready, matched = 0, mismatch = 0) => {
+    const selector =
+      '[data-test=delivery-summary]' +
+      Object.entries({ total, ready, matched, mismatch })
+        .map(([key, n]) => '[data-' + key + '="' + n + '"]')
+        .join('')
+    await panel.locator(selector).waitFor()
+    await fit()
+  }
+  const status = (name) => panel.locator('[data-test=delivery-state][data-status=' + name + ']').waitFor()
+  const review = async () => {
+    await panel.locator('.scope .primary').click()
+    const toggle = details.locator('summary').first()
+    await toggle.waitFor()
+    if (!(await details.evaluate((el) => el.open))) await toggle.click()
+    await text.waitFor()
+  }
+  const load = (lines) =>
+    by('manifest-file').setInputFiles({
+      name: filename,
+      mimeType: 'text/plain',
+      buffer: Buffer.from('\ufeff' + lines.join('\r\n') + '\r\n'),
+    })
+  const submit = async (before, preview = false) => {
+    await by('review').click()
+    await by('confirm').waitFor()
+    assert(!(await by('confirm').isChecked()))
+    assert(!(await by('start').isVisible()) || (await by('start').isDisabled()))
+    assert.deepEqual(
+      await ledger.locator('ol li bdi').allTextContents(),
+      group.slice(before === 3 ? 2 : 0).map((file) => file.display_name),
+    )
+    await fit()
+    if (preview) await shot('review')
+    step('explicit confirmation after ' + before + ' jobs')
+    await by('confirm').check()
+    assert.equal(posted.length, before)
+    assert.equal((await jobs()).total, before)
+    await by('start').click()
+  }
+
+  step('open delivery and choose same-name files')
+  await page.goto(base + '/personal', { waitUntil: 'domcontentloaded' })
+  await choices.nth(paths.length - 1).waitFor()
+  assert.equal(await choices.count(), records.size)
+  assert.match(await panel.locator('h2').first().innerText(), language === 'en' ? /Delivery/i : /验收/)
+  const order = await choices.evaluateAll((nodes) => nodes.map((n) => n.value))
+  assert.deepEqual(new Set(order), new Set(records.keys()))
+  const group = order.map((id) => records.get(id)).filter((f) => inputs.includes(f.path))
+  assert.equal(group.length, 3)
+  // Fixture order defines R1/R2. Registration, UI and manifest order can differ.
+  const [r1, r2] = mates.map((input) => group.find((f) => f.path === input.path))
+  assert(r1 && r2 && r1.id !== r2.id)
+  const choicesPanel = panel.locator('[data-test=archive-options]')
+  await choicesPanel.waitFor()
+  assert.equal(await by('instrument').getAttribute('href'), '/convert?kind=instrument_zip')
+  assert.equal(await by('reads').getAttribute('href'), '/convert?kind=reads_pack')
+  await fit()
+  const packPair = by('pack-pair')
+  const select = async (target) => {
+    // Select in reverse to distinguish displayed order from click order.
+    for (let i = order.length - 1; i >= 0; i--) await choices.nth(i).setChecked(target(records.get(order[i])))
+    await review()
+  }
+  await select((f) => f.display_name !== unselected)
+  assert.equal(await choicesPanel.count(), 0)
+  const [a, b, c] = group
+  const sum = (f) => original[paths.indexOf(f.path)]
+  const line = (f, hash = sum(f)) => hash + '  ' + f.display_name
+  const correct = [line(c), line(b), sum(a).toUpperCase() + ' *' + a.display_name]
+  step('reject unsafe, ambiguous, duplicate, invalid, conflicting and unselected lines')
+  await load([
+    sum(a) + '  ' + ambiguous,
+    sum(b) + '  ../' + marker + '/' + b.display_name,
+    line(a),
+    line(a),
+    'oops  ' + b.display_name,
+    sum(a) + '  ' + unselected,
+    line(c),
+    line(c, badHash),
+  ])
+  await by('issue').nth(7).waitFor()
+  const reasons = await by('issue').evaluateAll((nodes) => nodes.map((node) => node.dataset.reason))
+  assert.deepEqual(reasons, [
+    'ambiguous',
+    'unsafe',
+    'duplicate',
+    'duplicate',
+    'invalid',
+    'unselected',
+    'conflict',
+    'conflict',
+  ])
+  await summary(5, 0)
+  assert.equal(await by('review').count(), 0)
+  assert.equal(posted.length, 0)
+  await privacy()
+  await shot('issues')
+  await by('manifest-clear').click()
+  assert.equal(await text.inputValue(), '')
+  assert.equal(await by('issue').count(), 0)
+
+  step('stop after one dispatched request')
+  await select((f) => inputs.includes(f.path))
+  await summary(3, 0)
+  await text.fill(correct.join('\n'))
+  await summary(3, 3)
+  // Hold the first real response. The server creates the job; the UI cannot yet advance.
+  const release = Promise.withResolvers()
+  const arrived = Promise.withResolvers()
+  let held = false
+  await page.route(jobsURL, async (route) => {
+    if (route.request().method() !== 'POST' || held) return route.fallback()
+    held = true
+    try {
+      const response = await route.fetch({ maxRedirects: 0, timeout: 10000 })
+      assert.equal(response.status(), 200)
+      arrived.resolve()
+      await release.promise
+      await route.fulfill({ response })
+    } catch {
+      errors++
+      arrived.resolve()
+      await route.abort().catch(() => {})
+    }
+  })
+  try {
+    await submit(0)
+    step('hold the first real job response')
+    const result = await Promise.race([arrived.promise, sleep(12000, 'timeout', { ref: false })])
+    assert.notEqual(result, 'timeout')
+    await status('running')
+    await by('stop').click()
+    assert.equal(posted.length, 1)
+    assert.equal((await jobs()).total, 1)
+  } finally {
+    release.resolve()
+  }
+  await status('stopped')
+  await summary(3, 2, 1)
+  await page.unroute(jobsURL)
+  const stopped = await jobs()
+  assert.equal(stopped.total, 1)
+  const firstJob = stopped.items[0]
+  assert.equal(firstJob.input_file_id, a.id)
+  assert.equal(firstJob.state, 'completed')
+  const jobHref = await by('job').getAttribute('href')
+  assert.equal(jobHref, '/jobs?id=' + firstJob.id)
+  assert.equal(await packPair.count(), 0)
+
+  step('fresh check ignores old cached hashes and stops at the first mismatch')
+  await review()
+  await load([line(c), line(b, badHash), line(a)])
+  await summary(3, 3)
+  await submit(1, true)
+  step('first mismatch stops the remaining list')
+  await status('mismatch')
+  await summary(3, 1, 1, 1)
+  assert.equal(await packPair.count(), 0)
+  assert.equal(await by('review').count(), 0)
+  assert.deepEqual(
+    posted.map((p) => p.file_id),
+    [a.id, a.id, b.id],
+  )
+  assert.equal((await jobs()).total, 3)
+  await privacy()
+
+  step('replace the local list, reconcile existing reads and confirm only the remainder')
+  await load(correct)
+  await summary(3, 1, 2)
+  await submit(3)
+  await status('complete')
+  await summary(3, 0, 3)
+  assert.deepEqual(
+    posted.map((p) => p.file_id),
+    [a.id, a.id, b.id, c.id],
+  )
+  assert.equal(new Set(posted.map((p) => p.client_request_id)).size, 4)
+  for (const p of posted) {
+    assert.deepEqual(Object.keys(p).sort(), ['client_request_id', 'file_id', 'kind'])
+    assert.equal(p.kind, 'sha256')
+    assert(p.client_request_id)
+  }
+  await shot('manifest')
+  step('authenticated readback, event log privacy and original bytes')
+  const { items, total } = await jobs()
+  assert.equal(total, 4)
+  assert.equal(items.length, 4)
+  for (const job of items) {
+    assert.equal(job.kind, 'sha256')
+    assert.equal(job.state, 'completed')
+    const { sha256, ...metadata } = job.result
+    assert.equal(sha256, sum(records.get(job.input_file_id)))
+    assert(!sensitive(JSON.stringify({ ...job, result: metadata })))
+    assert(!sensitive(JSON.stringify(await api('/jobs/' + job.id + '/events'))))
+  }
+  const unauthorized = await fetch(jobsURL + '/' + items[0].id, {
+    redirect: 'error',
+    signal: AbortSignal.timeout(5000),
+  })
+  assert.equal(unauthorized.status, 401)
+  assert.match(unauthorized.headers.get('cache-control') ?? '', /no-store/)
+  assert(!sensitive(await unauthorized.text()))
+  assert.deepEqual(paths.map(digest), original)
+  await privacy()
+
+  step('changing just R2 revokes the pair, restoring the list reuses the completed checks')
+  await packPair.waitFor()
+  await load(group.map((f) => line(f, f.id === r2.id ? badHash : sum(f))))
+  await summary(3, 0, 2, 1)
+  assert.equal(await packPair.count(), 0)
+  await load(correct)
+  await summary(3, 0, 3)
+  await packPair.waitFor()
+  assert.equal(await packPair.count(), 1)
+  assert.equal(
+    await packPair.evaluate((el) => el.closest('article')?.id),
+    'delivery-file-' + (group.indexOf(r1) + 1),
+  )
+  const pairHref = '/convert?kind=reads_pack&file=' + r1.id + '&mate=' + r2.id
+  assert.equal(await packPair.getAttribute('href'), pairHref)
+  assert(!sensitive(pairHref))
+  assert.equal(posted.length, 4)
+  await privacy()
+
+  step('handoff by ID only, with both mates preselected but no archive submission')
+  await packPair.click()
+  await page.waitForURL(base + pairHref)
+  await page.locator('[data-test=read-pair-prefilled]').waitFor()
+  assert.equal(await page.locator('[data-test=read-pair-rejected]').count(), 0)
+  const paired = async (expectedJobs = 4) => {
+    assert(await page.locator('input[name=read-layout][value=paired]').isChecked())
+    assert.equal(await page.locator('[data-test=read-first]').inputValue(), r1.id)
+    assert.equal(await page.locator('[data-test=read-second]').inputValue(), r2.id)
+    assert.equal(page.url(), base + pairHref)
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
+    assert.equal(posted.length, expectedJobs)
+    assert.equal((await jobs()).total, expectedJobs)
+    await privacy()
+  }
+  assert(await page.locator('input[name=read-mode][value=reads_zip]').isChecked())
+  await paired()
+  await page.locator('input[name=read-mode][value=reads_cram]').check()
+  assert.equal(await page.locator('[data-test=pack-reference]').inputValue(), '')
+  assert(await page.locator('[data-test=pack-start]').isDisabled())
+  await paired()
+
+  step('back to delivery clears selections, checks and manifest before any reload')
+  await page.goBack()
+  await page.waitForURL(base + '/personal')
+  await choices.nth(paths.length - 1).waitFor()
+  assert.equal(await panel.locator('.choice input:checked').count(), 0)
+  assert.equal(await ledger.count(), 0)
+  assert.equal(await by('job').count(), 0)
+  assert.equal(await packPair.count(), 0)
+  assert.equal(await panel.locator('.hash').count(), 0)
+  await privacy()
+  await select((f) => inputs.includes(f.path))
+  await summary(3, 0)
+  assert.equal(await text.inputValue(), '')
+  await load(correct)
+  await summary(3, 3)
+  assert.equal(await packPair.count(), 0)
+  await privacy()
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await choices.nth(paths.length - 1).waitFor()
+  assert.equal(await panel.locator('.choice input:checked').count(), 0)
+  assert.equal(await text.count(), 0)
+  await privacy()
+
+  step('open saved checksum link on the same tab, reveal only the basename, then hide it')
+  const lookups = []
+  page.on('request', (req) => {
+    if (req.method() === 'GET' && req.url().startsWith(base + '/api/v1/files/')) lookups.push(req.url())
+  })
+  await page.goto(base + jobHref, { waitUntil: 'domcontentloaded' })
+  const toggle = page.locator('#check-input-toggle')
+  const name = page.locator('#check-input-name')
+  await toggle.waitFor()
+  const task = page.locator('.task-title[aria-current=true]')
+  await task.waitFor()
+  const short = '#' + firstJob.id.slice(0, 8)
+  assert.equal(await task.locator('.short-id').innerText(), short)
+  assert.equal(await page.locator('.detail .short-id').innerText(), short)
+  assert.equal(page.url(), base + jobHref)
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(await name.count(), 0)
+  assert(!sensitive(await page.locator('.split').innerText()))
+  assert.equal(lookups.length, 0)
+  await toggle.click()
+  await name.waitFor()
+  assert.equal(await name.innerText(), a.display_name)
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+  assert(!sensitive((await page.locator('.split').innerText()).replace(a.display_name, '')))
+  await toggle.click()
+  await name.waitFor({ state: 'detached' })
+  assert.deepEqual(lookups, [base + '/api/v1/files/' + a.id])
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+  assert(!sensitive(await page.locator('.split').innerText()))
+  assert.equal(posted.length, 4)
+  assert.equal((await jobs()).total, 4)
+  assert.deepEqual(paths.map(digest), original)
+  await privacy()
+
+  step('reopen verified mates and explicitly submit ZIP to the reviewed input folder')
+  await page.goto(base + pairHref, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-test=read-pair-prefilled]').waitFor()
+  await page.locator('[data-test=pack-target][data-origin=first]').waitFor()
+  assert(await page.locator('input[name=read-mode][value=reads_zip]').isChecked())
+  assert.equal(await page.locator('#pack-name').getAttribute('placeholder'), outputName)
+  assert.equal(await page.locator('#pack-name').inputValue(), '')
+  assert.equal(await page.locator('#pack-dir').inputValue(), '')
+  await paired()
+  const start = page.locator('[data-test=pack-start]')
+  assert(await start.isEnabled())
+  confirmZip = true
+  const [reply] = await Promise.all([
+    page.waitForResponse((res) => res.url() === jobsURL && res.request().method() === 'POST'),
+    start.click(),
+  ])
+  assert.equal(reply.status(), 200)
+  assert.equal(posted.length, 5)
+  const request = posted.at(-1)
+  assert.equal(reply.request().postData(), JSON.stringify(request))
+  assert.match(request.client_request_id, /^[a-z0-9-]{1,64}$/i)
+  assert.equal(new Set(posted.map((p) => p.client_request_id)).size, 5)
+  assert.deepEqual(request, {
+    kind: 'reads_zip',
+    file_id: r1.id,
+    second_file_id: r2.id,
+    reference_id: null,
+    output_dir: pub,
+    output_name: null,
+    threads: null,
+    client_request_id: request.client_request_id,
+  })
+  const created = await reply.json()
+  await page.waitForURL(base + '/jobs?id=' + created.id)
+  const zip = await completed(created.id)
+  const listing = await jobs()
+  assert.equal(listing.total, 5)
+  assert.equal(zip.kind, 'reads_zip')
+  assert.equal(zip.input_file_id, r1.id)
+  assert.equal(zip.params.second_file_id, r2.id)
+  const output = join(pub, outputName)
+  const files = mates.map((f) => f.manifest)
+  assert.equal(zip.result.paired, true)
+  assert.equal(zip.result.reference, null)
+  assert.deepEqual(zip.result.files, files)
+  assert.equal(zip.result.sha256, digest(output))
+  assert.equal(zip.result.bytes, statSync(output).size)
+  privateWords.push(zip.result.sha256)
+  for (const item of [created, zip, listing.items.find((job) => job.id === zip.id)]) {
+    assert(item)
+    assert.equal(item.output_path, null)
+    assert(!item.params?.request?.output_dir && !item.params?.request?.output_name)
+    const snapshot = JSON.stringify(item).toLowerCase()
+    assert(!privateNames.some((word) => snapshot.includes(word.toLowerCase())))
+    assert(!sensitive(JSON.stringify({ ...item, result: undefined })))
+  }
+  assert(!sensitive(JSON.stringify(await api('/jobs/' + zip.id + '/events'))))
+  const result = page.locator('#read-pack-result')
+  await result.waitFor()
+  assert(!sensitive(await result.innerText()))
+
+  step('read both stored FASTQ members and their manifest without extraction')
+  const entries = zipEntries(output, mates.length)
+  assert.deepEqual(JSON.parse(entries.get('manifest.json').data.toString('utf8')), {
+    schema: 1,
+    layout: 'paired',
+    files,
+    reference: null,
+  })
+  for (const mate of mates) {
+    const entry = entries.get(mate.manifest.entry)
+    assert(entry)
+    assert.equal(entry.method, 0)
+    assert.deepEqual(entry.data, readFileSync(mate.path))
+  }
+  assert.equal(posted.length, 5)
+  assert.deepEqual(paths.map(digest), original)
+  await privacy()
+
+  step('open the saved pair with a live event stream, without submitting another ZIP')
+  await Promise.all([
+    page.waitForResponse((r) => r.url() === base + '/api/v1/events' && r.status() === 200),
+    page.goto(base + pairHref, { waitUntil: 'domcontentloaded' }),
+  ])
+  await page.locator('[data-test=read-pair-prefilled]').waitFor()
+  await page.locator('[data-test=pack-target][data-origin=first]').waitFor()
+  await paired(5)
+  assert(await start.isEnabled())
+
+  // Only the registration of the synthetic R2 in this disposable service is removed.
+  // Wait for a real browser recheck, independently of the API client doing the removal.
+  const missing = () =>
+    page.waitForResponse(
+      (res) =>
+        res.url() === base + '/api/v1/files/' + r2.id &&
+        res.request().method() === 'GET' &&
+        res.status() === 404,
+    )
+  const rejected = async () => {
+    const warning = page.locator('[data-test=read-pair-rejected]')
+    await warning.waitFor()
+    assert(!sensitive(await warning.innerText()))
+    assert.equal(await page.locator('[data-test=read-pair-prefilled]').count(), 0)
+    assert.equal(await page.locator('input[name=read-layout]:checked').count(), 0)
+    const first = page.locator('[data-test=read-first]')
+    const second = page.locator('[data-test=read-second]')
+    // The first select must have finished refreshing, not just be temporarily empty.
+    await first.locator('option[value="' + r2.id + '"]').waitFor({ state: 'detached' })
+    await first.locator('option[value="' + r1.id + '"]').waitFor({ state: 'attached' })
+    assert.equal(await first.inputValue(), '')
+    assert.equal(await second.count(), 0)
+    assert(await start.isDisabled())
+    await page.locator('input[name=read-layout][value=paired]').check()
+    assert.equal(await first.inputValue(), '')
+    assert.equal(await second.inputValue(), '')
+    assert.equal(await second.locator('option[value="' + r2.id + '"]').count(), 0)
+    assert(await start.isDisabled())
+    assert.equal(page.url(), base + pairHref)
+    assert.equal(posted.length, 5)
+    assert.equal((await jobs()).total, 5)
+    assert.deepEqual(paths.map(digest), original)
+    assert.equal(digest(output), zip.result.sha256)
+    await privacy()
+  }
+  step('registration event invalidates both ends on the open page')
+  assert(pub === join(root, 'public') && r2.path === join(pub, 'Demo-R2.fq.gz'))
+  assert.match(r2.id, /^[a-zA-Z0-9_-]+$/)
+  const [, removed] = await Promise.all([
+    missing(),
+    api('/files/' + r2.id + '/registration', undefined, 'DELETE'),
+  ])
+  assert.equal(removed.ok, true)
+  await rejected()
+  step('reopening the saved link cannot reuse the removed end or fall back to a single read')
+  await Promise.all([missing(), page.goto(base + pairHref, { waitUntil: 'domcontentloaded' })])
+  await rejected()
+  console.log(
+    'PASS delivery manifest: ' +
+      language +
+      ' ' +
+      width +
+      'px, stop / mismatch / retry / privacy / pair / task / ZIP / stale link',
+  )
+}
+
+await run(
+  'delivery-manifest',
+  async () => {
+    await scenario(workspace(), 'en', 1280)
+    await scenario(await freshWorkspace(), 'zh-CN', 320)
+  },
+  () => stage,
+)

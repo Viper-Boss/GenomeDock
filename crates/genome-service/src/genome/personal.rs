@@ -14,6 +14,7 @@ use genome_storage::{
 use genome_tools::ToolCommand;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+mod review;
 const PAGE: usize = 50;
 
 #[derive(Deserialize)]
@@ -74,6 +75,17 @@ pub enum Request {
         polygenic: bool,
         #[serde(default)]
         predict: bool,
+    },
+    LocusInfo {
+        id: String,
+    },
+    ReviewInfo {
+        id: String,
+    },
+    ReviewFavorites {
+        id: String,
+        from: String,
+        to: String,
     },
     Browse {
         id: String,
@@ -163,6 +175,7 @@ fn key(t: &Target) -> AppResult<String> {
     }
     serde_json::to_string(t).map_err(AppError::internal)
 }
+#[derive(PartialEq, Eq)]
 struct Binding {
     vcf: String,
     rid: String,
@@ -290,7 +303,43 @@ fn mutate(db: &Connection, q: Request) -> AppResult<Value> {
     Ok(Value::Null)
 }
 
+/// Resolve optional sample fields only from standard FORMAT declarations.
+/// In particular, never substitute a site-wide INFO/DP for the sample depth.
+fn locus_format(header: &[u8]) -> String {
+    let text = std::str::from_utf8(header).unwrap_or_default();
+    let mut fmt = String::from("%POS\t%REF\t%ALT\t%FILTER\t%QUAL[\t%GT");
+    for (id, number) in [("DP", "1"), ("GQ", "1"), ("AD", "R")] {
+        let prefix = format!("##FORMAT=<ID={id},");
+        let mut definitions = text.lines().filter(|line| line.starts_with(&prefix));
+        let tag = format!("##FORMAT=<ID={id},Number={number},Type=Integer,");
+        if definitions.next().is_some_and(|line| line.starts_with(&tag)) && definitions.next().is_none() {
+            fmt.push_str("\t%");
+            fmt.push_str(id);
+        } else {
+            fmt.push_str("\t.");
+        }
+    }
+    fmt.push_str("]\n");
+    fmt
+}
+
+fn sample_count(field: &str) -> Option<u32> {
+    field.parse::<u32>().ok()
+}
+
+fn allele_depths(field: &str, alternatives: usize) -> Option<Vec<Option<u32>>> {
+    let mut values = Vec::new();
+    for part in field.split(',') {
+        if values.len() > alternatives {
+            return None;
+        }
+        values.push(if part == "." { None } else { Some(sample_count(part)?) });
+    }
+    (values.len() == alternatives + 1).then_some(values)
+}
+
 pub(super) struct Source {
+    locus_format: String,
     pub(super) engine: PathBuf,
     pub(super) path: PathBuf,
     pub(super) fasta: PathBuf,
@@ -298,7 +347,7 @@ pub(super) struct Source {
     pub(super) sequences: Vec<genome_core::fasta::ContigDigest>,
     pub(super) assembly: Option<&'static str>,
 }
-async fn source(app: &App, id: &str, rid: &str) -> AppResult<Source> {
+async fn source(app: &App, id: &str, rid: &str) -> AppResult<(Source, HtsSnapshot)> {
     let r = references::get(app, rid).await?;
     if r.validation_status != ValidationStatus::Verified {
         return Err(mismatch());
@@ -311,6 +360,10 @@ async fn source(app: &App, id: &str, rid: &str) -> AppResult<Source> {
             "Use single-sample VCF. gVCF is unsupported.",
         ));
     }
+    if f.format != FileFormat::VcfGz || !f.bgzf {
+        return Err(AppError::invalid("需要已建索引的 BGZF VCF", "Use an indexed BGZF VCF"));
+    }
+    let snapshot = HtsSnapshot::vcf(app, Path::new(&f.path), &fasta)?;
     let (engine, path, header) = vcf_source(app, id).await?;
     single_sample(&header)?;
     let h = VcfHeader::parse(&header)?;
@@ -328,15 +381,33 @@ async fn source(app: &App, id: &str, rid: &str) -> AppResult<Source> {
             .chain_update(f.mtime.unwrap_or_default())
             .finalize()
     );
-    Ok(Source {
-        engine,
-        path,
-        fasta,
-        fingerprint,
-        sequences: seq,
-        assembly,
-    })
+    if snapshot != HtsSnapshot::vcf(app, &path, &fasta)? {
+        return Err(conflict());
+    }
+    Ok((
+        Source {
+            locus_format: locus_format(&header),
+            engine,
+            path,
+            fasta,
+            fingerprint,
+            sequences: seq,
+            assembly,
+        },
+        snapshot,
+    ))
 }
+
+// A profile fingerprint is durable, but cannot detect a changed index or a
+// same-size write within a coarse file timestamp during an active query.
+async fn revalidate(app: &App, b: &Binding, before: &HtsSnapshot) -> AppResult<Source> {
+    let (after, current) = source(app, &b.vcf, &b.rid).await?;
+    if after.fingerprint != b.fingerprint || current != *before {
+        return Err(conflict());
+    }
+    Ok(after)
+}
+
 pub async fn handle(app: &App, q: Request) -> AppResult<Value> {
     use Request::*;
     match q {
@@ -351,15 +422,29 @@ pub async fn handle(app: &App, q: Request) -> AppResult<Value> {
             }
             alias(&a)?;
             let _guard = SLOTS.try_acquire().map_err(|_| AppError::new(ErrorCode::Conflict))?;
-            let src = source(app, &vcf, &reference_id).await?;
+            let (src, _) = source(app, &vcf, &reference_id).await?;
             app.db
                 .call(move |db| {
                     let id = new_id();
                     let n = db
                         .execute(
                             "INSERT OR IGNORE INTO personal_profiles
-                     (id,alias,vcf,reference_id,fingerprint,consent_at,created_at) VALUES (?,?,?,?,?,?6,?6)",
-                            params![id, a.trim(), vcf, reference_id, src.fingerprint, now()],
+                     (id,alias,vcf,reference_id,fingerprint,consent_at,created_at)
+                     SELECT ?1,?2,?3,?4,?5,?6,?6
+                      WHERE EXISTS(SELECT 1 FROM files WHERE id=?3 AND canonical_path=?7)
+                        AND EXISTS(SELECT 1 FROM reference_genomes WHERE id=?4 AND fasta_path=?8
+                                   AND validation_status=?9)",
+                            params![
+                                id,
+                                a.trim(),
+                                vcf,
+                                reference_id,
+                                src.fingerprint,
+                                now(),
+                                src.path.to_string_lossy(),
+                                src.fasta.to_string_lossy(),
+                                ValidationStatus::Verified.as_str()
+                            ],
                         )
                         .map_err(AppError::internal)?;
                     if n != 1 {
@@ -389,22 +474,29 @@ pub async fn handle(app: &App, q: Request) -> AppResult<Value> {
         HeightPgs { ref id, .. }
         | TraitReport { ref id, .. }
         | Traits { ref id, .. }
+        | LocusInfo { ref id }
+        | ReviewInfo { ref id }
+        | ReviewFavorites { ref id, .. }
         | Open { ref id }
         | Browse { ref id, .. } => {
             let _guard = SLOTS.try_acquire().map_err(|_| AppError::new(ErrorCode::Conflict))?;
             let profile = id.clone();
             let b = app.db.call(move |db| binding(db, &profile)).await?;
-            let src = source(app, &b.vcf, &b.rid).await?;
+            let (src, snapshot) = source(app, &b.vcf, &b.rid).await?;
             if src.fingerprint != b.fingerprint {
                 return Err(conflict());
             }
             let profile = id.clone();
+            if let ReviewFavorites { from, to, .. } = q {
+                return review::handle(app, profile, b, src, snapshot, Some((from, to))).await;
+            }
+            if matches!(q, ReviewInfo { .. }) {
+                return review::handle(app, profile, b, src, snapshot, None).await;
+            }
+            let long_query = !matches!(q, LocusInfo { .. } | Open { .. });
             let result = if let HeightPgs { ref model, .. } = q {
                 let path = super::height_models::height_model_path(app, model)?;
                 let report = super::traits::height_pgs::inspect(app, &src, model, path).await?;
-                if source(app, &b.vcf, &b.rid).await?.fingerprint != b.fingerprint {
-                    return Err(conflict());
-                }
                 report
             } else if let Traits {
                 ref topic,
@@ -413,9 +505,6 @@ pub async fn handle(app: &App, q: Request) -> AppResult<Value> {
             } = q
             {
                 let report = super::traits::inspect_polygenic(app, &src, topic).await?;
-                if source(app, &b.vcf, &b.rid).await?.fingerprint != b.fingerprint {
-                    return Err(conflict());
-                }
                 report
             } else if let Traits { topic, predict, .. } = q {
                 super::traits::inspect(app, &src, &topic, predict).await?
@@ -434,9 +523,6 @@ pub async fn handle(app: &App, q: Request) -> AppResult<Value> {
                     };
                     reports.push(report);
                 }
-                if source(app, &b.vcf, &b.rid).await?.fingerprint != b.fingerprint {
-                    return Err(conflict());
-                }
                 Value::Array(reports)
             } else if let Browse { query, .. } = q {
                 browse(app, src, query).await?
@@ -451,19 +537,21 @@ pub async fn handle(app: &App, q: Request) -> AppResult<Value> {
                         })
                     })
                     .collect::<Vec<_>>();
-                let mut out = json!({"sequences":sequences,"reference_id":b.rid,"assembly":src.assembly});
-                out["notes"] = app
-                    .db
-                    .call({
-                        let id = profile.clone();
-                        move |db| notes(db, &id)
-                    })
-                    .await?;
-                out
+                let id = profile.clone();
+                if matches!(q, LocusInfo { .. }) {
+                    let saved = app.db.call(move |db| review::coordinates(db, &id)).await?;
+                    json!({"sequences":sequences,"assembly":src.assembly,"saved":saved})
+                } else {
+                    let notes = app.db.call(move |db| notes(db, &id)).await?;
+                    json!({"sequences":sequences,"reference_id":b.rid,"assembly":src.assembly,"notes":notes})
+                }
             };
+            if long_query {
+                revalidate(app, &b, &snapshot).await?;
+            }
             app.db
                 .call(move |db| {
-                    if binding(db, &profile)?.consent != b.consent {
+                    if binding(db, &profile)? != b {
                         return Err(conflict());
                     }
                     Ok(result)
@@ -523,7 +611,11 @@ async fn browse(app: &App, src: Source, q: Query) -> AppResult<Value> {
                 "-r",
                 &region,
                 "-f",
-                "%POS\t%REF\t%ALT\t%FILTER\t%QUAL[\t%GT]\n",
+                if q.lo == q.hi {
+                    &src.locus_format
+                } else {
+                    "%POS\t%REF\t%ALT\t%FILTER\t%QUAL[\t%GT]\n"
+                },
             ])
             .arg(src.path),
     )
@@ -550,21 +642,32 @@ fn filter(q: &Query, data: &[u8], seq: &[u8], db: Option<&Connection>) -> AppRes
             return Err(dense());
         }
         let fields = line.split('\t').collect::<Vec<_>>();
-        let [pos, r, alts, status, quality, gt] = fields.as_slice() else {
+        let [pos, r, alts, status, quality, gt, extra @ ..] = fields.as_slice() else {
             return Err(invalid());
         };
+        if !extra.is_empty() && (extra.len() != 3 || q.lo != q.hi) {
+            return Err(invalid());
+        }
         let pos = pos.parse::<u64>().map_err(|_| invalid())?;
         if !(q.lo..=q.hi).contains(&pos) {
             return Err(mismatch());
         }
         let off = (pos - q.lo) as usize;
-        let alts = alts.split(',').collect::<Vec<_>>();
+        let alts = if *alts == "." {
+            Vec::new()
+        } else {
+            alts.split(',').collect::<Vec<_>>()
+        };
         if !dna(r) || alts.iter().any(|a| !dna(a) || a == r) || status.len() > 200 {
             unsupported += 1;
             continue;
         }
         if seq.get(off..off + r.len()) != Some(r.as_bytes()) {
             return Err(mismatch());
+        }
+        if gt.split(['|', '/']).count() > 2 {
+            unsupported += 1;
+            continue;
         }
         let Some(indices) = called(gt, alts.len())? else {
             missing += 1;
@@ -597,6 +700,7 @@ fn filter(q: &Query, data: &[u8], seq: &[u8], db: Option<&Connection>) -> AppRes
         {
             continue;
         }
+        let depths = extra.get(2).and_then(|v| allele_depths(v, alts.len()));
         for i in indices {
             let alt = alts[i - 1];
             let kind = if alt.len() != r.len() {
@@ -621,11 +725,18 @@ fn filter(q: &Query, data: &[u8], seq: &[u8], db: Option<&Connection>) -> AppRes
                 continue;
             }
             if total >= q.page * PAGE && rows.len() < PAGE {
-                rows.push(json!({
+                let mut item = json!({
                     "pos":pos,"reference":r,"alt":alt,"kind":kind,"filter":status,"qual":qual,
                     "zygosity":zygosity,"gt":gt,"index":i,"count":count,"conflict":conflict,
                     "evidence":hits.unwrap_or_default().into_iter().take(3).collect::<Vec<_>>()
-                }));
+                });
+                if let [dp, gq, _] = extra {
+                    item["dp"] = json!(sample_count(dp));
+                    item["gq"] = json!(sample_count(gq));
+                    item["ref_depth"] = json!(depths.as_ref().and_then(|values| values[0]));
+                    item["alt_depth"] = json!(depths.as_ref().and_then(|values| values[i]));
+                }
+                rows.push(item);
             }
             total += 1;
         }
@@ -638,6 +749,53 @@ fn filter(q: &Query, data: &[u8], seq: &[u8], db: Option<&Connection>) -> AppRes
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sample_fields_are_optional_and_allele_indexed() {
+        let header = b"##INFO=<ID=DP,Number=1,Type=Integer,Description=\"site\">\n##FORMAT=<ID=AD,Number=R,Type=Integer,Description=\"depth\">\n##FORMAT=<ID=GQ,Number=1,Type=String,Description=\"not an integer\">\n";
+        assert!(locus_format(header).ends_with("[\t%GT\t.\t.\t%AD]\n"));
+        assert!(locus_format(b"##FORMAT=<ID=DP,Number=1,Type=Integer,Description=\"DP\">\n##FORMAT=<ID=GQ,Number=1,Type=Integer,Description=\"GQ\">\n").ends_with("[\t%GT\t%DP\t%GQ\t.]\n"));
+        let q = Query {
+            chr: "chr1".into(),
+            lo: 1,
+            hi: 1,
+            page: 0,
+            kind: "".into(),
+            zygosity: "".into(),
+            pass: false,
+            min_qual: None,
+            clinvar: None,
+            evidence: "".into(),
+        };
+        let summary = filter(
+            &q,
+            b"1\tA\t.\tq10\t.\t0/0\n1\tA\t.\tPASS\t.\t./.\n1\tA\tC\tPASS\t.\t./1\n1\tA\tC,G\tPASS\t.\t0/1/2\n",
+            b"A",
+            None,
+        )
+        .unwrap();
+        assert_eq!(summary["reference_only"], 1);
+        assert_eq!(summary["missing"], 2);
+        assert_eq!(summary["unsupported"], 1);
+        assert_eq!(summary["total"], 0);
+        assert!(filter(&q, b"1\tA\t.\tPASS\t.\t0/1\n", b"A", None).is_err());
+        assert!(filter(&q, b"1\tC\t.\tPASS\t.\t0/0\n", b"A", None).is_err());
+        let rows = |data: &[u8]| filter(&q, data, b"A", None).unwrap()["rows"].clone();
+        let a = rows(b"1\tA\tC,G\tPASS\t99\t1|2\t18\t41\t0,11,7\n");
+        assert_eq!(a[0]["dp"], 18);
+        assert_eq!(a[0]["gq"], 41);
+        assert_eq!(a[0]["ref_depth"], 0);
+        assert_eq!(a[0]["alt_depth"], 11);
+        assert_eq!(a[1]["alt_depth"], 7);
+        let b = rows(b"1\tA\tC,G\tPASS\t99\t0/2\t.\t-3\t12,4\n");
+        for field in ["dp", "gq", "ref_depth", "alt_depth"] {
+            assert!(b[0].get(field).unwrap().is_null());
+        }
+        assert_eq!(allele_depths(".,8", 1), Some(vec![None, Some(8)]));
+        assert!(allele_depths("12,1,4", 1).is_none());
+        assert!(allele_depths("12,-1", 1).is_none());
+        assert!(rows(b"1\tA\tC\tPASS\t.\t0/1\n")[0].get("dp").is_none());
+    }
+
     #[test]
     fn alternate_filters_and_boundaries() {
         let mut q = Query {

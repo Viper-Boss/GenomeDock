@@ -25,6 +25,24 @@ use tokio_stream::StreamExt;
 
 type Ci = ConnectInfo<SocketAddr>;
 
+// Serde's default rejection text can echo a private path, sample label, or
+// password. Keep the extractor's status and size limit, not the request text.
+pub(crate) struct PrivateJson<T>(T);
+
+impl<S: Send + Sync, T: serde::de::DeserializeOwned> axum::extract::FromRequest<S> for PrivateJson<T> {
+    type Rejection = Response;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        Json::<T>::from_request(req, state)
+            .await
+            .map(|Json(data)| Self(data))
+            .map_err(|rejection| {
+                let error = AppError::invalid("请求格式无效，请检查输入", "Invalid request. Check your input.");
+                (rejection.status(), Json(error)).into_response()
+            })
+    }
+}
+
 fn ok() -> Json<Value> {
     Json(json!({"ok": true}))
 }
@@ -98,7 +116,7 @@ async fn start_session(s: &ApiState, headers: &HeaderMap) -> Result<Response, Ap
 pub async fn auth_setup(
     State(s): State<ApiState>,
     headers: HeaderMap,
-    Json(c): Json<Credentials>,
+    PrivateJson(c): PrivateJson<Credentials>,
 ) -> Result<Response, ApiError> {
     if !matches!(s.auth, AuthMode::Session) {
         return Err(AppError::new(ErrorCode::Conflict).into());
@@ -128,7 +146,7 @@ pub async fn auth_login(
     State(s): State<ApiState>,
     ci: Ci,
     headers: HeaderMap,
-    Json(c): Json<Credentials>,
+    PrivateJson(c): PrivateJson<Credentials>,
 ) -> Result<Response, ApiError> {
     if !matches!(s.auth, AuthMode::Session) {
         return Err(AppError::new(ErrorCode::Conflict).into());
@@ -174,13 +192,13 @@ pub struct PasswordChange {
 pub async fn change_password(
     State(s): State<ApiState>,
     headers: HeaderMap,
-    Json(p): Json<PasswordChange>,
+    PrivateJson(p): PrivateJson<PasswordChange>,
 ) -> Result<Response, ApiError> {
     let Some((user, hash)) = s.app.db.call(|c| genome_storage::auth::admin(c)).await? else {
         return Err(AppError::new(ErrorCode::Conflict).into());
     };
     if !auth::verify_password(&p.old_password, &hash) {
-        return Err(AppError::new(ErrorCode::Unauthorized)
+        return Err(AppError::new(ErrorCode::Forbidden)
             .with_messages("原密码错误", "Current password is wrong")
             .into());
     }
@@ -208,7 +226,9 @@ pub async fn revoke_session(State(s): State<ApiState>, Path(prefix): Path<String
 // ----------------------------------------------------------------- files
 
 pub async fn dashboard(State(s): State<ApiState>) -> ApiResult<dashboard::Dashboard> {
-    Ok(Json(dashboard::get(&s.app).await?))
+    let mut snapshot = dashboard::get(&s.app).await?;
+    snapshot.recent_jobs.iter_mut().for_each(jobs::public_job);
+    Ok(Json(snapshot))
 }
 
 #[derive(Deserialize)]
@@ -221,7 +241,19 @@ pub struct FileListQuery {
     page_size: Option<u32>,
 }
 
+// Keep GET compatible for older clients. The UI sends names in the body
+// so that request URIs in browser and reverse-proxy logs contain no search.
+pub async fn search_files(
+    s: State<ApiState>,
+    PrivateJson(q): PrivateJson<FileListQuery>,
+) -> ApiResult<files::FilePage> {
+    list_files(s, Query(q)).await
+}
+
 pub async fn list_files(State(s): State<ApiState>, Query(q): Query<FileListQuery>) -> ApiResult<files::FilePage> {
+    if q.search.as_ref().is_some_and(|v| v.len() > 4096 || v.contains('\0')) {
+        return Err(AppError::invalid("请检查搜索词", "Check the search text").into());
+    }
     let q = genome_storage::files::FileQuery {
         search: q.search,
         format: q.format,
@@ -238,7 +270,7 @@ pub struct RegisterReq {
     paths: Vec<String>,
 }
 
-pub async fn register_files(State(s): State<ApiState>, Json(r): Json<RegisterReq>) -> ApiResult<Value> {
+pub async fn register_files(State(s): State<ApiState>, PrivateJson(r): PrivateJson<RegisterReq>) -> ApiResult<Value> {
     if r.paths.len() > 500 {
         return Err(AppError::invalid("一次最多登记 500 个文件", "At most 500 files per request").into());
     }
@@ -260,7 +292,7 @@ pub async fn file_detail(State(s): State<ApiState>, Path(id): Path<String>) -> A
 }
 
 pub async fn check_file(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<genome_core::model::Job> {
-    Ok(Json(
+    Ok(job_response(
         jobs::create(
             &s.app,
             jobs::CreateJobRequest {
@@ -280,10 +312,35 @@ pub async fn remove_file(State(s): State<ApiState>, Path(id): Path<String>) -> A
     ))
 }
 
+pub async fn coverage_options(State(s): State<ApiState>) -> ApiResult<Value> {
+    Ok(Json(genome_service::genome::coverage::options(&s.app).await?))
+}
+
+pub async fn coverage_contigs(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<Value> {
+    Ok(Json(genome_service::genome::coverage::contigs(&s.app, &id).await?))
+}
+
+pub async fn coverage_gaps(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+    PrivateJson(req): PrivateJson<genome_service::genome::coverage::Region>,
+) -> Result<Response, ApiError> {
+    let data = genome_service::genome::coverage::inspect(&s.app, &id, req).await?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
+}
+
+pub async fn year_review(
+    State(s): State<ApiState>,
+    PrivateJson(req): PrivateJson<dashboard::year::Request>,
+) -> Result<Response, ApiError> {
+    let data = dashboard::year::get(&s.app, req).await?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
+}
+
 pub async fn genome_window(
     State(s): State<ApiState>,
     Path(id): Path<String>,
-    Json(req): Json<genome_service::genome::Window>,
+    PrivateJson(req): PrivateJson<genome_service::genome::Window>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::genome::window(&s.app, &id, req).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
@@ -292,7 +349,7 @@ pub async fn genome_window(
 pub async fn query_vcf(
     State(s): State<ApiState>,
     Path(id): Path<String>,
-    Json(request): Json<genome_service::vcf::QueryRequest>,
+    PrivateJson(request): PrivateJson<genome_service::vcf::QueryRequest>,
 ) -> ApiResult<genome_service::vcf::QueryResult> {
     Ok(Json(genome_service::vcf::query(&s.app, &id, request).await?))
 }
@@ -312,7 +369,7 @@ pub struct BindReq {
 pub async fn bind_reference(
     State(s): State<ApiState>,
     Path(id): Path<String>,
-    Json(b): Json<BindReq>,
+    PrivateJson(b): PrivateJson<BindReq>,
 ) -> ApiResult<Value> {
     references::bind(&s.app, &id, b.reference_id.as_deref()).await?;
     Ok(ok())
@@ -321,6 +378,13 @@ pub async fn bind_reference(
 #[derive(Deserialize)]
 pub struct BrowseQuery {
     path: Option<String>,
+}
+
+pub async fn browse_private(
+    s: State<ApiState>,
+    PrivateJson(q): PrivateJson<BrowseQuery>,
+) -> ApiResult<files::DirListing> {
+    browse(s, Query(q)).await
 }
 
 pub async fn browse(State(s): State<ApiState>, Query(q): Query<BrowseQuery>) -> ApiResult<files::DirListing> {
@@ -333,7 +397,10 @@ pub struct DiscoverReq {
     max_depth: Option<usize>,
 }
 
-pub async fn discover(State(s): State<ApiState>, Json(d): Json<DiscoverReq>) -> ApiResult<Vec<files::DirEntry>> {
+pub async fn discover(
+    State(s): State<ApiState>,
+    PrivateJson(d): PrivateJson<DiscoverReq>,
+) -> ApiResult<Vec<files::DirEntry>> {
     Ok(Json(
         files::discover(&s.app, &d.path, d.max_depth.unwrap_or(3).min(8)).await?,
     ))
@@ -368,63 +435,63 @@ pub async fn gencode(State(s): State<ApiState>, Path(rid): Path<String>) -> ApiR
 }
 pub async fn frequencies(
     State(s): State<ApiState>,
-    Json(q): Json<genome_service::genome::frequencies::Request>,
+    PrivateJson(q): PrivateJson<genome_service::genome::frequencies::Request>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::genome::frequencies::handle(&s.app, q).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
 }
 pub async fn height_models(
     State(s): State<ApiState>,
-    Json(q): Json<genome_service::genome::height_models::Request>,
+    PrivateJson(q): PrivateJson<genome_service::genome::height_models::Request>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::genome::height_models::handle(&s.app, q).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
 }
 pub async fn recombination(
     State(s): State<ApiState>,
-    Json(q): Json<genome_service::genome::recombination::Request>,
+    PrivateJson(q): PrivateJson<genome_service::genome::recombination::Request>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::genome::recombination::handle(&s.app, q).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
 }
 pub async fn profiles(
     State(s): State<ApiState>,
-    Json(q): Json<genome_service::genome::personal::Request>,
+    PrivateJson(q): PrivateJson<genome_service::genome::personal::Request>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::genome::personal::handle(&s.app, q).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
 }
 pub async fn kinship(
     State(s): State<ApiState>,
-    Json(q): Json<genome_service::genome::kinship::Request>,
+    PrivateJson(q): PrivateJson<genome_service::genome::kinship::Request>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::genome::kinship::compare(&s.app, q).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
 }
 pub async fn gene_detail(
     State(s): State<ApiState>,
-    Json(q): Json<genome_service::genome::explore::Gene>,
+    PrivateJson(q): PrivateJson<genome_service::genome::explore::Gene>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::genome::explore::gene_detail(&s.app, q).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
 }
 pub async fn gene_variants(
     State(s): State<ApiState>,
-    Json(q): Json<genome_service::genome::explore::Personal>,
+    PrivateJson(q): PrivateJson<genome_service::genome::explore::Personal>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::genome::explore::gene_variants(&s.app, q).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
 }
 pub async fn density(
     State(s): State<ApiState>,
-    Json(q): Json<genome_service::genome::explore::Density>,
+    PrivateJson(q): PrivateJson<genome_service::genome::explore::Density>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::genome::explore::density(&s.app, q).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
 }
 pub async fn tiles(
     State(s): State<ApiState>,
-    Json(q): Json<genome_service::genome::explore::Tiles>,
+    PrivateJson(q): PrivateJson<genome_service::genome::explore::Tiles>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::genome::explore::tiles(&s.app, q).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
@@ -438,7 +505,7 @@ pub async fn gene_remove(State(s): State<ApiState>, Path(id): Path<String>) -> A
 }
 pub async fn gene_search(
     State(s): State<ApiState>,
-    Json(req): Json<genome_service::genes::Search>,
+    PrivateJson(req): PrivateJson<genome_service::genes::Search>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::genes::search(&s.app, req).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
@@ -448,14 +515,14 @@ pub async fn clinvar_list(State(s): State<ApiState>) -> ApiResult<Vec<Value>> {
 }
 pub async fn clinvar_query(
     State(s): State<ApiState>,
-    Json(q): Json<genome_service::clinvar::Lookup>,
+    PrivateJson(q): PrivateJson<genome_service::clinvar::Lookup>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::clinvar::lookup(&s.app, q).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
 }
 pub async fn clinvar_region(
     State(s): State<ApiState>,
-    Json(q): Json<genome_service::clinvar::Region>,
+    PrivateJson(q): PrivateJson<genome_service::clinvar::Region>,
 ) -> Result<Response, ApiError> {
     let data = genome_service::clinvar::region(&s.app, q).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
@@ -495,8 +562,8 @@ pub struct ImportReq {
     name: Option<String>,
 }
 
-pub async fn import_reference(State(s): State<ApiState>, Json(r): Json<ImportReq>) -> ApiResult<Value> {
-    let (reference, job) = references::import(
+pub async fn import_reference(State(s): State<ApiState>, PrivateJson(r): PrivateJson<ImportReq>) -> ApiResult<Value> {
+    let (reference, mut job) = references::import(
         &s.app,
         references::ImportSource {
             path: r.path.into(),
@@ -505,7 +572,9 @@ pub async fn import_reference(State(s): State<ApiState>, Json(r): Json<ImportReq
             ..Default::default()
         },
     )
-    .await?;
+    .await
+    .map_err(|e| AppError::new(e.code))?;
+    jobs::public_job(&mut job);
     Ok(Json(json!({"reference": reference, "job": job})))
 }
 
@@ -519,7 +588,7 @@ pub struct DownloadRefReq {
 
 pub async fn download_reference(
     State(s): State<ApiState>,
-    Json(r): Json<DownloadRefReq>,
+    PrivateJson(r): PrivateJson<DownloadRefReq>,
 ) -> ApiResult<genome_core::model::DownloadRecord> {
     Ok(Json(
         downloads::add(
@@ -543,7 +612,7 @@ pub struct MatchReq {
 
 pub async fn match_reference(
     State(s): State<ApiState>,
-    Json(m): Json<MatchReq>,
+    PrivateJson(m): PrivateJson<MatchReq>,
 ) -> ApiResult<genome_core::reference::MatchReport> {
     Ok(Json(references::match_one(&s.app, &m.file_id, &m.reference_id).await?))
 }
@@ -557,11 +626,63 @@ pub async fn delete_reference(State(s): State<ApiState>, Path(id): Path<String>)
 
 // ------------------------------------------------------------------- jobs
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstrumentPreview {
+    directory: String,
+}
+
+pub async fn preview_instrument(
+    State(s): State<ApiState>,
+    PrivateJson(r): PrivateJson<InstrumentPreview>,
+) -> ApiResult<Value> {
+    Ok(Json(jobs::preview_instrument(&s.app, r.directory).await?))
+}
+
+fn job_response(mut job: genome_core::model::Job) -> Json<genome_core::model::Job> {
+    jobs::public_job(&mut job);
+    Json(job)
+}
+
+pub async fn archive_path(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<Value> {
+    Ok(Json(json!({"path":jobs::archive_path(&s.app,&id).await?})))
+}
+
+pub async fn archive_inspection(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<Value> {
+    Ok(Json(jobs::archive_inspection(&s.app, &id).await?))
+}
+
+pub async fn archive_space(
+    State(s): State<ApiState>,
+    PrivateJson(request): PrivateJson<jobs::ArchiveSpaceRequest>,
+) -> ApiResult<jobs::ArchiveSpace> {
+    Ok(Json(jobs::archive_space(&s.app, request).await?))
+}
+
 pub async fn create_job(
     State(s): State<ApiState>,
-    Json(r): Json<jobs::CreateJobRequest>,
+    PrivateJson(r): PrivateJson<jobs::CreateJobRequest>,
 ) -> ApiResult<genome_core::model::Job> {
-    Ok(Json(jobs::create(&s.app, r).await?))
+    let import = r.kind == genome_core::model::JobKind::ReferenceImport;
+    let job = jobs::create(&s.app, r)
+        .await
+        .map_err(|e| if import { AppError::new(e.code) } else { e })?;
+    Ok(job_response(job))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JobLookup {
+    client_request_id: String,
+}
+
+pub async fn lookup_job(
+    State(s): State<ApiState>,
+    PrivateJson(q): PrivateJson<JobLookup>,
+) -> ApiResult<genome_core::model::Job> {
+    Ok(job_response(
+        jobs::lookup_reads_zip(&s.app, &q.client_request_id).await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -572,29 +693,42 @@ pub struct JobListQuery {
 }
 
 pub async fn list_jobs(State(s): State<ApiState>, Query(q): Query<JobListQuery>) -> ApiResult<Value> {
-    let (items, total) = jobs::list(
+    let (mut items, total) = jobs::list(
         &s.app,
         q.group.as_deref().unwrap_or("all"),
         q.page.unwrap_or(1),
         q.page_size.unwrap_or(50),
     )
     .await?;
+    items.iter_mut().for_each(jobs::public_job);
     Ok(Json(json!({"items": items, "total": total})))
 }
 
 pub async fn get_job(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<genome_core::model::Job> {
-    Ok(Json(jobs::get(&s.app, &id).await?))
+    Ok(job_response(jobs::get(&s.app, &id).await?))
 }
 
 pub async fn job_events(
     State(s): State<ApiState>,
     Path(id): Path<String>,
 ) -> ApiResult<Vec<genome_core::model::JobEvent>> {
-    Ok(Json(jobs::events(&s.app, &id).await?))
+    let mut events = jobs::events(&s.app, &id).await?;
+    use genome_core::model::JobKind;
+    if !events.is_empty()
+        && matches!(
+            jobs::get(&s.app, &id).await?.kind,
+            JobKind::ReferenceImport | JobKind::Sha256 | JobKind::Quickcheck
+        )
+    {
+        for event in &mut events {
+            event.detail = None;
+        }
+    }
+    Ok(Json(events))
 }
 
 pub async fn cancel_job(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<genome_core::model::Job> {
-    Ok(Json(jobs::cancel(&s.app, &id).await?))
+    Ok(job_response(jobs::cancel(&s.app, &id).await?))
 }
 
 pub async fn discard_checkpoint(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<Value> {
@@ -603,7 +737,17 @@ pub async fn discard_checkpoint(State(s): State<ApiState>, Path(id): Path<String
 }
 
 pub async fn retry_job(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<genome_core::model::Job> {
-    Ok(Json(jobs::retry(&s.app, &id).await?))
+    match jobs::retry(&s.app, &id).await {
+        Ok(job) => Ok(job_response(job)),
+        Err(e) => {
+            // A failed retry can expose the stored source via a path-policy error.
+            let original = jobs::get(&s.app, &id).await?;
+            if original.kind == genome_core::model::JobKind::ReferenceImport {
+                return Err(AppError::new(e.code).into());
+            }
+            Err(e.into())
+        }
+    }
 }
 
 // -------------------------------------------------------------- downloads
@@ -624,7 +768,7 @@ pub async fn list_downloads(
 
 pub async fn add_download(
     State(s): State<ApiState>,
-    Json(r): Json<downloads::AddRequest>,
+    PrivateJson(r): PrivateJson<downloads::AddRequest>,
 ) -> ApiResult<genome_core::model::DownloadRecord> {
     Ok(Json(downloads::add(&s.app, r).await?))
 }
@@ -666,7 +810,7 @@ pub struct ThunderReq {
     url: String,
 }
 
-pub async fn thunder_link(State(s): State<ApiState>, Json(t): Json<ThunderReq>) -> ApiResult<Value> {
+pub async fn thunder_link(State(s): State<ApiState>, PrivateJson(t): PrivateJson<ThunderReq>) -> ApiResult<Value> {
     let _permit = s.app.online().await?;
     genome_download::url_guard::classify(&t.url)
         .map_err(|e| AppError::invalid("链接格式不受支持", "Unsupported link").with_detail(e))?;
@@ -694,7 +838,7 @@ pub async fn get_settings_storage(State(s): State<ApiState>) -> ApiResult<Storag
 fn json_body<T>(payload: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
     payload
         .map(|Json(v)| v)
-        .map_err(|e| ApiError(AppError::invalid("设置格式无效", "Invalid settings").with_detail(e.body_text())))
+        .map_err(|_| ApiError(AppError::invalid("设置格式无效", "Invalid settings")))
 }
 
 pub async fn put_settings_general(
@@ -789,7 +933,7 @@ pub async fn engines(State(s): State<ApiState>) -> ApiResult<genome_service::Eng
 }
 
 pub async fn reprobe(State(s): State<ApiState>) -> ApiResult<genome_service::EngineSet> {
-    Ok(Json(s.app.reprobe_engines().await))
+    Ok(Json(s.app.reprobe_engines().await?))
 }
 
 pub async fn monitor(State(s): State<ApiState>) -> ApiResult<Value> {
@@ -806,7 +950,7 @@ pub struct OfflineChoice {
 }
 pub async fn offline_set(
     State(s): State<ApiState>,
-    Json(choice): Json<OfflineChoice>,
+    PrivateJson(choice): PrivateJson<OfflineChoice>,
 ) -> ApiResult<usage::UsageStatus> {
     let app = s.app.clone();
     Ok(Json(
@@ -826,7 +970,10 @@ pub struct UsageSet {
     rpc_nodes: Option<Vec<String>>,
 }
 
-pub async fn usage_set(State(s): State<ApiState>, Json(u): Json<UsageSet>) -> ApiResult<usage::UsageStatus> {
+pub async fn usage_set(
+    State(s): State<ApiState>,
+    PrivateJson(u): PrivateJson<UsageSet>,
+) -> ApiResult<usage::UsageStatus> {
     if let Some(nodes) = u.rpc_nodes {
         usage::set_nodes(&s.app, &nodes).await?;
     }
@@ -872,7 +1019,10 @@ pub struct OnboardingDone {
     theme: Option<String>,
 }
 
-pub async fn onboarding_complete(State(s): State<ApiState>, Json(d): Json<OnboardingDone>) -> ApiResult<Value> {
+pub async fn onboarding_complete(
+    State(s): State<ApiState>,
+    PrivateJson(d): PrivateJson<OnboardingDone>,
+) -> ApiResult<Value> {
     let mut g: GeneralSettings = s.app.get_setting(KEY_GENERAL).await?;
     if let Some(l) = d.language.filter(|l| matches!(l.as_str(), "zh-CN" | "en")) {
         g.language = l;
@@ -897,13 +1047,60 @@ pub async fn onboarding_complete(State(s): State<ApiState>, Json(d): Json<Onboar
 
 // ------------------------------------------------------------------- SSE
 
-pub async fn events(State(s): State<ApiState>) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
-    let rx = s.app.subscribe();
-    let stream = BroadcastStream::new(rx).filter_map(|r| {
-        let e = r.ok()?;
-        SseEvent::default().event(e.name()).json_data(&e).ok().map(Ok)
-    });
-    Sse::new(stream).keep_alive(KeepAlive::default())
+// Validate each NAS session again before sending an event. An idle stream
+// also closes promptly after logout, expiry or revocation in another tab.
+// No session identifier is sent to the browser. The regular reconnect must
+// pass the HTTP guard again. Desktop bearer sessions have no cookie row.
+fn event_stream(
+    rx: BroadcastStream<genome_service::events::Event>,
+    session: Option<(genome_storage::Db, String)>,
+    idle: std::time::Duration,
+) -> impl Stream<Item = Result<SseEvent, Infallible>> {
+    futures_util::stream::unfold((rx, session), move |(mut rx, session)| async move {
+        loop {
+            let next = if session.is_some() {
+                tokio::time::timeout(idle, rx.next()).await.ok()
+            } else {
+                Some(rx.next().await)
+            };
+            if let Some((db, h)) = &session {
+                let h = h.clone();
+                if !db
+                    .call(move |c| genome_storage::auth::session_active(c, &h))
+                    .await
+                    .unwrap_or(false)
+                {
+                    return None;
+                }
+            }
+            let Some(item) = next else { continue };
+            // A lagged client needs an authoritative snapshot. End the
+            // stream and let its normal reconnect trigger a refresh.
+            let mut e = item?.ok()?;
+            if let genome_service::events::Event::JobUpdated(job) = &mut e {
+                jobs::public_job(job);
+            }
+            if let Ok(event) = SseEvent::default().event(e.name()).json_data(&e) {
+                return Some((Ok(event), (rx, session)));
+            }
+        }
+    })
+}
+
+pub async fn events(State(s): State<ApiState>, req: Request) -> Result<Response, ApiError> {
+    let session = match &s.auth {
+        AuthMode::Token(_) => None,
+        AuthMode::Session => {
+            let token = session_token(&req).ok_or_else(|| AppError::new(ErrorCode::Unauthorized))?;
+            Some((s.app.db.clone(), auth::token_hash(&token)))
+        }
+    };
+    let stream = event_stream(
+        BroadcastStream::new(s.app.subscribe()),
+        session,
+        std::time::Duration::from_secs(10),
+    );
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()).into_response())
 }
 
 // ------------------------------------------------------------ tools & store
@@ -924,7 +1121,7 @@ pub async fn uninstall_tool(State(s): State<ApiState>, Path(id): Path<String>) -
 pub async fn run_tool(
     State(s): State<ApiState>,
     Path(id): Path<String>,
-    Json(req): Json<tools::RunToolRequest>,
+    PrivateJson(req): PrivateJson<tools::RunToolRequest>,
 ) -> ApiResult<genome_core::model::Job> {
     Ok(Json(tools::run(&s.app, &id, req).await?))
 }
@@ -933,7 +1130,7 @@ pub async fn run_tool(
 
 pub async fn genome_preview(
     State(s): State<ApiState>,
-    Json(req): Json<workflows::StartWorkflowRequest>,
+    PrivateJson(req): PrivateJson<workflows::StartWorkflowRequest>,
 ) -> ApiResult<Value> {
     Ok(Json(genome_service::genome::preview(&s.app, &req).await?))
 }
@@ -948,7 +1145,7 @@ pub async fn list_workflows(State(s): State<ApiState>) -> ApiResult<Vec<genome_c
 
 pub async fn start_workflow(
     State(s): State<ApiState>,
-    Json(req): Json<workflows::StartWorkflowRequest>,
+    PrivateJson(req): PrivateJson<workflows::StartWorkflowRequest>,
 ) -> ApiResult<genome_core::model::WorkflowRecord> {
     Ok(Json(workflows::start(&s.app, req).await?))
 }
@@ -998,4 +1195,53 @@ pub async fn report_content(State(s): State<ApiState>, Path(id): Path<String>) -
         bytes,
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod event_tests {
+    use super::*;
+    use genome_service::events::Event;
+    use genome_storage::auth::{create_session, delete_session};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn session_revocation_stops_queued_events_and_idle_streams() {
+        let db = genome_storage::Db::open_in_memory().unwrap();
+        db.with(|c| create_session(c, "synthetic", "2999-01-01T00:00:00Z", None))
+            .unwrap();
+        let (tx, _) = tokio::sync::broadcast::channel(8);
+        let subscribe = || {
+            Box::pin(event_stream(
+                BroadcastStream::new(tx.subscribe()),
+                Some((db.clone(), "synthetic".into())),
+                Duration::from_millis(10),
+            ))
+        };
+        let mut lagged = subscribe();
+        for _ in 0..12 {
+            tx.send(Event::FilesChanged).unwrap();
+        }
+        assert!(lagged.next().await.is_none());
+        let mut active = subscribe();
+        let mut desktop = Box::pin(event_stream(
+            BroadcastStream::new(tx.subscribe()),
+            None,
+            Duration::from_secs(1),
+        ));
+        tx.send(Event::FilesChanged).unwrap();
+        assert!(active.next().await.is_some());
+        assert!(desktop.next().await.is_some());
+        tx.send(Event::ReferencesChanged).unwrap();
+        let mut idle = subscribe();
+        db.with(|c| delete_session(c, "synthetic")).unwrap();
+        assert!(tokio::time::timeout(Duration::from_secs(2), active.next())
+            .await
+            .unwrap()
+            .is_none());
+        assert!(tokio::time::timeout(Duration::from_secs(2), idle.next())
+            .await
+            .unwrap()
+            .is_none());
+        assert!(desktop.next().await.is_some());
+    }
 }

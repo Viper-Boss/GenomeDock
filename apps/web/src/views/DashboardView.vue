@@ -15,6 +15,7 @@ import {
   ListChecks,
   ListTree,
   PieChart,
+  ClipboardCheck,
   ShieldCheck,
 } from 'lucide-vue-next'
 import WorkspaceHelix from '../components/WorkspaceHelix.vue'
@@ -41,7 +42,7 @@ import FormatTag from '../components/FormatTag.vue'
 import { api } from '../api/client'
 import type { Dashboard } from '../api/types'
 import { useApp } from '../stores/app'
-import { useLive } from '../stores/live'
+import { latestJob, useLive } from '../stores/live'
 import { bytes, elapsed, middle, speed } from '../utils/format'
 
 const { t, locale } = useI18n()
@@ -54,6 +55,12 @@ const failed = ref(false)
 const l = (zh: string, en: string) => (locale.value === 'en' ? en : zh)
 let requestId = 0
 const entrances = computed(() => [
+  {
+    icon: ClipboardCheck,
+    to: '/personal',
+    label: t('nav.personal'),
+    desc: l('文件验收、覆盖盲区与收藏复查', 'Check files, coverage and favorites'),
+  },
   {
     icon: BookUser,
     to: '/profiles',
@@ -115,7 +122,7 @@ onBeforeUnmount(() => {
   requestId++
   window.clearTimeout(timer)
 })
-const jobs = computed(() => (d.value?.recent_jobs ?? []).map((j) => live.jobs[j.id] ?? j))
+const jobs = computed(() => (d.value?.recent_jobs ?? []).map((j) => latestJob(j, live.jobs[j.id])))
 const stats = computed(() => [
   {
     icon: Folder,

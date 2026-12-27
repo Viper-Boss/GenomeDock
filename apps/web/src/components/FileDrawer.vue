@@ -1,12 +1,13 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- File details: Basics / Sequencing / Technical / Integrity. -->
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { Copy, FolderOpen, Link2, Link2Off, RefreshCw, Trash2, X } from 'lucide-vue-next'
 import FormatTag from './FormatTag.vue'
 import CopyText from './CopyText.vue'
+import RemoveRegistration from './RemoveRegistration.vue'
 import VersionEvidencePanel from '../components/VersionEvidencePanel.vue'
 import { api, requestId } from '../api/client'
 import type { FileDetail, FileReferenceMatch, Job, ReferenceRecord } from '../api/types'
@@ -25,17 +26,27 @@ const tab = ref<'basic' | 'seq' | 'tech' | 'verify'>('basic')
 const d = ref<FileDetail | null>(null)
 const refs = ref<ReferenceRecord[]>([])
 const busy = ref(false)
+const removing = ref(false)
+const drawer = ref<HTMLElement>()
+let loadVersion = 0
 
 async function load() {
+  const version = ++loadVersion
+  const id = props.id
+  if (d.value?.file.id !== id) d.value = null
   try {
-    const [det, r] = await Promise.all([api.get<FileDetail>(`/api/v1/files/${props.id}`), api.get<ReferenceRecord[]>('/api/v1/references')])
-    d.value = det
+    const [det, r] = await Promise.all([api.get<FileDetail>(`/api/v1/files/${id}`), api.get<ReferenceRecord[]>('/api/v1/references')])
+    if (version !== loadVersion || id !== props.id) return
+    d.value = det.file.id === id ? det : null
     refs.value = r
-  } catch (e) {
-    app.fail(e)
+  } catch {
+    if (version === loadVersion && id === props.id && !removing.value) {
+      app.toast(locale.value === 'en' ? 'File details unavailable. Refresh the library.' : '无法读取文件详情，请刷新文件库。', 'err')
+    }
   }
 }
-watch(() => props.id, load, { immediate: true })
+onBeforeUnmount(() => { loadVersion++ })
+watch(() => props.id, () => { removing.value = false; load() }, { immediate: true })
 watch(() => [live.filesTick, live.refsTick], load)
 
 const f = computed(() => d.value?.file)
@@ -78,15 +89,12 @@ async function bind(referenceId: string | null) {
     app.fail(e)
   }
 }
-async function remove() {
-  if (!confirm(t('files.removeConfirm'))) return
-  try {
-    await api.del(`/api/v1/files/${props.id}/registration`)
-    app.toast(t('files.removed'), 'ok')
-    emit('removed')
-  } catch (e) {
-    app.fail(e)
-  }
+function removed() {
+  const search = drawer.value?.closest('.page')?.querySelector<HTMLInputElement>('.toolbar input[type="search"]')
+  removing.value = false
+  app.toast(locale.value === 'en' ? 'Registration removed. Original files kept.' : '已移除登记，原文件已保留。', 'ok')
+  emit('removed')
+  nextTick(() => { if (search?.isConnected) search.focus({ preventScroll: true }) })
 }
 async function downloadCandidate(resourceId: string) {
   try {
@@ -110,7 +118,7 @@ const statusCls = (s: string) => ({ exact: 'ok', partial: 'warn', mismatch: 'err
 </script>
 
 <template>
-  <aside class="drawer card">
+  <aside ref="drawer" class="drawer card">
     <div v-if="!f" class="skeleton" style="height: 240px" />
     <template v-else>
       <div class="dh">
@@ -169,12 +177,14 @@ const statusCls = (s: string) => ({ exact: 'ok', partial: 'warn', mismatch: 'err
         </div>
 
         <div class="row wrap">
-          <button class="btn sm" @click="router.push(`/convert?file=${f.id}`)">{{ t('files.openConvert') }}</button>
+          <button v-if="['fastq','fastq_gz'].includes(f.format)" class="btn primary sm" @click="router.push({ path:'/convert', query:{ kind:'reads_pack', file:f.id } })">{{ t('kinds.reads_pack') }}</button>
+          <button v-else class="btn sm" @click="router.push(`/convert?file=${f.id}`)">{{ t('files.openConvert') }}</button>
           <button v-if="isTauri()" class="btn sm" @click="revealPath(f.path)"><FolderOpen :size="14" />{{ t('files.reveal') }}</button>
           <button class="btn sm" @click="copyRedacted"><Copy :size="14" />{{ t('files.copyPath') }}</button>
           <span class="spacer" />
-          <button class="btn sm danger" @click="remove"><Trash2 :size="14" />{{ t('common.remove') }}</button>
+          <button class="btn sm danger" :disabled="busy" aria-haspopup="dialog" @click="removing = true"><Trash2 :size="14" />{{ locale === 'en' ? 'Remove registration' : '移除登记' }}</button>
         </div>
+        <RemoveRegistration v-if="removing" :key="f.id" kind="file" :id="f.id" @close="removing = false" @removed="removed" />
       </div>
 
       <div v-else-if="tab === 'seq'" class="stack pad">
@@ -243,7 +253,7 @@ const statusCls = (s: string) => ({ exact: 'ok', partial: 'warn', mismatch: 'err
         <div class="row wrap">
           <button v-if="isAln" class="btn sm" :disabled="busy" @click="job('quickcheck')">{{ t('files.runQuickcheck') }}</button>
           <button class="btn sm" :disabled="busy" @click="job('sha256')">{{ t('files.runSha') }}</button>
-          <button v-if="!f.index_path" class="btn sm" :disabled="busy" @click="job(f.format.startsWith('fasta') ? 'faidx' : 'index')">{{ t('files.createIndex') }}</button>
+          <button v-if="!f.index_path && !['fastq','fastq_gz'].includes(f.format)" class="btn sm" :disabled="busy" @click="job(f.format.startsWith('fasta') ? 'faidx' : 'index')">{{ t('files.createIndex') }}</button>
         </div>
       </div>
     </template>
