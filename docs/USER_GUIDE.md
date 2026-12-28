@@ -1,5 +1,7 @@
 # 用户指南 / User guide
 
+[中文首页](../README.md) · [English quick start](../README.en.md)
+
 ## 本地工作台
 
 **升级前请退出旧版。** 同一个应用数据目录只运行一个 GenomeDock 服务。看到“已在使用此数据目录”时，请切回原窗口或等待原进程完全退出。浏览器仍可从多个标签页访问同一个服务。NAS 或容器请使用支持文件锁的本地数据卷，不要靠删除锁文件来重试。
@@ -166,6 +168,8 @@
 核对结果只描述读取当时的文件与给定摘要是否一致，不能证明清单来源、样本身份或数据质量。文件登记按秒记录修改时间，同秒同大小的替换可能在列表中看不出来。移动、改动或恢复文件后，请重新计算校验值。原始仪器目录请走[仪器目录归档](#仪器目录归档)。
 
 #### 查找清单问题行
+
+> **版本提示**　查找问题行、对照更正后的清单和保存交付核对单为 [PR #51](https://github.com/Viper-Boss/GenomeDock/pull/51) 的开发预览。v0.1.5 支持上文的批量核对和打包。
 
 例如，交付方说第 7 行重复了。展开「导入或粘贴 SHA-256 清单」，在「问题行」里[选「文件名重复」](media/incremental/delivery-reason-zh-CN-320-dark.png)，就能看到第 2 行和第 7 行都指向文件 #2。行号从清单第一行数起，包括空行。文件编号按本次选择排列。
 
@@ -344,8 +348,8 @@ Before replacing a manifest, select **Keep current results**. Load the corrected
    参考基因组较大，如需放到其他磁盘，可在启动前设置环境变量 `GENOMEDOCK_PUBLIC_DIR=D:\GenomeDock`。
 4. 卸载不会删除你的基因组文件。
 
-> 代码签名由 SignPath Foundation 免费提供（申请中，见 [CODE_SIGNING.md](CODE_SIGNING.md)）。未签名的安装包可能触发
-> SmartScreen 提示，选择“更多信息 → 仍要运行”；可对照 Release 中的 `.sha256` 校验文件。
+> Windows 安装包目前[未做代码签名](../README.md#code-signing)。安装前请用 PowerShell 的 `Get-FileHash` 核对发布页所附的 `.sha256` 文件。
+> 如果校验值不一致，请停止安装。确认来源可信且校验一致后，若 SmartScreen 提示，可选择“更多信息 → 仍要运行”。
 
 ### 飞牛 fnOS（x86 / ARM64）
 1. 根据机器 CPU 选择 `genomedock_<版本>_x86.fpk` 或 `genomedock_<版本>_arm.fpk`。
@@ -358,9 +362,11 @@ Before replacing a manifest, select **Keep current results**. Load the corrected
 5. 需要外网访问时，请通过 fnOS 的反向代理/HTTPS 访问，不要直接把 17878 端口映射到公网。
 
 ### Docker
+先把 [compose.yaml](../packaging/docker/compose.yaml) 中的 `/path/to/genomes` 改成主机上的基因组文件目录（容器内为 `/genomes`）。
+示例默认开启匿名统计，若需关闭，请将 `GENOMEDOCK_USAGE_STATS` 设为 `"off"`。在仓库根目录运行以下命令。
+
 ```bash
-docker compose -f packaging/docker/compose.yaml up -d
-# 把 compose.yaml 里的 /path/to/genomes 改成你的基因组文件目录（容器内为 /genomes）
+docker compose -f packaging/docker/compose.yaml up -d --build
 ```
 
 ## 2. 典型流程：把微基因等机构给的 CRAM 解成 BAM
