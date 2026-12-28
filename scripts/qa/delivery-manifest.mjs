@@ -565,10 +565,55 @@ async function scenario(session, language, width) {
       )
       await fit()
     }
-    await reason.selectOption('invalid')
+    // The wrapped label is decorative. Native names and key handling must work.
+    const picker = issues.getByRole('combobox', {
+      name: language === 'en' ? 'Filter by reason' : '按原因筛选',
+      exact: true,
+    })
+    await picker.press('ArrowDown')
+    assert.equal(await reason.inputValue(), 'invalid')
+    await picker.press('Tab')
+    assert(await input.evaluate((el) => el === document.activeElement))
     await locate(4090)
     assert.equal(await reason.inputValue(), 'invalid')
     assert.deepEqual(await numbers(), [4090])
+    step('readable filter counts at twice the text size')
+    const viewport = page.viewportSize()
+    const initialFont = await page.evaluate(() => document.documentElement.style.fontSize)
+    try {
+      await page.setViewportSize({ ...viewport, width: 320 })
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '32px'
+      })
+      const selectedLabel = issues.locator('.selected')
+      const option = await reason.evaluate((el) => el.selectedOptions[0].textContent.trim())
+      assert.equal((await selectedLabel.textContent()).trim(), option)
+      assert.equal(await selectedLabel.locator('.amount').innerText(), '· 4089')
+      assert(
+        await selectedLabel.evaluate((el) => {
+          const amount = el.querySelector('.amount')
+          const rect = amount.getBoundingClientRect()
+          const bounds = el.getBoundingClientRect()
+          return (
+            amount.getClientRects().length === 1 &&
+            rect.left >= bounds.left &&
+            rect.right <= el.querySelector('svg').getBoundingClientRect().left &&
+            rect.top >= bounds.top &&
+            rect.bottom <= bounds.bottom &&
+            el.scrollWidth <= el.clientWidth + 1 &&
+            el.scrollHeight <= el.clientHeight + 1
+          )
+        }),
+      )
+      await reason.focus()
+      assert.equal(await reason.evaluate((el) => el === document.activeElement), true)
+    } finally {
+      await page.evaluate((font) => {
+        document.documentElement.style.fontSize = font
+      }, initialFont)
+      await page.setViewportSize(viewport)
+    }
+    step('invalid drafts and blank lines preserve the current issue page')
     // Simulate actual keystrokes. A numeric suffix must not become a new query.
     for (const draft of ['4.2', '4e3', '123456789']) {
       await input.fill('')

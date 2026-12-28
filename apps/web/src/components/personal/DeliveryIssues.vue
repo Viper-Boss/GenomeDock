@@ -4,6 +4,7 @@ import { computed, nextTick, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   ArrowRight,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ListFilter,
@@ -42,6 +43,9 @@ const issues = computed(() => {
   return { rows, counts }
 })
 const filter = ref<'all' | ManifestIssue>('all')
+const filterLabel = computed(() =>
+  filter.value === 'all' ? l('全部原因', 'All reasons') : labels.value[filter.value],
+)
 const filtered = computed(() =>
   filter.value === 'all'
     ? issues.value.rows
@@ -173,18 +177,28 @@ function resetControls() {
       <div class="controls">
         <label>
           {{ l('按原因筛选', 'Filter by reason') }}
-          <select
-            ref="selector"
-            v-model="filter"
-            class="select"
-            data-test="delivery-issue-reason"
-            @change="firstPage"
-          >
-            <option value="all">{{ l('全部原因', 'All reasons') }} · {{ issues.rows.length }}</option>
-            <option v-for="[key, count] in issues.counts" :key="key" :value="key">
-              {{ labels[key] }} · {{ count }}
-            </option>
-          </select>
+          <span class="picker">
+            <select
+              ref="selector"
+              v-model="filter"
+              class="select"
+              data-test="delivery-issue-reason"
+              @change="firstPage"
+            >
+              <option value="all">{{ l('全部原因', 'All reasons') }} · {{ issues.rows.length }}</option>
+              <option v-for="[key, count] in issues.counts" :key="key" :value="key">
+                {{ labels[key] }} · {{ count }}
+              </option>
+            </select>
+            <!-- The native picker handles focus, keys and touch. Its closed
+                 display cannot wrap a long reason with a four-digit count. -->
+            <span class="selected" aria-hidden="true">
+              <span
+                >{{ filterLabel }} <span class="amount">· {{ filtered.length }}</span></span
+              >
+              <ChevronDown :size="15" />
+            </span>
+          </span>
         </label>
         <div class="search">
           <label>
@@ -334,8 +348,40 @@ label {
   gap: 5px;
   font-weight: 550;
 }
+.picker {
+  position: relative;
+}
+.picker select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+  opacity: 0;
+}
+.selected {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 5px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  background: var(--card);
+  pointer-events: none;
+}
+.amount {
+  white-space: nowrap;
+}
+.picker select:focus-visible + .selected {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+.search input,
 .search button {
-  height: 36px;
+  height: max(36px, 1.8rem);
 }
 .hint {
   font-size: 0.78rem;
@@ -367,6 +413,9 @@ li {
   align-items: center;
   white-space: nowrap;
   font-weight: 600;
+}
+.line svg {
+  flex: none;
 }
 .reason:last-child {
   grid-column: 2 / -1;
@@ -426,6 +475,16 @@ li:focus-visible {
   }
   .pager {
     justify-content: center;
+  }
+}
+@container (max-width: 12rem) {
+  li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .locate {
+    grid-column: 1;
+    grid-row: 3;
+    justify-self: start;
   }
 }
 </style>

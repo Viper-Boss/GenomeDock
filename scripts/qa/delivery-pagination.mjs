@@ -21,8 +21,10 @@ async function review(session, language) {
   const hash = digest(input)
   const paths = Array.from({ length: 18 }, (_, i) => join(pub, 'QA-canary-' + i + '.fq.gz'))
   for (const p of paths) copyFileSync(input, p)
+  step('register 18 temporary inputs')
   const { registered } = await api('/files/register', { paths })
   assert.equal(registered.length, 18)
+  step('load narrow dark personal workspace')
   const page = await ctx.newPage()
   page.setDefaultTimeout(12000)
   await page.emulateMedia({ colorScheme: 'dark' })
@@ -31,8 +33,14 @@ async function review(session, language) {
   const panel = page.locator('.delivery')
   const btn = (s) => panel.locator('[data-test=delivery-' + s + ']')
   const boxes = panel.locator('.choice input')
+  step('wait for 18 selectable records')
   await boxes.nth(17).waitFor()
-  for (let i = 17; i >= 0; i--) await boxes.nth(i).check()
+  for (let i = 17; i >= 0; i--) {
+    step('select record ' + (i + 1))
+    await boxes.nth(i).check()
+  }
+  step('inspect the 18 selected records')
+  assert.equal(await panel.locator('.choice input:checked').count(), 18)
   await panel.locator('.scope .primary').click()
   await panel.locator('#delivery-file-18').waitFor()
   step('compare the first file only')
@@ -128,7 +136,7 @@ async function review(session, language) {
         [
           document.documentElement,
           node,
-          ...node.querySelectorAll('button,li,select,label,.count,.line'),
+          ...node.querySelectorAll('button,li,select,label,.count,.line,.selected'),
         ].every((el) => el.scrollWidth <= el.clientWidth + 1),
       ),
     )
