@@ -15,6 +15,10 @@ export type ManifestReason =
   | 'ambiguous'
   | 'unavailable'
   | 'unselected'
+export type ManifestIssue = Exclude<ManifestReason, 'matched' | 'manual_match'>
+export function isManifestIssue(reason: ManifestReason): reason is ManifestIssue {
+  return reason !== 'matched' && reason !== 'manual_match'
+}
 export interface ManifestRow {
   line: number
   reason: ManifestReason
@@ -33,6 +37,12 @@ export interface ManifestReport {
   values: Map<string, string>
   rejected: number
   uncovered: number
+}
+
+// "rejected" includes entries that were deliberately not applied because
+// a matching manual value was retained. Those lines need no further review.
+export function countManifestIssues(report: ManifestReport) {
+  return report.rejected - report.counts.manual_match
 }
 
 // Do not split a megabyte of blank lines into a million array entries.

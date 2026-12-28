@@ -1,33 +1,36 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ChevronLeft, ChevronRight, FileUp, X } from 'lucide-vue-next'
+import { FileUp, X } from 'lucide-vue-next'
+import DeliveryIssues from './DeliveryIssues.vue'
 import {
   MANIFEST_MAX_BYTES,
   MANIFEST_MAX_LINES,
+  countManifestIssues,
   readManifestFile,
   type ManifestError,
   type ManifestReport,
 } from './deliveryManifest'
-import { manifestReasons } from './deliveryReview'
 
 const props = defineProps<{
   report: ManifestReport
   locked: boolean
-  numbers: ReadonlyMap<string, number>
+  filesByLine: ReadonlyMap<number, number>
 }>()
 const emit = defineEmits<{
   update: [text: string, problem: ManifestError | null, reading: boolean]
+  jump: [number: number, from: EventTarget | null]
+  leave: []
 }>()
 const { locale } = useI18n()
 const l = (zh: string, en: string) => (locale.value === 'en' ? en : zh)
-const reasons = computed(() => manifestReasons(l))
 const pasted = ref('')
 const importing = ref(false)
 const fromFile = ref(false)
 const failed = ref<ManifestError | null>(null)
 const error = computed(() => failed.value ?? props.report.error)
+const issueCount = computed(() => countManifestIssues(props.report))
 const errors = computed(() => ({
   size: l('清单超过 1 MiB，请拆分后再试。', 'Over 1 MiB. Split the list and try again.'),
   lines: l('清单行数超限，请拆分后再试。', 'Too many lines. Split the list and try again.'),
@@ -35,16 +38,13 @@ const errors = computed(() => ({
   empty: l('清单为空，请重新选择。', 'Empty list. Choose another file.'),
   read: l('读取失败，请重新选择。', 'Unable to read this list. Choose it again.'),
 }))
-const issues = computed(() =>
-  props.report.rows.filter((row) => !['matched', 'manual_match'].includes(row.reason)),
+// Keep private IDs and checksums out of the navigation model.
+const lines = computed(() =>
+  props.report.rows.map(({ line, reason }) => ({ line, reason, number: props.filesByLine.get(line) })),
 )
-const pageSize = 8
-const page = ref(0)
-const pages = computed(() => Math.ceil(issues.value.length / pageSize))
-const slice = computed(() => issues.value.slice(page.value * pageSize, (page.value + 1) * pageSize))
-watch(pages, (count) => {
-  page.value = Math.max(0, Math.min(page.value, count - 1))
-})
+function toggle(event: Event) {
+  if (!(event.currentTarget as HTMLDetailsElement).open) emit('leave')
+}
 
 // File contents go only to the in-memory reconciler. Don't echo arbitrary
 // lines, paths, read exceptions or the name of the manifest in the UI.
@@ -54,7 +54,6 @@ onBeforeUnmount(() => {
 })
 function change(text = '', problem: ManifestError | null = null, reading = false, file = false) {
   generation++
-  page.value = 0
   fromFile.value = file
   failed.value = problem
   importing.value = reading
@@ -91,7 +90,7 @@ async function pick(event: Event) {
 </script>
 
 <template>
-  <details class="manifest">
+  <details class="manifest" @toggle="toggle">
     <summary>{{ l('导入或粘贴 SHA-256 清单', 'Load or paste a SHA-256 manifest') }}</summary>
     <div class="fields">
       <p>
@@ -158,47 +157,23 @@ async function pick(event: Event) {
       <div v-else-if="!importing && (fromFile || pasted)" class="tally row wrap" role="status">
         <span
           >{{ l('填入', 'Filled') }} {{ report.values.size }} · {{ l('跳过行数', 'Lines skipped') }}
-          {{ report.rejected }}</span
+          {{ issueCount }}</span
         >
         <span v-if="report.counts.manual_match"
-          >{{ l('含手填一致', 'Including matching manual entries') }} {{ report.counts.manual_match }}</span
+          >{{ l('与手填值一致', 'Manual entries retained') }} {{ report.counts.manual_match }}</span
         >
         <strong v-if="report.uncovered"
           >{{ l('清单未覆盖', 'Files not covered') }} {{ report.uncovered }}</strong
         >
       </div>
-      <div v-if="issues.length" class="issues">
-        <div
-          v-for="issue in slice"
-          :key="issue.line"
-          class="issue"
-          data-test="delivery-issue"
-          :data-reason="issue.reason"
-        >
-          <span>{{ l('行', 'Line') }} {{ issue.line }}</span>
-          <span>{{ reasons[issue.reason] }}</span>
-          <span v-if="issue.id">#{{ numbers.get(issue.id) }}</span>
-        </div>
-        <div v-if="pages > 1" class="row wrap pager">
-          <button
-            class="btn sm"
-            :disabled="!page"
-            :aria-label="l('上一页问题', 'Previous issues')"
-            @click="page--"
-          >
-            <ChevronLeft :size="15" />
-          </button>
-          <span aria-live="polite">{{ page + 1 }} / {{ pages }}</span>
-          <button
-            class="btn sm"
-            :disabled="page + 1 >= pages"
-            :aria-label="l('下一页问题', 'Next issues')"
-            @click="page++"
-          >
-            <ChevronRight :size="15" />
-          </button>
-        </div>
-      </div>
+      <slot />
+      <DeliveryIssues
+        v-if="!error && !importing && issueCount"
+        :lines="lines"
+        :locked="locked"
+        @jump="(number, from) => emit('jump', number, from)"
+        @leave="emit('leave')"
+      />
     </div>
   </details>
 </template>
@@ -264,31 +239,9 @@ textarea {
   width: 100%;
   min-width: 0;
 }
-.issues {
-  border-radius: 12px;
-  border: 1px solid var(--border);
-  overflow: hidden;
-}
-.issue {
-  display: grid;
-  grid-template-columns: minmax(50px, auto) 1fr auto;
-  gap: 12px;
-  align-items: baseline;
-  padding: 8px 12px;
-  background: var(--card);
-}
-.issue + .issue {
-  border-top: 1px solid var(--border);
-}
-.issue span:first-child,
 .tally strong {
   color: var(--warning);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-}
-.pager {
-  justify-content: flex-end;
-  padding: 6px;
-  background: var(--card-2);
 }
 </style>

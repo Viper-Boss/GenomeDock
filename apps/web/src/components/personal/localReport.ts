@@ -35,7 +35,7 @@ const tags = [
 ] as const
 type ReportTag = (typeof tags)[number]
 const allowed = new Set<string>(tags)
-const names = ['GenomeDock-Review.html', 'GenomeDock-Annual.html'] as const
+const names = ['GenomeDock-Review.html', 'GenomeDock-Annual.html', 'GenomeDock-Delivery.html'] as const
 
 // Pass only static report styles. User-derived values belong in text nodes.
 // The document is never attached to a live browsing context.
@@ -45,11 +45,14 @@ export function localReport(title: string, en: boolean, css: string) {
   doc.documentElement.lang = en ? 'en' : 'zh-CN'
   const charset = doc.createElement('meta')
   charset.setAttribute('charset', 'utf-8')
+  const viewport = doc.createElement('meta')
+  viewport.name = 'viewport'
+  viewport.content = 'width=device-width, initial-scale=1'
   const policy = doc.createElement('meta')
   policy.httpEquiv = 'Content-Security-Policy'
   policy.content =
     "default-src 'none'; script-src 'none'; connect-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
-  doc.head.prepend(charset, policy)
+  doc.head.prepend(charset, policy, viewport)
   const style = doc.createElement('style')
   style.textContent = css
   doc.head.appendChild(style)
