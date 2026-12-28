@@ -24,7 +24,12 @@ import { deliveryGaps, digestState, indexState, isAlignment, referenceState, ver
 import DeliveryLedger from './DeliveryLedger.vue'
 import DeliveryReport from './DeliveryReport.vue'
 import DeliveryManifestInput from './DeliveryManifestInput.vue'
-import { reconcileManifest, type ManifestDecision, type ManifestError } from './deliveryManifest'
+import {
+  countManifestIssues,
+  reconcileManifest,
+  type ManifestDecision,
+  type ManifestError,
+} from './deliveryManifest'
 import { useDeliveryRecheck, type Outcome } from './deliveryRecheck'
 import { useDeliveryQueue } from './deliveryQueue'
 import { checkable, sameSource, manifestReasons, type DeliveryRow } from './deliveryReview'
@@ -611,7 +616,7 @@ const refs = computed(() => ({
       :rows="rows"
       :revision="revision"
       :disabled="singleBusy || importing"
-      :issues="batch.rejected - batch.counts.manual_match"
+      :issues="countManifestIssues(batch)"
       :error="!!manifestError"
       @result="receive"
       @stale="markStale"

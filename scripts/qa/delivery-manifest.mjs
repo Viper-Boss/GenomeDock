@@ -519,8 +519,8 @@ async function scenario(session, language, width) {
   await privacy()
   await shot('issues')
   step('only unambiguous issue lines can jump back and forth')
+  const selected = order.filter((id) => records.get(id).display_name !== unselected)
   await localNavigation(async () => {
-    const selected = order.filter((id) => records.get(id).display_name !== unselected)
     const targets = [null, null, a, a, b, null, c, c]
     for (const [index, target] of targets.entries()) {
       const line = by('issue').nth(index)
@@ -530,6 +530,112 @@ async function scenario(session, language, width) {
     }
   })
   await summary(5, 0)
+  step('4096 nonblank entries, filtered page 512 and exact physical line numbers')
+  await localNavigation(async () => {
+    // The valid first line is not an issue. Blank lines still count for lookup,
+    // even though only the nonblank entries count towards the import limit.
+    await load([
+      line(b),
+      ...Array(4089).fill(marker),
+      line(c),
+      '\r\n'.repeat(100000) + line(c, badHash),
+      sum(b) + '  ../' + marker,
+      line(a),
+      line(a),
+      sum(a) + '  ' + unselected,
+    ])
+    await summary(5, 1)
+    const issues = by('issues')
+    const reason = by('issue-reason')
+    const input = by('issue-line')
+    const current = by('issue').and(page.locator('[aria-current=true]'))
+    const numbers = () => by('issue').evaluateAll((rows) => rows.map((r) => Number(r.dataset.line)))
+    const locate = async (number) => {
+      await input.fill(String(number))
+      await input.press('Enter')
+      await current.and(page.locator(':focus')).waitFor()
+      assert.equal(await current.getAttribute('data-line'), String(number))
+      assert(!sensitive(await issues.innerHTML()))
+      assert(
+        await issues.evaluate((node) =>
+          [node, ...node.querySelectorAll('[data-test=delivery-issue], button')].every(
+            (el) => el.scrollWidth <= el.clientWidth + 1,
+          ),
+        ),
+      )
+      await fit()
+    }
+    await reason.selectOption('invalid')
+    await locate(4090)
+    assert.equal(await reason.inputValue(), 'invalid')
+    assert.deepEqual(await numbers(), [4090])
+    // Simulate actual keystrokes. A numeric suffix must not become a new query.
+    for (const draft of ['4.2', '4e3', '123456789']) {
+      await input.fill('')
+      await input.pressSequentially(draft)
+      await input.press('Enter')
+      assert.equal(await current.count(), 0)
+      assert.equal(await input.getAttribute('aria-invalid'), 'true')
+      assert.deepEqual(await numbers(), [4090])
+    }
+    // Supply the event's own synthetic payload without touching the system clipboard.
+    await input.fill('2')
+    const rejected = await input.evaluate((el) => {
+      const data = new DataTransfer()
+      data.setData('text/plain', '1\r\n2')
+      return !el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, cancelable: true }))
+    })
+    assert(rejected)
+    await input.press('Enter')
+    assert.equal(await current.count(), 0)
+    assert.deepEqual(await numbers(), [4090])
+    for (const missing of ['100000', '1']) {
+      await input.fill(missing)
+      await by('issue-find').click()
+      await by('issue-notice').waitFor()
+      assert((await by('issue-notice').innerText()).trim())
+      assert(!sensitive(await issues.innerHTML()))
+      assert.equal(await reason.inputValue(), 'invalid')
+      assert.deepEqual(await numbers(), [4090])
+      await fit()
+    }
+    step('lookup outside the filter, keyboard file focus and exact return')
+    await reason.selectOption('duplicate')
+    assert.deepEqual(await numbers(), [104094, 104095])
+    await locate(104092)
+    assert.equal(await reason.inputValue(), 'all')
+    assert.deepEqual(await numbers(), [4090, 4091, 104092, 104093, 104094, 104095, 104096])
+    if (shots) {
+      await stable(width, 'light')
+      const file = 'delivery-lookup-' + language + '-' + width + '.png'
+      writeFileSync(join(shots, file), await capture(issues), { flag: 'wx' })
+    }
+    const jump = current.locator('[data-test=delivery-issue-jump]')
+    await page.keyboard.press('Tab')
+    assert(await jump.evaluate((button) => button === document.activeElement))
+    await jumpBack(jump, selected.indexOf(c.id) + 1, true)
+    assert.equal(await current.getAttribute('data-line'), '104092')
+    await reason.selectOption('unsafe')
+    assert.equal(await input.inputValue(), '')
+    assert.deepEqual(await numbers(), [104093])
+    await locate(104093)
+    assert.equal(await reason.inputValue(), 'unsafe')
+    assert.equal(await by('issue-jump').count(), 0)
+    await page.keyboard.press('Escape')
+    assert.equal(await current.count(), 0)
+    assert.equal(await reason.inputValue(), 'unsafe')
+    assert.deepEqual(await numbers(), [104093])
+    await by('issue-reset').click()
+    assert.equal(await reason.inputValue(), 'all')
+    assert.equal(await input.inputValue(), '')
+    assert.deepEqual(await numbers(), [2, 3, 4, 5, 6, 7, 8, 9])
+    assert(await reason.evaluate((el) => document.activeElement === el))
+    await by('issue-next').press('Enter')
+    await by('issue').first().and(page.locator(':focus')).waitFor()
+    assert.deepEqual(await numbers(), [10, 11, 12, 13, 14, 15, 16, 17])
+    await summary(5, 1)
+    await reportUnavailable()
+  })
   assert.equal((await jobs()).total, 0)
   await by('manifest-clear').click()
   assert.equal(await text.inputValue(), '')
@@ -884,7 +990,7 @@ async function scenario(session, language, width) {
       language +
       ' ' +
       width +
-      'px, stop / mismatch / retry / file focus / filtered preview / full HTML / pair / task / ZIP / stale link',
+      'px, issue lookup / stop / mismatch / retry / file focus / filtered preview / full HTML / pair / task / ZIP / stale link',
   )
 }
 

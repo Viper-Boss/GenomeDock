@@ -53,9 +53,10 @@ v0.1.5 实验预览。默认打开手动页，未附带模型密钥。[操作说
 | 范围 | 本地验证 | 未覆盖 |
 |---|---|---|
 | 文件交付 | 合成 BAM 与 VCF.gz、双文件清单、拒绝路径、快速检查、哈希相符与不符、原件哈希未变 | 大型真实交付、NAS 性能 |
-| [清单核对](media/incremental/delivery-review-zh-CN-1280.png)与[问题行](media/incremental/delivery-issues-zh-CN-320.png) | 合成数据、中英文及窄屏、上限 4096 行、每批 24 份、遇到不符即停。两条 SQLite 连接复核取消与完成的竞态，任务、摘要与完成事件一并提交。接口与历史遮蔽路径和清单 | 大规模 NAS 性能、操作系统级访问痕迹 |
+| [清单核对](media/incremental/delivery-review-zh-CN-1280.png)与[问题行](media/incremental/delivery-issues-zh-CN-320.png) | 合成数据、中英文及窄屏、上限 4096 个非空行、每批 24 份、遇到不符即停。两条 SQLite 连接复核取消与完成的竞态，任务、摘要与完成事件一并提交。接口与历史遮蔽路径和清单 | 大规模 NAS 性能、操作系统级访问痕迹 |
+| [问题原因筛选](media/incremental/delivery-reason-zh-CN-320-dark.png) · [原行号定位](media/incremental/delivery-lookup-zh-CN-320.png) · [English](media/incremental/delivery-lookup-en-1280.png) | 4096 个合成非空行、10 万个空行。中英文浏览器跨筛选定位到第 512 页的第 104092 行并用键盘往返，检查无请求、逐键错误输入和多行粘贴。组件检查 1 MiB 边界的第 1048576 行、手填纠错和更换清单 | 实体键盘和输入法组合、屏幕阅读器、安装版 WebView |
 | [交付核对单](media/incremental/delivery-report-zh-CN-320.png) · [English](media/incremental/delivery-report-en-1280.png) | 合成清单与文件。中文窄屏、英文桌面预览和取消，部分完成及全部一致时下载 HTML，隔离离线浏览器验证 320 / 1280 像素与 A4 打印。组件测试覆盖超时、登记失效和重复行 | 安装版 WebView、NAS 实机、纸质打印。复核登记不保证文件未被替换 |
-| [按状态浏览](media/incremental/delivery-filter-zh-CN-320.png) · [分页与键盘返回](media/incremental/delivery-page-en-320-dark.png) | 合成清单乱序、跨页冲突、同名歧义、缺失详情与焦点失效。中英文浏览器在 18 份合成文件的末页定位并返回，检查 320、375、600、768、1280 像素深色界面。筛选与返回零请求，下载仍有 18 份记录，原件摘要不变 | 实体手机、屏幕阅读器与大规模 NAS 清单 |
+| [按状态浏览](media/incremental/delivery-filter-zh-CN-320.png) · [分页与键盘返回](media/incremental/delivery-page-en-320-dark.png) | 合成清单乱序、跨页冲突、同名歧义、缺失详情与焦点失效。中英文浏览器检查 320、375、600、768、1280 像素深色界面。问题筛选显示 2 行，核对单末页显示 1 份。筛选与返回零请求，HTML 仍有 18 份记录和 11 条问题行，原件摘要不变 | 实体手机、屏幕阅读器与大规模 NAS 清单 |
 | 交付后归档 | 双端预选、ZIP 解压逐字节核对、[指定参考](media/incremental/delivery-cram.png)生成 CRAM 后核对 M5、读段、质量与 CRAI。撤销 R2 登记后旧链接失效 | 真实测序仪整批数据、断电后续传 |
 | 证据卡 | 本地服务、真实 samtools / bcftools、自定义小参考、多等位、仅参考与缺失、撤权拒绝 | 真实人类参考与个人数据，已知版本的跨页传递用组件测试覆盖 |
 | ClinVar | 两份合成快照、冲突与明确无冲突、二次确认后读取浏览器导出的 JSON | 官方全量库、桌面 WebView 下载 |

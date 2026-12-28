@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { ManifestReason, ManifestReport } from './deliveryManifest'
+import { isManifestIssue, type ManifestReason, type ManifestReport } from './deliveryManifest'
 import { manifestReasons, type DeliveryRow } from './deliveryReview'
 import { localReport } from './localReport'
 
@@ -27,7 +27,7 @@ export function deliverySummary(rows: readonly DeliveryRow[], manifest: Manifest
   let flagged = 0
   // Each physical line counts once even if it maps to multiple selections.
   for (const { reason, line } of manifest.rows) {
-    if (reason === 'matched' || reason === 'manual_match') continue
+    if (!isManifestIssue(reason)) continue
     const group = issues.get(reason) ?? []
     group.push(line)
     issues.set(reason, group)

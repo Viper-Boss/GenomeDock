@@ -157,13 +157,23 @@
 #### 批量核对并打包
 
 1. 展开「导入或粘贴 SHA-256 清单」。选择本地 UTF-8 文件或粘贴文本，最多 1 MiB、4096 个非空行。每行写 64 位十六进制 SHA-256，后接两个空格和完整文件名，或一个空格、星号和文件名。比如文件名为 `Demo_R1_001.fq.gz` 时，把文件名原样接在两个空格后。请从可信渠道取得校验值。
-2. [查看跳过的行号和原因](media/incremental/delivery-issues-zh-CN-320.png)。匹配区分大小写，不接受目录路径。重复行、同名歧义和冲突不会自动填入，手填值会保留。清单读取失败、超限或编码不符时整份不采用。点问题行右侧的文件编号可定位到对应文件，再点「返回原位置」回到该行。编号按本次选择排列，与清单的原始行号分开。遇到同名歧义、含路径的条目或没有明确对应的文件时不提供跳转。某个文件的详情读不到时，先核对文件编号和授权。
+2. [查看跳过的行号和原因](media/incremental/delivery-issues-zh-CN-320.png)。匹配区分大小写，不接受目录路径。重复行、同名歧义和冲突不会自动填入，手填值会保留。清单读取失败、超限或编码不符时整份不采用。可以[按原因或原行号查找问题](#查找清单问题行)。
 3. 点「[预览批量核对](media/incremental/delivery-review-zh-CN-1280.png)」，检查顺序、读取总量和待补项。每批最多 24 份。勾选确认后点「开始核对」，每次只提交一份。首次核对会重读原件，文件库原有摘要不计作本次通过。剩余文件须重新预览和确认。
 4. 「停止后续」会等当前任务结束。要取消当前任务，请点任务编号去任务中心操作。断连后若状态不明，先核实任务，再决定是否重试。增减所选文件、再次点「检查所选文件」或切换面板，都会清掉本页的清单、手填值和比对结果。已提交的任务仍由本地服务处理。
 5. 不一致时先保留原件并核对交付范围、文件名、压缩状态和清单来源。更正清单后，本页可用刚算出的值重新比对。若原件和登记时的大小、修改时间或已有摘要冲突，旧摘要会保留。确认要保留新版本时，请用新路径另行登记。旧版未记录文件快照的检查在重启后会中断，核实原件后再重试。
 6. [核对通过](media/incremental/delivery-manifest-zh-CN-1280-dark.png)后，请等本地服务同步正常且登记复核完成。同一目录中唯一对应、两端摘要不同的双端 FASTQ 可在 R1 下点「一起打包 R1 和 R2」。这会预选两份文件和双端布局，默认 ZIP，不会自动启动。到下一页按交付说明确认两端和读段类型，再选[原样 ZIP 或指定参考压缩为 CRAM](#fastq-归档与压缩)。仅需存档选 ZIP，可附参考指纹。生成 CRAM 和 CRAI 时，请[在打包页选择已验证的本地 FASTA](media/incremental/delivery-cram.png)。两种方式都请另存原始文件和参考。
 
 核对结果只描述读取当时的文件与给定摘要是否一致，不能证明清单来源、样本身份或数据质量。文件登记按秒记录修改时间，同秒同大小的替换可能在列表中看不出来。移动、改动或恢复文件后，请重新计算校验值。原始仪器目录请走[仪器目录归档](#仪器目录归档)。
+
+#### 查找清单问题行
+
+例如，交付方说第 7 行重复了。展开「导入或粘贴 SHA-256 清单」，在「问题行」里[选「文件名重复」](media/incremental/delivery-reason-zh-CN-320-dark.png)，就能看到第 2 行和第 7 行都指向文件 #2。行号从清单第一行数起，包括空行。文件编号按本次选择排列。
+
+1. 在「原清单行号」输入 `7`，按 Enter 或点「定位」。可以[直接查任意一页](media/incremental/delivery-lookup-zh-CN-320.png)。如果筛选隐藏了目标，页面会切回全部问题行并标出目标。遇到空行、已有可用校验值的行或超出记录范围的行，页面会说明原因并保留原筛选和页码。已有校验值仍需和文件的实测结果比对。
+2. 点高亮行右侧的文件编号，再点「返回原位置」回到同一行。也可用 Tab 和 Enter 操作。遇到同名歧义、含路径的条目或没有明确对应的文件时不提供跳转。文件详情读不到时，先核对文件编号和授权。
+3. 在行号框或问题行按 Esc 清除定位。「重置」恢复全部问题的第一页，保留清单和文件核对结果。「清空清单」会移除当前清单。与手填值一致的行单独统计，不列为问题行。
+
+In **Load or paste a SHA-256 manifest**, [filter issues by reason](media/incremental/delivery-reason-en-320-dark.png) or enter the [original line number](media/incremental/delivery-lookup-en-1280.png), counting blank lines. Press Enter to find the line across all pages. If the current filter hides it, the view switches to all issues. Esc clears the lookup. Reset restores the first page without clearing the manifest. Filtering never limits the downloaded summary.
 
 #### 保存交付核对单
 

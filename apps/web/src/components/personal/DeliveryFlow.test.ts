@@ -8,7 +8,7 @@ import type { FileRecord } from '../../api/types'
 import { useLive } from '../../stores/live'
 import DeliveryCheck from './DeliveryCheck.vue'
 import { isDeliveryPair, verifiedMates } from './delivery'
-import { MANIFEST_MAX_BYTES } from './deliveryManifest'
+import { MANIFEST_MAX_BYTES, MANIFEST_MAX_LINES } from './deliveryManifest'
 
 const mock = vi.hoisted(() => ({ request: vi.fn(), post: vi.fn() }))
 vi.mock('../../api/client', () => ({
@@ -216,6 +216,8 @@ it('preserves the manual entry but blocks a conflicting manifest from claiming a
     '/convert?kind=reads_pack&file=b',
   )
   await upload(list)
+  expect(view.find(by('issues')).exists()).toBe(false)
+  expect(view.get('.tally').text()).toContain('Filled 1 · Lines skipped 0')
   expect(view.get(by('summary')).attributes('data-ready')).toBe('1')
   await start()
   expect(view.find(by('pack-pair')).exists()).toBe(true)
@@ -648,6 +650,168 @@ describe('private delivery report', () => {
     await issue.get(by('issue-jump')).trigger('click')
     await view.get('[aria-label="Previous issues"]').trigger('click')
     expect(view.find(by('return')).exists()).toBe(false)
+    expect(mock.request).not.toHaveBeenCalled()
+    expect(mock.post).not.toHaveBeenCalled()
+  })
+
+  const currentIssue = by('issue') + '[aria-current="true"]'
+  const issueLines = (view: ReviewView) =>
+    view.findAll(by('issue')).map((row) => Number(row.attributes('data-line')))
+  async function findIssue(view: ReviewView, line: number | string, via: 'enter' | 'click' = 'enter') {
+    const input = view.get<HTMLInputElement>(by('issue-line'))
+    await input.setValue(String(line))
+    if (via === 'click') await view.get(by('issue-find')).trigger('click')
+    else await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+  }
+
+  it('locates physical lines beyond the nonblank limit and keeps the filtered page on a miss', async () => {
+    const { view, upload } = await inspect([one])
+    view.get<HTMLDetailsElement>('details.manifest').element.open = true
+    // Whitespace counts toward source numbering, but not the manifest's nonblank limit.
+    const head = [a + '  ' + one.display_name, ' \t', b + '  ../canary']
+    await upload([...head, ...Array(MANIFEST_MAX_LINES - 2).fill('bad')].join('\r\n'))
+    mock.request.mockClear()
+    const reason = view.get<HTMLSelectElement>(by('issue-reason'))
+    await reason.setValue('invalid')
+    await findIssue(view, '0004097')
+    const last = view.get(currentIssue)
+    expect(last.attributes('data-line')).toBe('4097')
+    expect(last.attributes('tabindex')).toBe('-1')
+    expect(document.activeElement).toBe(last.element)
+    expect(last.find(by('issue-jump')).exists()).toBe(false)
+    const tail = [4092, 4093, 4094, 4095, 4096, 4097]
+    expect(issueLines(view)).toEqual(tail)
+    const messages: string[] = []
+    for (const line of [1, 2, 4098, 0, '4.1', '4e3', '4canary', '00000004']) {
+      await findIssue(view, line)
+      expect(reason.element.value).toBe('invalid')
+      expect(issueLines(view)).toEqual(tail)
+      expect(view.find(currentIssue).exists()).toBe(false)
+      const notice = view.get(by('issue-notice')).text()
+      expect(notice).not.toBe('')
+      expect(notice).not.toMatch(/canary|Demo_R|private-sums|[a-f0-9]{64}/i)
+      messages.push(notice)
+    }
+    expect(messages[0]).not.toBe(messages[1])
+    expect(mock.request).not.toHaveBeenCalled()
+    expect(mock.post).not.toHaveBeenCalled()
+  })
+
+  it('counts issue reasons, finds lines across filters and resets the view without changing the report', async () => {
+    const { view, upload, start } = await inspect([one, two])
+    view.get<HTMLDetailsElement>('details.manifest').element.open = true
+    // Conflict lines 2 and 12 point to file #2 on different pages of the full list.
+    const conflict = a + '  ' + two.display_name
+    await upload([list, '', ...Array(8).fill('canary'), conflict, b + '  ../canary'].join('\n'))
+    await start()
+    await view.get(by('report')).trigger('click')
+    const summary = view.get(preview).text()
+    mock.request.mockClear()
+    const reason = view.get<HTMLSelectElement>(by('issue-reason'))
+    const counts = Object.fromEntries(
+      Array.from(reason.element.options, (option) => [option.value, Number(option.text.match(/\d+/)?.[0])]),
+    )
+    expect(counts).toEqual({ all: 11, conflict: 2, invalid: 8, unsafe: 1 })
+    await findIssue(view, 12, 'click')
+    expect(issueLines(view)).toEqual([11, 12, 13])
+    const link = view.get(currentIssue).get<HTMLButtonElement>(by('issue-jump'))
+    await roundTrip(view, link.element, 2)
+    await link.trigger('click')
+    expect(view.find(by('return')).exists()).toBe(true)
+    await reason.setValue('conflict')
+    expect(view.find(by('return')).exists()).toBe(false)
+    expect(view.find(currentIssue).exists()).toBe(false)
+    expect(view.get<HTMLInputElement>(by('issue-line')).element.value).toBe('')
+    expect(issueLines(view)).toEqual([2, 12])
+    await findIssue(view, 12)
+    expect(reason.element.value).toBe('conflict')
+    expect(issueLines(view)).toEqual([2, 12])
+    expect(view.get(currentIssue).attributes('data-line')).toBe('12')
+    await findIssue(view, 13)
+    expect(reason.element.value).toBe('all')
+    expect(issueLines(view)).toEqual([11, 12, 13])
+    expect(view.get(currentIssue).attributes('data-reason')).toBe('unsafe')
+    expect(view.get(currentIssue).find(by('issue-jump')).exists()).toBe(false)
+    expect(view.get('details.manifest').html()).not.toMatch(/Demo_R|canary|private-sums|[a-f0-9]{64}/i)
+    await reason.setValue('unsafe')
+    await findIssue(view, 13)
+    await view.get(by('issue-reset')).trigger('click')
+    expect(reason.element.value).toBe('all')
+    expect(issueLines(view)).toEqual([2, 4, 5, 6, 7, 8, 9, 10])
+    expect(view.find(currentIssue).exists()).toBe(false)
+    expect(view.get<HTMLInputElement>(by('issue-line')).element.value).toBe('')
+    expect(view.get(preview).text()).toBe(summary)
+    expect(view.get(by('summary')).attributes('data-matched')).toBe('1')
+    expect(mock.request).not.toHaveBeenCalled()
+    expect(mock.post).toHaveBeenCalledOnce()
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it('retires a corrected manual conflict and excludes matching manual values from the issue counts', async () => {
+    const { view, upload } = await inspect([one, two])
+    view.get<HTMLDetailsElement>('details.manifest').element.open = true
+    const manual = view.get<HTMLInputElement>('#delivery-file-1 .hash')
+    await manual.setValue(b)
+    await upload([list, 'invalid', b + '  ../canary'].join('\n'))
+    mock.request.mockClear()
+    await view.get(by('issue-reason')).setValue('manual_conflict')
+    await findIssue(view, 1)
+    expect(issueLines(view)).toEqual([1])
+    await view.get(currentIssue).get(by('issue-jump')).trigger('click')
+    await manual.setValue(a.toUpperCase())
+    const reason = view.get<HTMLSelectElement>(by('issue-reason')).element
+    expect(reason.value).toBe('all')
+    expect(Array.from(reason.options, (option) => option.value).sort()).toEqual(['all', 'invalid', 'unsafe'])
+    expect(issueLines(view)).toEqual([3, 4])
+    expect(view.get('.tally').text()).toContain('Filled 1 · Lines skipped 2')
+    expect(view.find(by('return')).exists()).toBe(false)
+    expect(view.find(currentIssue).exists()).toBe(false)
+    expect(view.get<HTMLInputElement>(by('issue-line')).element.value).toBe('')
+    expect(view.get(by('summary')).attributes('data-ready')).toBe('2')
+    expect(manual.element.value).toBe(a.toUpperCase())
+    expect(mock.request).not.toHaveBeenCalled()
+    expect(mock.post).not.toHaveBeenCalled()
+  })
+
+  it('reaches the last possible physical line without clipping or treating it as a file number', async () => {
+    const { view, upload } = await inspect([one])
+    view.get<HTMLDetailsElement>('details.manifest').element.open = true
+    await upload('\n'.repeat(MANIFEST_MAX_BYTES - 1) + '!')
+    mock.request.mockClear()
+    await findIssue(view, MANIFEST_MAX_BYTES)
+    const last = view.get(currentIssue)
+    expect(last.attributes('data-line')).toBe('1048576')
+    expect(last.find(by('issue-jump')).exists()).toBe(false)
+    await last.trigger('keydown', { key: 'Escape' })
+    const input = view.get<HTMLInputElement>(by('issue-line'))
+    expect(document.activeElement).toBe(input.element)
+    expect(input.element.value).toBe('')
+    expect(view.find(currentIssue).exists()).toBe(false)
+    expect(mock.request).not.toHaveBeenCalled()
+    expect(mock.post).not.toHaveBeenCalled()
+  })
+
+  it('discards page, filter and focus targets when replacement issues reuse the same line numbers', async () => {
+    const { view, upload } = await inspect([one, two])
+    view.get<HTMLDetailsElement>('details.manifest').element.open = true
+    const content = (name: string) => [...Array(8).fill('bad'), 'bad  ' + name, a + '  ../canary'].join('\n')
+    await upload(content(one.display_name))
+    mock.request.mockClear()
+    await view.get(by('issue-reason')).setValue('invalid')
+    await findIssue(view, 9)
+    expect(issueLines(view)).toEqual([9])
+    const button = view.get(currentIssue).get(by('issue-jump'))
+    expect(button.attributes('data-number')).toBe('1')
+    await button.trigger('click')
+    await upload(content(two.display_name))
+    expect(view.get<HTMLSelectElement>(by('issue-reason')).element.value).toBe('all')
+    expect(view.get<HTMLInputElement>(by('issue-line')).element.value).toBe('')
+    expect(view.find(by('return')).exists()).toBe(false)
+    expect(view.find(currentIssue).exists()).toBe(false)
+    expect(issueLines(view)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+    await findIssue(view, 9)
+    expect(view.get(currentIssue).get(by('issue-jump')).attributes('data-number')).toBe('2')
     expect(mock.request).not.toHaveBeenCalled()
     expect(mock.post).not.toHaveBeenCalled()
   })

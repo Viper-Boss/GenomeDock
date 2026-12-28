@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // A long list with just one measured file. Keep originals and downloads in
-// disposable workspaces. Only the numbered, checked preview may be captured.
+// disposable workspaces. Only anonymous, checked subpanels may be captured.
 import assert from 'node:assert/strict'
 import { basename, join, resolve } from 'node:path'
 import { copyFileSync, writeFileSync, mkdirSync } from 'node:fs'
@@ -38,14 +38,38 @@ async function review(session, language) {
   step('compare the first file only')
   const id = await boxes.first().inputValue()
   const f = registered.find((f) => f.id === id)
+  const second = await boxes.nth(1).inputValue()
+  const repeated = hash + '  ' + registered.find((file) => file.id === second).display_name
   await panel.locator('.manifest summary').click()
-  await panel.locator('.manifest textarea').fill(hash + '  ' + f.display_name)
+  await panel
+    .locator('.manifest textarea')
+    .fill(
+      [
+        hash + '  ' + f.display_name,
+        repeated,
+        hash + '  ../QA-canary',
+        '',
+        '',
+        '',
+        repeated,
+        ...Array(8).fill('QA-canary'),
+      ].join('\n'),
+    )
   await panel.locator('[data-test=delivery-summary][data-ready="1"]').waitFor()
   await btn('review').click()
   await btn('confirm').check()
   await btn('start').click()
   await panel.locator('[data-test=delivery-summary][data-matched="1"]').waitFor()
   await btn('refreshing').waitFor({ state: 'hidden' })
+  await btn('issue-reason').selectOption('duplicate')
+  await btn('issue-line').fill('7')
+  await btn('issue-line').press('Enter')
+  const issues = btn('issues')
+  const hit = issues.locator('[aria-current="true"]')
+  await hit.and(page.locator(':focus')).waitFor()
+  assert.equal(await hit.getAttribute('data-line'), '7')
+  assert.equal(await btn('issue').count(), 2)
+  assert.equal(await hit.locator('button').getAttribute('data-number'), '2')
   await panel.locator('.manifest summary').click()
   await btn('report').click()
   const preview = btn('report-preview')
@@ -91,6 +115,35 @@ async function review(session, language) {
   await btn('report-jump').and(page.locator(':focus')).waitFor()
   assert.deepEqual(await numbers(), [18])
   assert(!(await panel.locator('details.manifest').evaluate((d) => d.open)))
+  step('two independent filters across five dark layouts')
+  await panel.locator('.manifest summary').click()
+  assert.equal(await btn('issue-reason').inputValue(), 'duplicate')
+  assert.equal(await hit.getAttribute('data-line'), '7')
+  anonymous(await issues.innerHTML())
+  anonymous(await issues.innerText())
+  for (const width of [320, 375, 600, 768, 1280]) {
+    await page.setViewportSize({ width, height: 850 })
+    assert(
+      await issues.evaluate((node) =>
+        [
+          document.documentElement,
+          node,
+          ...node.querySelectorAll('button,li,select,label,.count,.line'),
+        ].every((el) => el.scrollWidth <= el.clientWidth + 1),
+      ),
+    )
+    if (shots && width === 320) {
+      mkdirSync(shots, { recursive: true })
+      assert.equal(await issues.locator('textarea').count(), 0)
+      assert.equal(await btn('issue-line').inputValue(), '7')
+      writeFileSync(join(shots, 'delivery-reason-' + language + '-320-dark.png'), await capture(issues), {
+        flag: 'wx',
+      })
+    }
+  }
+  await panel.locator('.manifest summary').click()
+  assert.deepEqual(await numbers(), [18])
+  assert(!(await panel.locator('details.manifest').evaluate((d) => d.open)))
   for (const width of [320, 375, 600, 768, 1280]) {
     step('narrow dark preview ' + width)
     await page.setViewportSize({ width, height: 850 })
@@ -134,14 +187,16 @@ async function review(session, language) {
   assert.equal(file.suggestedFilename(), 'GenomeDock-Delivery.html')
   anonymous(html)
   assert(!/<script|<iframe|https?:|@import|url\s*\(|\s(?:href|src|on\w+)\s*=/i.test(html))
-  const full = await page.evaluate(
-    (h) =>
-      Array.from(
-        new DOMParser().parseFromString(h, 'text/html').querySelectorAll('tbody th'),
-        (e) => e.textContent,
-      ),
-    html,
-  )
+  const { full, flagged } = await page.evaluate((h) => {
+    const doc = new DOMParser().parseFromString(h, 'text/html')
+    return {
+      full: Array.from(doc.querySelectorAll('tbody th'), (e) => e.textContent),
+      flagged: Array.from(doc.querySelectorAll('table ~ p'), (e) => e.textContent.match(/\d+/g).map(Number)),
+    }
+  }, html)
+  // The open file preview showed just #18. The issue filter showed only
+  // duplicate lines 2 and 7. Both other reasons and all pages must survive.
+  assert.deepEqual(flagged, [[2, 7], [3], [8, 9, 10, 11, 12, 13, 14, 15]])
   assert.deepEqual(
     full,
     paths.map((_, index) => '#' + (index + 1)),
@@ -154,7 +209,7 @@ async function review(session, language) {
   console.log(
     'PASS ' +
       language +
-      ' 18 files, keyboard return from page 3, 5 dark widths, no requests or changes, full HTML',
+      ' 18 files and 11 issue lines, keyboard return from page 3, 5 dark widths, no requests or changes, full HTML',
   )
 }
 await run(
