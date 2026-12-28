@@ -48,6 +48,8 @@ Batch drafts stay in the current page. Registration and submitted jobs persist. 
 
 问题列表只使用清单行号、原因和能唯一对应的文件编号。按原因筛选、查找原行号、翻页、定位文件和返回都在当前面板完成，不发起请求。GenomeDock 不把查找内容写入网址或浏览器存储。请注意，直接粘贴的清单原文仍会显示在输入框内。
 
+「记录当前状态」仅在面板内存保留一组文件编号、核对状态、来源或原因类别和问题行总数。这份对照记录不保留文件名、路径、登记 ID、任务 ID、校验值、清单原文或行号。清空清单、替换失败或连接中断时暂停对照，保留起始记录。「结束对照」、重新检查、改选文件或离开面板都会清除起始记录。对照本身不发请求，不写入浏览器存储、网址或导出的 HTML。
+
 「预览核对单」在当前页面生成预览。问题筛选和核对状态筛选都不会缩小下载范围。确认下载时，浏览器按已比对文件的登记 ID 向本机或自管 NAS 逐份请求文件详情，核对登记信息和实测摘要，不发送清单或手填值。复核可取消，不重新计算文件摘要。浏览器生成的静态 HTML 只记录文件编号、来源类别、核对状态、计数、清单行号、问题类别和生成时间，不带文件名、目录、登记或任务 ID、原始清单和摘要值。文件不含脚本或外部资源。下载文件未加密，浏览器可能保留下载记录，打印时请关闭页眉和页脚以免附带本机路径。切换面板或清空选择不会删除已保存的副本。
 
 校验任务列表、详情和实时状态默认不显示原件名称。登录后可主动查看仍可用的文件名及任务摘要。SHA-256 也可能用于关联同一文件，请保护任务库和屏幕内容。跳转到任务或打包页的地址只含相关 ID 和操作类型。归档时需另外确认输出位置和参考选择。此流程不增加外部网络请求。
@@ -67,6 +69,8 @@ Quick search sends file queries in the request body to the local service or your
 My genome uses the local service and local ClinVar snapshots. Supplier checksums stay in the panel. Jobs can continue after navigation. Explicit JSON exports include sensitive locus information in plain text. Protect the download and any synchronized copies. BED exports and printable HTML may include sensitive coordinates, alleles and annotations. Local process lists may show paths and intervals.
 
 Manifest issues and the delivery summary preview stay in the page. Filtering, finding an original line, paging and jumping to a file reuse loaded records without sending requests or changing the URL. GenomeDock does not save the lookup in browser storage. Pasted text remains visible in the input box. Both filters leave the download scope unchanged.
+
+**Keep current results** stores only file numbers, result and source categories, and the flagged line count in panel memory. Clearing the list, a failed import or a disconnection pauses comparison. Ending the comparison, inspecting again, changing the selection or leaving the panel removes the starting point. Comparing sends no requests. The starting point stays out of URLs, browser storage and downloads.
 
 Confirming the download rechecks each compared file’s registration with your own service by ID, without sending the supplier list or expected checksums. The static HTML contains file numbers, source categories, line numbers, statuses, counts and the generation time. It omits filenames, paths, IDs and hashes. The download is unencrypted. Keep it private and disable print headers and footers to avoid including a local path.
 

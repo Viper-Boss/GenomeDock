@@ -475,6 +475,235 @@ describe('private delivery report', () => {
     expect(document.activeElement).toBe(button)
   }
 
+  const changes = (view: ReviewView) =>
+    view
+      .findAll(by('compare-row'))
+      .map((row) => [
+        Number(row.attributes('data-number')),
+        row.attributes('data-before'),
+        row.attributes('data-after'),
+      ])
+
+  it('compares reordered lists by file, prioritizes lost matches and counts only newly verified files', async () => {
+    const same = file('id-stable', 'Stable.fq', { sha256: b })
+    const fixed = file('id-fixed', 'Corrected.fq', { sha256: b })
+    const { view, upload, start } = await inspect([one, { ...two, sha256: b }, same, fixed])
+    view.get<HTMLDetailsElement>('details.manifest').element.open = true
+    const unchanged = b + '  ' + same.display_name
+    const wrong = a + '  ' + fixed.display_name
+    const [first, second] = list.split('\n')
+    await upload([unchanged, second, 'bad-canary', wrong, a + '  ../unsafe-canary'].join('\n'))
+    await start()
+    expect(mock.post.mock.calls.map(([, body]) => body.file_id)).toEqual([two.id, same.id, fixed.id])
+    mock.request.mockClear()
+    const store = vi.spyOn(Storage.prototype, 'setItem')
+    await view.get(by('compare-start')).trigger('click')
+    // #1 has a cached hash only. #2 disappears. #3 still matches. #4 now matches its measurement.
+    await upload([b + '  ' + fixed.display_name, '', first, unchanged].join('\n'))
+    expect(changes(view)).toEqual([
+      [2, 'match', 'review'],
+      [1, 'review', 'pending'],
+    ])
+    expect(view.get(by('compare-open')).get('span').text()).toBe('2')
+    expect(view.get(by('compare-resolved')).get('span').text()).toBe('1')
+    expect(view.get(by('compare-issues')).text().match(/\d+/g)).toEqual(['2', '0'])
+    expect(view.get(by('compare-lost')).text()).toContain('1')
+    const privateData =
+      /Demo_R|Stable\.fq|Corrected\.fq|canary|private-sums|synthetic\/private|job-|id-(?:stable|fixed)|[a-f0-9]{64}/i
+    expect(view.get(by('comparison')).html()).not.toMatch(privateData)
+    await roundTrip(view, view.get<HTMLButtonElement>(by('compare-jump')).element, 2)
+    await view.get(by('compare-resolved')).trigger('click')
+    expect(changes(view)).toEqual([[4, 'mismatch', 'match']])
+    expect(view.get(by('comparison')).html()).not.toMatch(privateData)
+    await roundTrip(view, view.get<HTMLButtonElement>(by('compare-jump')).element, 4)
+    expect(changes(view)).toEqual([[4, 'mismatch', 'match']])
+    await view.get(by('compare-end')).trigger('click')
+    expect(view.find(by('comparison')).exists()).toBe(false)
+    expect(view.get(by('summary')).attributes('data-matched')).toBe('2')
+    expect(mock.request).not.toHaveBeenCalled()
+    expect(mock.post).toHaveBeenCalledTimes(3)
+    expect(store).not.toHaveBeenCalled()
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it('keeps both ambiguous files open and never lets a manual conflict inherit a prior match', async () => {
+    const { view, upload, start } = await inspect([one, two, file('copy', two.display_name)])
+    const manual = view.get<HTMLInputElement>('#delivery-file-1 .hash')
+    await manual.setValue(a)
+    await upload(list)
+    await start()
+    expect(mock.post).toHaveBeenCalledOnce()
+    mock.request.mockClear()
+    await view.get(by('compare-start')).trigger('click')
+    await upload(list.replace(a, b))
+    expect(changes(view)).toEqual([
+      [1, 'match', 'review'],
+      [2, 'review', 'review'],
+      [3, 'review', 'review'],
+    ])
+    // The matching manual entry was not an issue. A single ambiguous line counts only once.
+    expect(view.get(by('compare-issues')).text().match(/\d+/g)).toEqual(['1', '2'])
+    expect(manual.element.value).toBe(a)
+    await manual.setValue(b)
+    expect(changes(view)[0]).toEqual([1, 'match', 'mismatch'])
+    expect(view.get(by('compare-resolved')).get('span').text()).toBe('0')
+    expect(mock.request).not.toHaveBeenCalled()
+    expect(mock.post).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a manual-only match open until the list also agrees with the measured value', async () => {
+    const { view, upload } = await inspect([one, two])
+    await view.get('#delivery-file-1 .hash').setValue(a)
+    await upload(list.replace(a, b))
+    await view.get('#delivery-file-1 button').trigger('click')
+    await flushPromises()
+    mock.request.mockClear()
+    await view.get(by('compare-start')).trigger('click')
+    await upload(b + '  ' + two.display_name)
+    expect(changes(view)).toContainEqual([1, 'review', 'match'])
+    expect(view.get(by('comparison')).text()).toContain('Manual match only')
+    expect(view.get(by('compare-resolved')).get('span').text()).toBe('0')
+    await upload(list)
+    expect(view.get(by('compare-resolved')).get('span').text()).toBe('1')
+    await view.get(by('compare-resolved')).trigger('click')
+    expect(changes(view)).toEqual([[1, 'review', 'match']])
+    expect(mock.post).toHaveBeenCalledOnce()
+    expect(mock.request).not.toHaveBeenCalled()
+  })
+
+  it('hides old results while reading, after discarding a late replacement and after a rejected list', async () => {
+    const { view, upload } = await inspect([one, two])
+    await upload(list)
+    mock.request.mockClear()
+    await view.get(by('compare-start')).trigger('click')
+    expect(changes(view)).toEqual([
+      [1, 'pending', 'pending'],
+      [2, 'pending', 'pending'],
+    ])
+    let finish!: (data: ArrayBuffer) => void
+    const late = new Promise<ArrayBuffer>((resolve) => {
+      finish = resolve
+    })
+    await upload(late, list.length)
+    expect(changes(view)).toEqual([])
+    await view.get(by('manifest-clear')).trigger('click')
+    finish(new TextEncoder().encode(list).buffer)
+    await flushPromises()
+    expect(changes(view)).toEqual([])
+    await upload(list, MANIFEST_MAX_BYTES + 1)
+    expect(changes(view)).toEqual([])
+    await upload(a + '  ' + one.display_name)
+    expect(changes(view)).toContainEqual([2, 'pending', 'review'])
+    expect(view.get(by('compare-resolved')).get('span').text()).toBe('0')
+    expect(mock.request).not.toHaveBeenCalled()
+    expect(mock.post).not.toHaveBeenCalled()
+  })
+
+  it('shows a changed registration first after reconnecting and never reuses the stale measurement', async () => {
+    const records = [file('other', 'Private-other.fq'), { ...one }]
+    const { view, upload, start } = await inspect(records)
+    await upload(a + '  ' + one.display_name)
+    await start()
+    mock.request.mockClear()
+    const live = useLive()
+    view.get<HTMLDetailsElement>('details.manifest').element.open = true
+    await view.get(by('compare-start')).trigger('click')
+    expect(changes(view)).toEqual([[1, 'review', 'review']])
+    await view.get(by('compare-stable')).trigger('click')
+    expect(changes(view)).toEqual([[2, 'match', 'match']])
+    view.get<HTMLButtonElement>(by('compare-jump')).element.focus()
+    vi.useFakeTimers()
+    live.connected = false
+    await vi.advanceTimersByTimeAsync(0)
+    expect(changes(view)).toEqual([])
+    expect(document.activeElement).toBe(view.get(by('comparison')).element)
+    expect(mock.request).not.toHaveBeenCalled()
+    const finish = holdRegistration()
+    live.connected = true
+    await vi.advanceTimersByTimeAsync(160)
+    expect(mock.request.mock.calls[0].slice(0, 2)).toEqual(['GET', '/api/v1/files/a'])
+    expect(changes(view)).toEqual([])
+    expect(view.find(by('compare-start')).exists()).toBe(false)
+    finish()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(view.get(by('compare-stable')).get('span').text()).toBe('1')
+    live.filesTick++
+    records.pop()
+    await vi.advanceTimersByTimeAsync(160)
+    expect(changes(view)).toEqual([
+      [2, 'match', 'review'],
+      [1, 'review', 'review'],
+    ])
+    expect(view.get(by('compare-row')).text()).toContain('File unavailable')
+    expect(view.get(by('compare-lost')).text()).toContain('1')
+    expect(mock.post).toHaveBeenCalledOnce()
+    expect(mock.request).toHaveBeenCalledTimes(2)
+  })
+
+  it('preserves the snapshot across a batch and reports swapped mismatches even with unchanged totals', async () => {
+    const { view, upload, start } = await inspect([one, { ...two, sha256: b }])
+    await upload(list.replace(b, a))
+    await view.get(by('compare-start')).trigger('click')
+    await view.get(by('review')).trigger('click')
+    expect(changes(view)).toEqual([])
+    await view.get(by('back')).trigger('click')
+    await start()
+    expect(changes(view)).toEqual([[2, 'pending', 'mismatch']])
+    await view.get(by('compare-resolved')).trigger('click')
+    expect(changes(view)).toEqual([[1, 'pending', 'match']])
+    await view.get(by('compare-end')).trigger('click')
+    mock.request.mockClear()
+    await view.get(by('compare-start')).trigger('click')
+    await upload(list.replace(a, b).split('\n').reverse().join('\n'))
+    expect(changes(view)).toEqual([[1, 'match', 'mismatch']])
+    expect(view.get(by('compare-issues')).text().match(/\d+/g)).toEqual(['0', '0'])
+    await view.get(by('compare-resolved')).trigger('click')
+    expect(changes(view)).toEqual([[2, 'mismatch', 'match']])
+    expect(mock.request).not.toHaveBeenCalled()
+    expect(mock.post).toHaveBeenCalledTimes(2)
+  })
+
+  it('requires list support for both a previous and a current match, including a manual fallback', async () => {
+    const { view, upload, start } = await inspect([one, { ...two, sha256: b }])
+    const onlySecond = list.split('\n')[1]
+    await view.get('#delivery-file-1 .hash').setValue(a)
+    await upload(list)
+    await start()
+    await view.get(by('compare-start')).trigger('click')
+    await upload(onlySecond)
+    expect(changes(view)).toEqual([[1, 'match', 'match']])
+    expect(view.get(by('compare-row')).text()).toContain('Manual match only')
+    expect(view.get(by('compare-lost')).text()).toContain('1')
+    await view.get(by('compare-end')).trigger('click')
+    await view.get(by('compare-start')).trigger('click')
+    await upload(list)
+    expect(changes(view)).toEqual([[1, 'match', 'match']])
+    expect(view.get(by('compare-resolved')).attributes('aria-pressed')).toBe('true')
+    expect(view.get(by('compare-stable')).get('span').text()).toBe('1')
+    expect(view.find(by('compare-lost')).exists()).toBe(false)
+    expect(mock.post).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['selection', 'recheck'])('drops the baseline and its return target on %s', async (cause) => {
+    const { view, upload } = await inspect([one, two])
+    await upload(list)
+    await view.get(by('compare-start')).trigger('click')
+    await view.get(by('compare-jump')).trigger('click')
+    expect(view.find(by('return')).exists()).toBe(true)
+    if (cause === 'selection') {
+      await view.get('.choice input').setValue(false)
+      expect(view.find(by('comparison')).exists()).toBe(false)
+      await view.get('.choice input').setValue(true)
+    }
+    await view.get('.scope .primary').trigger('click')
+    await flushPromises()
+    await view.get('textarea').setValue(list)
+    expect(view.find(by('comparison')).exists()).toBe(false)
+    expect(view.find(by('return')).exists()).toBe(false)
+    expect(view.find(by('compare-start')).exists()).toBe(true)
+    expect(mock.post).not.toHaveBeenCalled()
+  })
+
   it('filters only the numbered preview and returns to the same row, including unavailable details', async () => {
     const pending = file('pending-file', 'Private-pending.fq')
     const missing = file('missing-file', 'Private-missing.fq')
@@ -1030,6 +1259,31 @@ describe('private delivery report', () => {
     expect(available(view)).toBe(false)
     expect(view.get(by('summary')).attributes('data-matched')).toBe('0')
     expect(save).not.toHaveBeenCalled()
+  })
+
+  it('does not steal focus or a comparison return link when a slow export finishes', async () => {
+    const view = await measured()
+    view.get<HTMLDetailsElement>('details.manifest').element.open = true
+    await view.get(by('compare-start')).trigger('click')
+    await view.get(by('report')).trigger('click')
+    await flushPromises()
+    const finish = holdRegistration()
+    await view.get(by('report-confirm')).trigger('click')
+    const jump = view.get<HTMLButtonElement>(by('compare-jump'))
+    expect(jump.attributes('data-number')).toBe('3')
+    await jump.trigger('click')
+    await flushPromises()
+    const card = view.get('#delivery-file-3')
+    expect(document.activeElement).toBe(card.element)
+    finish()
+    await flushPromises()
+    expect(save).toHaveBeenCalledOnce()
+    expect(document.activeElement).toBe(card.element)
+    await card.get(by('return')).trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(jump.element)
+    expect(mock.request).toHaveBeenCalledTimes(2)
+    expect(mock.post).not.toHaveBeenCalled()
   })
 
   it('retains keyboard cancellation during a slow GET and restores focus without invalidating results', async () => {

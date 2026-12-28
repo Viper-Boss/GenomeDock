@@ -175,6 +175,18 @@
 
 In **Load or paste a SHA-256 manifest**, [filter issues by reason](media/incremental/delivery-reason-en-320-dark.png) or enter the [original line number](media/incremental/delivery-lookup-en-1280.png), counting blank lines. Press Enter to find the line across all pages. If the current filter hides it, the view switches to all issues. Esc clears the lookup. Reset restores the first page without clearing the manifest. Filtering never limits the downloaded summary.
 
+#### 对照更正后的清单
+
+例如，第 2 份文件不一致，核对停在第 3 份之前。收到更正版后，可以先看看哪些结果有变，不必立刻重读大文件。
+
+1. **替换前**展开「导入或粘贴 SHA-256 清单」，点「记录当前状态」。保留同一批所选文件，选择新清单或修改粘贴内容。若想从文件改用粘贴，可先「清空清单」，再粘贴新版。
+2. [更正前后对照](media/incremental/delivery-compare-zh-CN-320.png)按本次选择的文件编号比较。例子里第 2 份的实测值和新版清单相符，归入「清单新增一致」。原先仅手填一致、现在清单也相符的文件同样归入此组。第 3 份没有本页实测值，仍为「待核对」。点「查看」可核实文件，点「返回原位置」回到刚才那一页。
+3. 优先看「仍需核对」最前面原本一致、现在需复核的文件。清单漏项时，即使手填值与实测值相同，也只显示「仅手填一致」。另看「清单问题行」的前后总数。同名歧义或没有对应文件的行请到问题列表核实。行数减少不代表文件通过。
+4. 继续核对前请先确认清单来源和原件未变，再预览余项并确认读取。修改手填值或完成新核对后，对照会更新。两次清单都有本页实测支持的文件归入「仍然一致」。这里只比较核对状态，不逐字比较两份清单。
+5. 「结束对照」清除起始记录，保留当前核对结果。更换所选文件、重新点「检查所选文件」或离开面板也会清除记录。核对单始终只导出当前结果。
+
+Before replacing a manifest, select **Keep current results**. Load the corrected list and [compare results](media/incremental/delivery-compare-en-1280.png) by file number. **To review** puts lost matches first. A match with a manual value alone still needs a list entry. **New list matches** includes files whose measured checksum previously matched only a manual entry and now agrees with the list. **End comparison** clears the starting point and keeps the current results. The download contains only the current review.
+
 #### 保存交付核对单
 
 1. 在本页完成至少一次 SHA-256 比对，等任务结束和登记同步后，点「[预览核对单](media/incremental/delivery-report-zh-CN-320.png)」。只做快速检查或只有文件库里的历史摘要时，没有此入口。

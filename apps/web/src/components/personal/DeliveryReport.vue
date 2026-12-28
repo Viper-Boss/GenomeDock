@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   ArrowRight,
@@ -12,15 +12,14 @@ import {
   ShieldCheck,
 } from 'lucide-vue-next'
 import { useLive } from '../../stores/live'
-import { deliveryHtml, deliveryLabels, deliverySummary } from './deliveryReport'
-import type { ManifestReport } from './deliveryManifest'
+import { deliveryHtml, deliveryLabels, type DeliverySummary } from './deliveryReport'
 import type { DeliveryRow } from './deliveryReview'
 import { registrationMatches, type Outcome } from './deliveryRecheck'
 import { downloadReport } from './localReport'
 
 const props = defineProps<{
   rows: DeliveryRow[]
-  manifest: ManifestReport
+  summary: DeliverySummary
   outcomes: Readonly<Record<string, Outcome>>
   disabled: boolean
   revision: number
@@ -34,7 +33,7 @@ const { locale } = useI18n()
 const live = useLive()
 const en = computed(() => locale.value === 'en')
 const l = (zh: string, english: string) => (en.value ? english : zh)
-const summary = computed(() => deliverySummary(props.rows, props.manifest))
+const summary = toRef(props, 'summary')
 const labels = computed(() => deliveryLabels(summary.value, en.value))
 // A filter only changes the visible list, never the snapshot or its rechecks.
 const filters = ['all', 'mismatch', 'pending', 'review', 'match'] as const
@@ -74,9 +73,7 @@ function selectFilter(key: Filter) {
 const compared = computed(() =>
   props.rows.filter((row) => row.status === 'match' || row.status === 'mismatch'),
 )
-const available = computed(
-  () => !props.disabled && live.connected && !props.manifest.error && compared.value.length > 0,
-)
+const available = computed(() => !props.disabled && live.connected && compared.value.length > 0)
 const open = ref(false)
 const checking = ref(false)
 const progress = ref(0)
@@ -89,7 +86,9 @@ const message = ref<HTMLElement>()
 let active: AbortController | undefined
 
 function close() {
-  if (open.value) emit('leave')
+  // Confirmation already cleared the report's return target and disabled
+  // its links. A newer target may belong to a different list on this page.
+  if (open.value && !checking.value) emit('leave')
   active?.abort()
   active = undefined
   checking.value = false
@@ -99,8 +98,9 @@ function close() {
   page.value = 0
 }
 function cancel() {
+  const restore = panel.value?.contains(document.activeElement)
   close()
-  nextTick(() => trigger.value?.focus())
+  if (restore) nextTick(() => trigger.value?.focus())
 }
 function stop(reason: 'changed' | 'unverified') {
   const focused = panel.value?.contains(document.activeElement)
@@ -114,7 +114,7 @@ function stop(reason: 'changed' | 'unverified') {
 watch(
   [
     () => props.rows,
-    () => props.manifest,
+    summary,
     () => props.revision,
     () => props.disabled,
     () => live.connected,

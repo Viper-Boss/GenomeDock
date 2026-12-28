@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import type { FileRecord } from '../../api/types'
 import { digestState } from './delivery'
+import { compareChecks, rememberChecks } from './deliveryComparison'
 import { MANIFEST_MAX_LINES, reconcileManifest } from './deliveryManifest'
 import { deliveryHtml, deliveryLabels, deliverySummary } from './deliveryReport'
 import type { DeliveryRow } from './deliveryReview'
@@ -63,6 +64,18 @@ async function parse(blob: Blob) {
 }
 
 describe('numbered local delivery summary', () => {
+  it('captures only independent numbered states and never compares incompatible selections', () => {
+    const f = file(1)
+    const from = snapshot([f], ['canary', '', hash + '  ' + f.display_name].join('\n'), [hash])
+    const saved = rememberChecks(from)
+    expect(saved).toStrictEqual({ flagged: 1, files: [{ number: 1, state: 'match', reason: 'matched' }] })
+    from.entries[0].state = 'review'
+    expect(saved.files[0].state).toBe('match')
+    expect(compareChecks(saved, { ...from, entries: [] })).toBeNull()
+    from.entries[0].number = 2
+    expect(compareChecks(saved, from)).toBeNull()
+  })
+
   it.each([false, true])(
     'keeps physical line numbers, partial results and only fixed text (English %s)',
     async (en) => {

@@ -123,14 +123,46 @@ async function review(session, language) {
   await btn('report-jump').and(page.locator(':focus')).waitFor()
   assert.deepEqual(await numbers(), [18])
   assert(!(await panel.locator('details.manifest').evaluate((d) => d.open)))
-  step('two independent filters across five dark layouts')
+  step('compare pending files on page three without closing the report')
   await panel.locator('.manifest summary').click()
   assert.equal(await btn('issue-reason').inputValue(), 'duplicate')
   assert.equal(await hit.getAttribute('data-line'), '7')
+  await btn('compare-start').press('Enter')
+  const comparison = btn('comparison')
+  await comparison.and(page.locator(':focus')).waitFor()
+  assert.equal(await btn('compare-open').locator('span').innerText(), '17')
+  assert.equal(await btn('compare-stable').locator('span').innerText(), '1')
+  assert.deepEqual((await btn('compare-issues').innerText()).match(/\d+/g), ['11', '11'])
+  for (const n of ['10', '18']) {
+    await btn('compare-next').press('Enter')
+    const first = btn('compare-jump').first()
+    await first.and(page.locator(':focus')).waitFor()
+    assert.equal(await first.getAttribute('data-number'), n)
+  }
+  assert(await btn('compare-next').isDisabled())
+  await btn('compare-jump').press('Enter')
+  await target.and(page.locator(':focus')).waitFor()
+  await page.keyboard.press('Tab')
+  await btn('return').and(page.locator(':focus')).press('Enter')
+  await btn('compare-jump').and(page.locator(':focus')).waitFor()
+  assert.equal(await btn('compare-jump').getAttribute('data-number'), '18')
+  assert.deepEqual(await numbers(), [18])
+  assert.equal(await btn('issue-reason').inputValue(), 'duplicate')
+  assert.equal(await hit.getAttribute('data-line'), '7')
+  anonymous(await comparison.innerHTML())
+  anonymous(await comparison.innerText())
+  step('three independent views across five dark layouts')
   anonymous(await issues.innerHTML())
   anonymous(await issues.innerText())
   for (const width of [320, 375, 600, 768, 1280]) {
     await page.setViewportSize({ width, height: 850 })
+    assert(
+      await comparison.evaluate((node) =>
+        [node, ...node.querySelectorAll('button,li,.filters,.pager,.pair,.side')].every(
+          (el) => el.scrollWidth <= el.clientWidth + 1,
+        ),
+      ),
+    )
     assert(
       await issues.evaluate((node) =>
         [
@@ -149,6 +181,10 @@ async function review(session, language) {
       })
     }
   }
+  await btn('compare-prev').press('Enter')
+  assert.equal(await btn('compare-jump').first().getAttribute('data-number'), '10')
+  await btn('compare-stable').press('Enter')
+  assert.equal(await btn('compare-jump').getAttribute('data-number'), '1')
   await panel.locator('.manifest summary').click()
   assert.deepEqual(await numbers(), [18])
   assert(!(await panel.locator('details.manifest').evaluate((d) => d.open)))
@@ -194,6 +230,7 @@ async function review(session, language) {
   await file.delete()
   assert.equal(file.suggestedFilename(), 'GenomeDock-Delivery.html')
   anonymous(html)
+  assert(!/更正前后对照|新增一致|Compare results|New list matches/i.test(html))
   assert(!/<script|<iframe|https?:|@import|url\s*\(|\s(?:href|src|on\w+)\s*=/i.test(html))
   const { full, flagged } = await page.evaluate((h) => {
     const doc = new DOMParser().parseFromString(h, 'text/html')
@@ -217,7 +254,7 @@ async function review(session, language) {
   console.log(
     'PASS ' +
       language +
-      ' 18 files and 11 issue lines, keyboard return from page 3, 5 dark widths, no requests or changes, full HTML',
+      ' 18 files and 11 issue lines, independent comparison and preview on page 3, 5 dark widths, no requests or changes, full HTML',
   )
 }
 await run(

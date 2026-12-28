@@ -22,7 +22,9 @@ import JobProgress from '../JobProgress.vue'
 import JobState from '../JobState.vue'
 import { deliveryGaps, digestState, indexState, isAlignment, referenceState, verifiedMates } from './delivery'
 import DeliveryLedger from './DeliveryLedger.vue'
+import DeliveryComparison from './DeliveryComparison.vue'
 import DeliveryReport from './DeliveryReport.vue'
+import { deliverySummary } from './deliveryReport'
 import DeliveryManifestInput from './DeliveryManifestInput.vue'
 import {
   countManifestIssues,
@@ -143,6 +145,7 @@ const rows = computed<DeliveryRow[]>(() =>
   }),
 )
 const rowsById = computed(() => new Map(rows.value.map((row) => [row.file.id, row])))
+const summary = computed(() => deliverySummary(rows.value, batch.value))
 const mates = computed(() => {
   const matches = new Map<string, string>()
   for (const row of rows.value) {
@@ -324,6 +327,9 @@ const { pending: refreshing, connected } = useDeliveryRecheck(
   detailsById,
   busy,
   invalidateMeasurement,
+)
+const reviewPaused = computed(
+  () => busy.value || !connected.value || refreshing.value || !!manifestError.value,
 )
 watch([rows, revision, busy, refreshing, connected, locale], forgetOrigin)
 function lockLedger(locked: boolean) {
@@ -630,14 +636,22 @@ const refs = computed(() => ({
         @update="updateManifest"
         @jump="jump"
         @leave="forgetOrigin"
-      />
+      >
+        <DeliveryComparison
+          :summary="summary"
+          :has-list="covered"
+          :paused="reviewPaused"
+          @jump="jump"
+          @leave="forgetOrigin"
+        />
+      </DeliveryManifestInput>
       <template #report>
         <DeliveryReport
           :rows="rows"
-          :manifest="batch"
+          :summary="summary"
           :outcomes="outcomes"
           :revision="revision"
-          :disabled="busy || !connected || refreshing || !!manifestError"
+          :disabled="reviewPaused"
           @stale="invalidateMeasurement"
           @jump="jump"
           @leave="forgetOrigin"

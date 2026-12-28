@@ -166,6 +166,7 @@ async function pick(event: Event) {
           >{{ l('清单未覆盖', 'Files not covered') }} {{ report.uncovered }}</strong
         >
       </div>
+      <slot />
       <DeliveryIssues
         v-if="!error && !importing && issueCount"
         :lines="lines"

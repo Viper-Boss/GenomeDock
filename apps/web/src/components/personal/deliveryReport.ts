@@ -12,7 +12,7 @@ interface Entry {
   reason: Reason
   line?: number
 }
-interface Summary {
+export interface DeliverySummary {
   entries: Entry[]
   counts: Record<State, number>
   issues: Map<ManifestReason, number[]>
@@ -21,7 +21,7 @@ interface Summary {
 
 // Keep free text, hashes, file metadata, IDs and tasks outside the printable
 // projection. A matched manifest entry supplies a value, not a measurement.
-export function deliverySummary(rows: readonly DeliveryRow[], manifest: ManifestReport): Summary {
+export function deliverySummary(rows: readonly DeliveryRow[], manifest: ManifestReport): DeliverySummary {
   const counts = { match: 0, mismatch: 0, pending: 0, review: 0 }
   const issues = new Map<ManifestReason, number[]>()
   let flagged = 0
@@ -52,7 +52,7 @@ export function deliverySummary(rows: readonly DeliveryRow[], manifest: Manifest
   return { entries, counts, issues, flagged }
 }
 
-export function deliveryLabels(summary: Summary, en: boolean) {
+export function deliveryLabels(summary: DeliverySummary, en: boolean) {
   const l = (zh: string, english: string) => (en ? english : zh)
   const status = {
     match: l('一致', 'Matched'),
@@ -84,7 +84,7 @@ export function deliveryLabels(summary: Summary, en: boolean) {
   return { status, source, warning, advice, title: l('交付核对单', 'Delivery check summary') }
 }
 
-export function deliveryHtml(summary: Summary, en: boolean) {
+export function deliveryHtml(summary: DeliverySummary, en: boolean) {
   const l = (zh: string, english: string) => (en ? english : zh)
   const { status, source, warning, advice, title } = deliveryLabels(summary, en)
   const { body, add, finish } = localReport(

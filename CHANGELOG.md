@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 交付验收支持记录当前状态，按文件编号对照更正后的清单。原先一致但现在需要复核的文件排在前面。记录只保留在本页。
+- Compare a corrected delivery list with results kept in this view. Files that lost a verified match appear first for review.
 - 交付清单可按原因筛选问题，输入原始行号直接定位。空行也计入行号。与手填值一致的行单独统计。
 - Filter manifest issues by reason or jump to an original line number, including across pages. Matching manual entries are counted separately.
 - 在交付验收页预览并下载可离线打印的中英文核对单。按编号区分一致、不一致、待核对和需补充的项目，可筛选、翻页并从问题行定位到对应文件。下载包含全部所选记录，省略文件名、路径、任务 ID 和摘要值。

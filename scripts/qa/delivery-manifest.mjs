@@ -26,7 +26,9 @@ async function reportContents(page, download, language, mismatch, privateValue) 
   await download.delete()
   assert(!privateValue(html))
   assert(
-    !/<script|<iframe|<object|<embed|<form|<svg|<link|<img|https?:|javascript:|@import|url\s*\(|\s(?:src|href|on\w+)\s*=/i.test(html),
+    !/<script|<iframe|<object|<embed|<form|<svg|<link|<img|https?:|javascript:|@import|url\s*\(|\s(?:src|href|on\w+)\s*=/i.test(
+      html,
+    ),
   )
   const report = await page.evaluate((source) => {
     const doc = new DOMParser().parseFromString(source, 'text/html')
@@ -418,19 +420,24 @@ async function scenario(session, language, width) {
       }
     })
   }
-  async function exportReport(mismatch) {
-    const measured = mismatch ? [a, b] : group
-    const snapshot = await jobs()
-    const before = reports
+  function privacyCheck(snapshot) {
     const privateIds = [
       ...records.keys(),
       ...snapshot.items.map((job) => job.id),
       ...posted.map((req) => req.client_request_id),
     ].map((id) => id.slice(0, 8).toLowerCase())
-    const privateValue = (value) =>
+    return (value) =>
       sensitive(value) ||
       privateIds.some((id) => value.toLowerCase().includes(id)) ||
-      /[a-f0-9]{64}|[a-z]:[\\/]|\\\\|\/api\/v1\/|\/(?:home|tmp|users|var)\/|\.(?:fastq|fq)(?:\.gz)?\b/i.test(value)
+      /[a-f0-9]{64}|[a-z]:[\\/]|\\\\|\/api\/v1\/|\/(?:home|tmp|users|var)\/|\.(?:fastq|fq)(?:\.gz)?\b/i.test(
+        value,
+      )
+  }
+  async function exportReport(mismatch) {
+    const measured = mismatch ? [a, b] : group
+    const snapshot = await jobs()
+    const before = reports
+    const privateValue = privacyCheck(snapshot)
 
     // A files_changed event can trigger an independent refresh at the end of a batch.
     // Wait for the export control, then watch only requests issued during confirmation.
@@ -755,9 +762,64 @@ async function scenario(session, language, width) {
   await privacy()
   await exportReport(true)
 
-  step('replace the local list, reconcile existing reads and confirm only the remainder')
-  await load(correct)
-  await summary(3, 1, 2)
+  step('pin the mismatched list and compare its correction without starting jobs')
+  await by('refreshing').waitFor({ state: 'hidden' })
+  const privateValue = privacyCheck(await jobs())
+  await localNavigation(async () => {
+    const comparison = by('comparison')
+    const checkRows = async (expected) => {
+      const actual = await by('compare-row').evaluateAll((rows) =>
+        rows.map(({ dataset }) => [Number(dataset.number), dataset.before, dataset.after]),
+      )
+      assert.deepEqual(actual, expected)
+      assert(!privateValue(await comparison.innerText()))
+      // The SVG namespace in inline icons is not a drive path.
+      assert(!privateValue((await comparison.innerHTML()).replaceAll('http://www.w3.org/2000/svg', '')))
+      assert(
+        await comparison.evaluate((node) =>
+          [node, ...node.querySelectorAll('[data-test=delivery-compare-row], button')].every(
+            (el) => el.scrollWidth <= el.clientWidth + 1,
+          ),
+        ),
+      )
+      await fit()
+    }
+    const pending = [3, 'pending', 'pending']
+    const resolved = [2, 'mismatch', 'match']
+    const count = (key) =>
+      by('compare-' + key)
+        .locator('span')
+        .innerText()
+    await by('compare-start').click()
+    await comparison.waitFor()
+    assert.equal(await count('open'), '2')
+    assert.equal(await count('resolved'), '0')
+    await checkRows([[2, 'mismatch', 'mismatch'], pending])
+    step('replace the local list, reconcile existing reads and confirm only the remainder')
+    await load(correct)
+    await summary(3, 1, 2)
+    await checkRows([pending])
+    assert.equal(await count('open'), '1')
+    assert.equal(await count('resolved'), '1')
+    await by('compare-resolved').click()
+    await checkRows([resolved])
+    if (shots) {
+      await stable(width, 'light')
+      assert.equal(await text.count(), 0)
+      assert(!privateValue(await comparison.innerText()))
+      const file = 'delivery-compare-' + language + '-' + width + '.png'
+      writeFileSync(join(shots, file), await capture(comparison), { flag: 'wx' })
+    }
+    step('return to the resolved row by keyboard and end the comparison')
+    await jumpBack(by('compare-jump'), 2, true)
+    await checkRows([resolved])
+    await by('compare-open').click()
+    await checkRows([pending])
+    await by('compare-end').click()
+    await comparison.waitFor({ state: 'hidden' })
+    await summary(3, 1, 2)
+  })
+  assert.equal((await jobs()).total, 3)
   await submit(3)
   await status('complete')
   await summary(3, 0, 3)
@@ -1035,7 +1097,7 @@ async function scenario(session, language, width) {
       language +
       ' ' +
       width +
-      'px, issue lookup / stop / mismatch / retry / file focus / filtered preview / full HTML / pair / task / ZIP / stale link',
+      'px, issue lookup / stop / mismatch / correction / retry / file focus / filtered preview / full HTML / pair / task / ZIP / stale link',
   )
 }
 
