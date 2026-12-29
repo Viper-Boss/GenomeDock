@@ -189,7 +189,7 @@ it('never presents a missing IBS0 in a variant-only VCF as zero', () => {
   expect(summary(r).counts[1][1]).toBe('0')
   const limited = summary({ ...r, wgs_calls: { reference: 0, unfiltered: 4 } })
   expect(limited.counts[1][1]).toBe('—')
-  expect(limited.warning).toContain('Almost no 0/0 records in B')
+  expect(limited.warning).toContain('Almost no usable 0/0 records (ALT required) in B')
   expect(limited.notes.join()).toContain('4 records were never filtered')
   const complete = summary({ ...r, wgs_calls: { reference: 2, unfiltered: 0 } })
   expect(complete.counts[1][1]).toBe('0')

@@ -368,7 +368,7 @@ it('marks IBS0 as unknown when a file lists only variants, and keeps observed mi
   const limited = summary({ ...same, calls: [none, all] }, true, date)
   expect(limited.counts[1][1]).toBe('—')
   expect(limited.chromRows[0][2]).toBe('—')
-  expect(limited.warning).toContain('Almost no 0/0 records in A. ')
+  expect(limited.warning).toContain('Almost no usable 0/0 records (ALT required) in A. ')
   expect(limited.notes.join()).toContain('A 4 · B 0')
   expect(summary({ ...pair, calls: [none, none] }, true, date).counts[1][1]).toBe('1')
   // C only affects the A/C column and the inheritance check.
@@ -386,7 +386,17 @@ it('marks IBS0 as unknown when a file lists only variants, and keeps observed mi
   )
   expect(three.counts[1][1]).toBe('0')
   expect(three.trioCounts[2][1]).toBe('—')
-  expect(three.trioWarning).toContain('Zero does not show consistency')
+  expect(three.warning).not.toContain('0/0')
+  expect(three.trioWarning).toContain('in C Mendel errors are missed. Zero does not show consistency')
+  const errors = summary({ ...trio, calls: [none, all, none] }, true, date).trioWarning
+  expect(errors).toContain('Mendel errors observed, understated without 0/0 records in A, C')
+  // Every marker of the panel was called, so having no 0/0 is a finding.
+  const eligible = [panelData.left, panelData.right].map((x) => ({ reference: 0, unfiltered: x.eligible }))
+  const full = summary({ ...panelData, calls: eligible }, true, date)
+  expect(full.warning).not.toContain('0/0')
+  expect(full.counts[1][1]).not.toBe('—')
+  const partial = { ...model, complete: 1, status: 'missing' as const, rows: [], log10_cpi: null }
+  expect(summary({ ...panelData, model: partial, calls: eligible }, true, date).warning).toContain('usable 0/0')
   expect(() => summary({ ...pair, calls: [all] }, true, date)).toThrow()
   expect(() => summary({ ...pair, calls: [all, { reference: 5, unfiltered: 0 }] }, true, date)).toThrow()
 })

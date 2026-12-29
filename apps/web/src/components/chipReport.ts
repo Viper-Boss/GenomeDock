@@ -174,7 +174,7 @@ export function chipSummary(
     counts: r.comparable ? metrics : metrics.slice(0, 1),
     warning: [
       r.comparable && limited
-        ? l('B 几乎没有 0/0 记录，IBS0 会偏低。“—”表示无法判断。', 'Almost no 0/0 records in B. IBS0 is understated. A dash means unknown.')
+        ? l('B 几乎没有可用的 0/0 记录（须写明 ALT），IBS0 会偏低。“—”表示无法判断。', 'Almost no usable 0/0 records (ALT required) in B. IBS0 is understated. A dash means unknown.')
         : '',
       general,
     ].filter(Boolean).join('\n'),

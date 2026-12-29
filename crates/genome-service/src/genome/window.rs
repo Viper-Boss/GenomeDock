@@ -101,6 +101,14 @@ pub(super) async fn vcf_source(app: &App, id: &str) -> AppResult<(PathBuf, PathB
     let header = capture(app, bcftools::view_header(&engine, &p)).await?;
     Ok((engine, p, header))
 }
+// Still refused, but most callers never write MD5s to VCF headers. Say so
+// instead of claiming that the reference is a different one.
+fn unverifiable() -> AppError {
+    AppError::new(ErrorCode::ReferenceMismatch).with_messages(
+        "VCF 文件头缺少序列 MD5 或长度，无法确认参考版本。若染色体名称与参考一致，且 REF、ALT 都是明确的碱基，可先在「VCF 工作台」用同一参考运行「变异归一化」，再选用生成的副本。否则请向提供方索取文件头带 MD5 的 VCF",
+        "The VCF header lacks sequence MD5s or lengths, so its reference cannot be confirmed. If contig names match the reference and all REF and ALT alleles are plain bases, run Normalize variants in the VCF workbench with the same reference, then use the new copy. Otherwise ask the provider for a VCF with MD5s in its header",
+    )
+}
 // Parse once for the chromosome map, even for very large dictionaries.
 pub(super) struct VcfHeader<'a> {
     contigs: std::collections::HashMap<&'a str, Option<&'a str>>,
@@ -139,24 +147,21 @@ impl<'a> VcfHeader<'a> {
                 return Err(mismatch());
             }
         }
+        if self.contigs.is_empty() {
+            return Err(unverifiable());
+        }
         let line = self.contigs.get(chr).copied().flatten().ok_or_else(mismatch)?;
-        let mut digests = ["md5", "M5"]
+        let size = crate::transform::field(line, "length");
+        let digests: Vec<_> = ["md5", "M5"]
             .into_iter()
             .filter_map(|key| crate::transform::field(line, key))
-            .peekable();
-        if crate::transform::field(line, "length").and_then(|v| v.parse().ok()) != Some(length) {
+            .collect();
+        if size.is_some_and(|v| v.parse().ok() != Some(length)) || !digests.iter().all(|s| s.eq_ignore_ascii_case(md5))
+        {
             return Err(mismatch());
         }
-        // Still refused, but most callers never write MD5s to VCF headers.
-        // Say so instead of claiming that the reference is a different one.
-        if digests.peek().is_none() {
-            return Err(AppError::new(ErrorCode::ReferenceMismatch).with_messages(
-                "VCF 文件头没有序列 MD5，无法确认参考版本。请先在「VCF 工作台」用同一参考运行「变异归一化」，再选用生成的副本",
-                "The VCF header has no sequence MD5, so its reference cannot be confirmed. Run Normalize variants in the VCF workbench with the same reference, then use the new copy",
-            ));
-        }
-        if !digests.all(|s| s.eq_ignore_ascii_case(md5)) {
-            return Err(mismatch());
+        if size.is_none() || digests.is_empty() {
+            return Err(unverifiable());
         }
         Ok(())
     }
@@ -184,6 +189,10 @@ fn a_missing_digest_is_refused_with_a_way_forward() {
     // A wrong length or digest is a real conflict. Normalizing cannot fix it.
     assert_eq!(message("##contig=<ID=chr1,length=41>"), mismatch().message_en);
     assert_eq!(message("##contig=<ID=chr1,length=42,md5=abd>"), mismatch().message_en);
+    assert_eq!(message("##contig=<ID=chr1,md5=abd>"), mismatch().message_en);
+    assert_eq!(message("##contig=<ID=1,length=42>"), mismatch().message_en);
+    assert!(message("##contig=<ID=chr1,md5=abc>").contains("Normalize variants"));
+    assert!(message("##source=caller").contains("Normalize variants"));
 }
 async fn variants(
     app: &App,

@@ -91,7 +91,9 @@ export function summary(
   )
     throw new Error('Invalid call counts')
   const names = ['A', 'B', 'C']
-  const limited = people.map((s, i) => variantOnly(r.calls?.[i], s.eligible))
+  // On a complete marker panel every site was called, so no 0/0 is a finding.
+  const complete = !!r.model && r.model.complete === r.model.expected
+  const limited = people.map((s, i) => !complete && variantOnly(r.calls?.[i], s.eligible))
   // Zero is a finding only if both files could have shown a mismatch.
   const opposite = (n: number, other: number) => (n || !(limited[0] || limited[other]) ? fmt(n) : '—')
   const counts = [
@@ -115,12 +117,16 @@ export function summary(
         : r.represented < r.chromosomes || (!r.model && r.chromosomes < 22)
           ? l('部分常染色体没有可比数据。', 'Some autosomes have no comparable sites.')
           : ''
+  // C has no part in the A/B counts. It is named with the trio check instead.
   const list = names.filter((_, i) => limited[i])
+  const ab = list.filter((name) => name !== 'C')
   const warning = [
-    r.comparable && list.length
+    r.comparable && ab.length
       ? l(
-          list.join('、') + ' 几乎没有 0/0 记录，IBS0 会偏低。“—”表示无法判断。',
-          'Almost no 0/0 records in ' + list.join(', ') + '. IBS0 is understated. A dash means unknown.',
+          ab.join('、') + ' 几乎没有可用的 0/0 记录（须写明 ALT），IBS0 会偏低。“—”表示无法判断。',
+          'Almost no usable 0/0 records (ALT required) in ' +
+            ab.join(', ') +
+            '. IBS0 is understated. A dash means unknown.',
         )
       : '',
     general,
@@ -233,14 +239,23 @@ export function summary(
       : !r.trio_comparable
         ? l('无三方可比位点，无法检查遗传一致性。', 'No comparable trio sites for an inheritance check.')
         : r.mendel_errors
-          ? l(
-              '存在遗传不一致记录。请复核样本来源、分型和质量。',
-              'Mendel errors observed. Review sample origin, genotyping and quality.',
-            )
+          ? list.length
+            ? l(
+                '存在遗传不一致记录。' + list.join('、') + ' 缺少 0/0 记录，计数偏低。请复核样本来源、分型和质量。',
+                'Mendel errors observed, understated without 0/0 records in ' +
+                  list.join(', ') +
+                  '. Review samples and genotyping.',
+              )
+            : l(
+                '存在遗传不一致记录。请复核样本来源、分型和质量。',
+                'Mendel errors observed. Review sample origin, genotyping and quality.',
+              )
           : list.length
             ? l(
-                '缺少 0/0 记录时会漏计遗传不一致，0 不能说明一致。',
-                'Without 0/0 records Mendel errors are missed. Zero does not show consistency.',
+                list.join('、') + ' 缺少 0/0 记录，会漏计遗传不一致，0 不能说明一致。',
+                'Without 0/0 records in ' +
+                  list.join(', ') +
+                  ' Mendel errors are missed. Zero does not show consistency.',
               )
             : '',
     notes,

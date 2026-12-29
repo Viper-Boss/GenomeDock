@@ -221,6 +221,7 @@ pub async fn density(app: &App, q: Density) -> AppResult<Value> {
     let sequences = &f.header.as_ref().ok_or_else(mismatch)?.sequences;
     let seq: std::collections::HashMap<_, _> = sequences.iter().map(|s| (s.name.as_str(), s)).collect();
     let header = VcfHeader::parse(&header)?;
+    let mut refused = None;
     for line in lines {
         let cols = line.split('\t').collect::<Vec<_>>();
         let [chr, len, n] = cols.as_slice() else {
@@ -232,7 +233,11 @@ pub async fn density(app: &App, q: Density) -> AppResult<Value> {
         };
         let Some(md5) = r.md5.as_deref() else { continue };
 
-        if len.parse::<u64>().ok() != Some(r.length) || header.check(chr, md5, r.length).is_err() {
+        if let Err(e) = header.check(chr, md5, r.length) {
+            refused.get_or_insert(e);
+            continue;
+        }
+        if len.parse::<u64>().ok() != Some(r.length) {
             continue;
         }
         if let Ok(n) = n.parse::<u64>() {
@@ -240,7 +245,7 @@ pub async fn density(app: &App, q: Density) -> AppResult<Value> {
         }
     }
     if out.is_empty() {
-        return Err(mismatch());
+        return Err(refused.unwrap_or_else(mismatch));
     }
     Ok(Value::Object(out))
 }

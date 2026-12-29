@@ -369,9 +369,20 @@ async fn source(app: &App, id: &str, rid: &str) -> AppResult<(Source, HtsSnapsho
     let h = VcfHeader::parse(&header)?;
     let mut seq = references::contigs(app, rid).await?;
     let assembly = genes::assembly(&seq);
-    seq.retain(|r| r.length > 0 && safe_name(&r.name) && h.check(&r.name, &r.md5, r.length).is_ok());
+    let mut refused = None;
+    seq.retain(|r| {
+        r.length > 0
+            && safe_name(&r.name)
+            && match h.check(&r.name, &r.md5, r.length) {
+                Ok(()) => true,
+                Err(e) => {
+                    refused.get_or_insert(e);
+                    false
+                }
+            }
+    });
     if seq.is_empty() {
-        return Err(mismatch());
+        return Err(refused.unwrap_or_else(mismatch));
     }
     let fingerprint = hex::encode(
         Sha256::new()
