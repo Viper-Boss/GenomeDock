@@ -10,10 +10,10 @@
 //!   the `X-GenomeDock: 1` header (forces a CORS preflight → CSRF guard) and
 //!   a same-origin `Origin` header when the browser sends one.
 
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::password_hash::{phc::PasswordHash, PasswordHasher, PasswordVerifier};
 use argon2::Argon2;
 use genome_core::{AppError, AppResult, ErrorCode};
-use rand::RngCore;
+use rand::Rng;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -46,9 +46,8 @@ pub fn hash_password(pw: &str) -> AppResult<String> {
     validate_password(pw)?;
     let mut raw = [0u8; 16];
     rand::rng().fill_bytes(&mut raw);
-    let salt = SaltString::encode_b64(&raw).map_err(|e| AppError::internal(e.to_string()))?;
     Argon2::default()
-        .hash_password(pw.as_bytes(), &salt)
+        .hash_password_with_salt(pw.as_bytes(), &raw)
         .map(|h| h.to_string())
         .map_err(|e| AppError::internal(e.to_string()))
 }

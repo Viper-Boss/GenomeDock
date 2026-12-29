@@ -35,7 +35,7 @@
 //! * address = base58( 0x02b825 ‖ ripemd160(sha256(code)) ‖ checksum4 )
 
 use ed25519_dalek::{Signer, SigningKey};
-use rand::RngCore;
+use rand::Rng;
 use ripemd::Ripemd160;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

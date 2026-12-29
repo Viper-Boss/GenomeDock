@@ -55,7 +55,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 uuid = { version = "1", features = ["v4", "serde"] }
-rusqlite = { version = "0.44", features = ["bundled"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
 flate2 = "1"
 same-file = "1.0.6"
 winapi-util = "0.1.11"
@@ -67,7 +67,7 @@ hex = "0.4"
 base64 = "0.23"
 rand = "0.10"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
-sysinfo = { version = "0.40", default-features = false, features = ["system", "disk"] }
+sysinfo = { version = "0.37", default-features = false, features = ["system", "disk"] }
 axum = { version = "0.8", features = ["macros"] }
 tower-http = { version = "0.7", features = ["cors", "trace"] }
 argon2 = "0.6"
