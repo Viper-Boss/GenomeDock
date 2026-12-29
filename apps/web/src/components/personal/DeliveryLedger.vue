@@ -30,7 +30,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   lock: [value: boolean]
   result: [id: string, actual: string, task: string]
-  jump: [number: number]
+  jump: [number: number, from: EventTarget | null]
   stale: [id: string]
 }>()
 const { locale } = useI18n()
@@ -315,6 +315,14 @@ async function start() {
             · {{ l('每批最多', 'Batch limit') }} {{ DELIVERY_QUEUE_LIMIT }}</span
           >
         </p>
+        <p v-else-if="unresolved && issues">
+          {{
+            l(
+              '请查看清单中的问题行。点文件编号可定位，有同名歧义时请分开核对。',
+              'Review the flagged lines. Select a file number to locate it. Check files with the same name separately.',
+            )
+          }}
+        </p>
         <p v-else-if="unresolved">
           {{
             l(
@@ -335,7 +343,11 @@ async function start() {
           {{ l('清单仍有待核对的行', 'List entries needing review') }} · {{ issues }}
         </p>
       </div>
-      <button v-if="mismatches.length" class="btn sm" @click="emit('jump', mismatches[0].number)">
+      <button
+        v-if="mismatches.length"
+        class="btn sm"
+        @click="emit('jump', mismatches[0].number, $event.currentTarget)"
+      >
         <ArrowDown :size="15" />{{ l('查看不一致', 'See mismatch') }}
       </button>
       <button
@@ -349,6 +361,7 @@ async function start() {
         <ListChecks :size="17" />{{ l('预览批量核对', 'Review batch') }}
       </button>
     </div>
+    <slot name="report" />
   </section>
 </template>
 

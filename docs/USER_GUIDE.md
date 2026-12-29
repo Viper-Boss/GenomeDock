@@ -1,5 +1,7 @@
 # 用户指南 / User guide
 
+[中文首页](../README.md) · [English quick start](../README.en.md)
+
 ## 本地工作台
 
 **升级前请退出旧版。** 同一个应用数据目录只运行一个 GenomeDock 服务。看到“已在使用此数据目录”时，请切回原窗口或等待原进程完全退出。浏览器仍可从多个标签页访问同一个服务。NAS 或容器请使用支持文件锁的本地数据卷，不要靠删除锁文件来重试。
@@ -157,13 +159,45 @@
 #### 批量核对并打包
 
 1. 展开「导入或粘贴 SHA-256 清单」。选择本地 UTF-8 文件或粘贴文本，最多 1 MiB、4096 个非空行。每行写 64 位十六进制 SHA-256，后接两个空格和完整文件名，或一个空格、星号和文件名。比如文件名为 `Demo_R1_001.fq.gz` 时，把文件名原样接在两个空格后。请从可信渠道取得校验值。
-2. [查看跳过的行号和原因](media/incremental/delivery-issues-zh-CN-320.png)。匹配区分大小写，不接受目录路径。重复行、同名歧义和冲突不会自动填入，手填值会保留。清单读取失败、超限或编码不符时整份不采用。某个文件的详情读不到时，先核对文件编号和授权。
+2. [查看跳过的行号和原因](media/incremental/delivery-issues-zh-CN-320.png)。匹配区分大小写，不接受目录路径。重复行、同名歧义和冲突不会自动填入，手填值会保留。清单读取失败、超限或编码不符时整份不采用。可以[按原因或原行号查找问题](#查找清单问题行)。
 3. 点「[预览批量核对](media/incremental/delivery-review-zh-CN-1280.png)」，检查顺序、读取总量和待补项。每批最多 24 份。勾选确认后点「开始核对」，每次只提交一份。首次核对会重读原件，文件库原有摘要不计作本次通过。剩余文件须重新预览和确认。
 4. 「停止后续」会等当前任务结束。要取消当前任务，请点任务编号去任务中心操作。断连后若状态不明，先核实任务，再决定是否重试。增减所选文件、再次点「检查所选文件」或切换面板，都会清掉本页的清单、手填值和比对结果。已提交的任务仍由本地服务处理。
 5. 不一致时先保留原件并核对交付范围、文件名、压缩状态和清单来源。更正清单后，本页可用刚算出的值重新比对。若原件和登记时的大小、修改时间或已有摘要冲突，旧摘要会保留。确认要保留新版本时，请用新路径另行登记。旧版未记录文件快照的检查在重启后会中断，核实原件后再重试。
 6. [核对通过](media/incremental/delivery-manifest-zh-CN-1280-dark.png)后，请等本地服务同步正常且登记复核完成。同一目录中唯一对应、两端摘要不同的双端 FASTQ 可在 R1 下点「一起打包 R1 和 R2」。这会预选两份文件和双端布局，默认 ZIP，不会自动启动。到下一页按交付说明确认两端和读段类型，再选[原样 ZIP 或指定参考压缩为 CRAM](#fastq-归档与压缩)。仅需存档选 ZIP，可附参考指纹。生成 CRAM 和 CRAI 时，请[在打包页选择已验证的本地 FASTA](media/incremental/delivery-cram.png)。两种方式都请另存原始文件和参考。
 
 核对结果只描述读取当时的文件与给定摘要是否一致，不能证明清单来源、样本身份或数据质量。文件登记按秒记录修改时间，同秒同大小的替换可能在列表中看不出来。移动、改动或恢复文件后，请重新计算校验值。原始仪器目录请走[仪器目录归档](#仪器目录归档)。
+
+#### 查找清单问题行
+
+> **版本提示**　查找问题行、对照更正后的清单和保存交付核对单为 [PR #51](https://github.com/Viper-Boss/GenomeDock/pull/51) 的开发预览。v0.1.5 支持上文的批量核对和打包。
+
+例如，交付方说第 7 行重复了。展开「导入或粘贴 SHA-256 清单」，在「问题行」里[选「文件名重复」](media/incremental/delivery-reason-zh-CN-320-dark.png)，就能看到第 2 行和第 7 行都指向文件 #2。行号从清单第一行数起，包括空行。文件编号按本次选择排列。
+
+1. 在「原清单行号」输入 `7`，按 Enter 或点「定位」。可以[直接查任意一页](media/incremental/delivery-lookup-zh-CN-320.png)。如果筛选隐藏了目标，页面会切回全部问题行并标出目标。遇到空行、已有可用校验值的行或超出记录范围的行，页面会说明原因并保留原筛选和页码。已有校验值仍需和文件的实测结果比对。
+2. 点高亮行右侧的文件编号，再点「返回原位置」回到同一行。也可用 Tab 和 Enter 操作。遇到同名歧义、含路径的条目或没有明确对应的文件时不提供跳转。文件详情读不到时，先核对文件编号和授权。
+3. 在行号框或问题行按 Esc 清除定位。「重置」恢复全部问题的第一页，保留清单和文件核对结果。「清空清单」会移除当前清单。与手填值一致的行单独统计，不列为问题行。
+
+In **Load or paste a SHA-256 manifest**, [filter issues by reason](media/incremental/delivery-reason-en-320-dark.png) or enter the [original line number](media/incremental/delivery-lookup-en-1280.png), counting blank lines. Press Enter to find the line across all pages. If the current filter hides it, the view switches to all issues. Esc clears the lookup. Reset restores the first page without clearing the manifest. Filtering never limits the downloaded summary.
+
+#### 对照更正后的清单
+
+例如，第 2 份文件不一致，核对停在第 3 份之前。收到更正版后，可以先看看哪些结果有变，不必立刻重读大文件。
+
+1. **替换前**展开「导入或粘贴 SHA-256 清单」，点「记录当前状态」。保留同一批所选文件，选择新清单或修改粘贴内容。若想从文件改用粘贴，可先「清空清单」，再粘贴新版。
+2. [更正前后对照](media/incremental/delivery-compare-zh-CN-320.png)按本次选择的文件编号比较。例子里第 2 份的实测值和新版清单相符，归入「清单新增一致」。原先仅手填一致、现在清单也相符的文件同样归入此组。第 3 份没有本页实测值，仍为「待核对」。点「查看」可核实文件，点「返回原位置」回到刚才那一页。
+3. 优先看「仍需核对」最前面原本一致、现在需复核的文件。清单漏项时，即使手填值与实测值相同，也只显示「仅手填一致」。另看「清单问题行」的前后总数。同名歧义或没有对应文件的行请到问题列表核实。行数减少不代表文件通过。
+4. 继续核对前请先确认清单来源和原件未变，再预览余项并确认读取。修改手填值或完成新核对后，对照会更新。两次清单都有本页实测支持的文件归入「仍然一致」。这里只比较核对状态，不逐字比较两份清单。
+5. 「结束对照」清除起始记录，保留当前核对结果。更换所选文件、重新点「检查所选文件」或离开面板也会清除记录。核对单始终只导出当前结果。
+
+Before replacing a manifest, select **Keep current results**. Load the corrected list and [compare results](media/incremental/delivery-compare-en-1280.png) by file number. **To review** puts lost matches first. A match with a manual value alone still needs a list entry. **New list matches** includes files whose measured checksum previously matched only a manual entry and now agrees with the list. **End comparison** clears the starting point and keeps the current results. The download contains only the current review.
+
+#### 保存交付核对单
+
+1. 在本页完成至少一次 SHA-256 比对，等任务结束和登记同步后，点「[预览核对单](media/incremental/delivery-report-zh-CN-320.png)」。只做快速检查或只有文件库里的历史摘要时，没有此入口。
+2. 可[只看不一致的文件](media/incremental/delivery-filter-zh-CN-320.png)，也可切换到「待核对」「需补充」或「一致」。比如第 2 份不一致时，未继续计算的第 3 份显示「待核对」。无可用校验值的文件显示「需补充」。展开「待复核的清单行」可查原始行号和原因，空行也算入行号。
+3. 预览[每页最多 8 项](media/incremental/delivery-page-zh-CN-320-dark.png)。点「查看」定位文件，点「返回原位置」可回到原筛选、页码和编号。键盘可用 Enter 打开，按 Tab 选中返回按钮，再按 Enter 返回。更换筛选条件会回到第一页。筛选仅影响预览，下载始终包含本次所选全部文件的核对记录。调整选择前请先核对编号，下载的文件中没有对应文件名。
+4. 点「确认下载 HTML」。页面逐份复核已比对文件的登记和实测摘要，不会新建任务或重读全文。按 Esc 或点「取消」可中止复核。登记失效时不会下载，请重新检查文件并计算摘要。调整清单或断线后需重新预览。
+5. 将 `GenomeDock-Delivery.html` 保存到私有目录。可离线打开，按 Ctrl+P 打印或用浏览器另存为 PDF。关闭页眉和页脚，避免带出本机路径。文件未加密，只是当次核对记录，不证明交付完整性。
 
 ### 检查某段位置有没有读段覆盖
 
@@ -314,8 +348,8 @@
    参考基因组较大，如需放到其他磁盘，可在启动前设置环境变量 `GENOMEDOCK_PUBLIC_DIR=D:\GenomeDock`。
 4. 卸载不会删除你的基因组文件。
 
-> 代码签名由 SignPath Foundation 免费提供（申请中，见 [CODE_SIGNING.md](CODE_SIGNING.md)）。未签名的安装包可能触发
-> SmartScreen 提示，选择“更多信息 → 仍要运行”；可对照 Release 中的 `.sha256` 校验文件。
+> Windows 安装包目前[未做代码签名](../README.md#code-signing)。安装前请用 PowerShell 的 `Get-FileHash` 核对发布页所附的 `.sha256` 文件。
+> 如果校验值不一致，请停止安装。确认来源可信且校验一致后，若 SmartScreen 提示，可选择“更多信息 → 仍要运行”。
 
 ### 飞牛 fnOS（x86 / ARM64）
 1. 根据机器 CPU 选择 `genomedock_<版本>_x86.fpk` 或 `genomedock_<版本>_arm.fpk`。
@@ -328,9 +362,11 @@
 5. 需要外网访问时，请通过 fnOS 的反向代理/HTTPS 访问，不要直接把 17878 端口映射到公网。
 
 ### Docker
+先把 [compose.yaml](../packaging/docker/compose.yaml) 中的 `/path/to/genomes` 改成主机上的基因组文件目录（容器内为 `/genomes`）。
+示例默认开启匿名统计，若需关闭，请将 `GENOMEDOCK_USAGE_STATS` 设为 `"off"`。在仓库根目录运行以下命令。
+
 ```bash
-docker compose -f packaging/docker/compose.yaml up -d
-# 把 compose.yaml 里的 /path/to/genomes 改成你的基因组文件目录（容器内为 /genomes）
+docker compose -f packaging/docker/compose.yaml up -d --build
 ```
 
 ## 2. 典型流程：把微基因等机构给的 CRAM 解成 BAM
