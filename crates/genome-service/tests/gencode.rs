@@ -58,7 +58,7 @@ async fn gencode_offline_and_curated_release() {
                     }
                 })
                 .collect();
-            references::store_contigs(c, &r.id, &rows, None)?;
+            references::store_contigs(c, &r.id, &rows, None, r.total_bytes)?;
             Ok(r.id)
         })
         .await

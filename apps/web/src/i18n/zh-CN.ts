@@ -47,6 +47,8 @@ export default {
     localOnly: '本地运行，不上传私人数据',
   },
   nav: {
+    gaps: '覆盖盲区', watch: '收藏复查', annual: '年度回顾',
+    personal: '我的基因组', delivery: '交付验收', locus: '位点证据', changes: '证据变化',
     profiles: '个人变异档案', kinship: '亲子比对', traits: '遗传特征',
     dashboard: '首页', files: '基因组文件', convert: '格式转换', references: '参考基因组',
     downloads: '下载管理', jobs: '任务中心', explorer: '可视化浏览', tools: '工具箱', settings: '系统设置',
@@ -84,7 +86,7 @@ export default {
     title: '基因组文件', subtitle: '登记本地或 NAS 授权目录中的文件；原始数据只读，从不复制或修改。',
     import: '导入文件', scanDir: '扫描目录', filterFormat: '全部格式', filterRef: '参考状态', refMatched: '已关联参考', refUnmatched: '未关联参考',
     sortCreated: '按登记时间', sortName: '按名称', sortSize: '按大小', format: '格式', reference: '参考版本', index: '索引',
-    quickcheck: '快速检查', depth: '覆盖度', declared: '标称', computed: '实测', missing: '文件不存在', registered: '已登记 {n} 个文件',
+    quickcheck: '快速检查', depth: '覆盖度', declared: '标称', computed: '实测', missing: '不可用或已变化', registered: '已登记 {n} 个文件',
     extMismatch: '扩展名与实际格式不一致', removeConfirm: '仅从 GenomeDock 移除该记录，原始文件不会删除。确定吗？',
     removed: '已从列表移除，原始文件未被删除', empty: '还没有文件。点击“导入文件”登记你的 CRAM / BAM / VCF。',
     detail: { basic: '基本信息', seq: '测序信息', tech: '技术参数', verify: '文件校验' },
@@ -113,6 +115,9 @@ export default {
     freeSpace: '所在卷可用', estSize: '预计输出（估算）',
   },
   kinds: {
+    pack_verify: '归档复查',
+    instrument_zip: '测序仪原始目录 → ZIP',
+    reads_pack: 'FASTQ 归档与压缩', reads_zip: 'FASTQ → ZIP 归档', reads_cram: 'FASTQ → CRAM 压缩',
     realign: '跨参考重新比对',
     vcf_normalize: '变异归一化', vcf_liftover: '转换参考版本',
     vcf_stats: 'VCF 统计', vcf_filter: 'VCF 筛选导出',

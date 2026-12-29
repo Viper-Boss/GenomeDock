@@ -21,9 +21,10 @@ tokio-util.workspace = true
 tracing.workspace = true
 chrono.workspace = true
 uuid.workspace = true
-sysinfo.workspace = true
+sysinfo = { workspace = true, features = ["network"] }
 reqwest.workspace = true
 flate2.workspace = true
+same-file.workspace = true
 zip.workspace = true
 futures-util.workspace = true
 sha2.workspace = true
@@ -31,3 +32,9 @@ md-5.workspace = true
 hex.workspace = true
 base64.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winapi-util.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true

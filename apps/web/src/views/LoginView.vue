@@ -6,7 +6,7 @@ import { useRouter } from 'vue-router'
 import { Languages } from 'lucide-vue-next'
 import WorkspaceHelix from '../components/WorkspaceHelix.vue'
 import Logo from '../components/Logo.vue'
-import { api, errorText } from '../api/client'
+import { api, errorText, requiresSignIn } from '../api/client'
 import { useApp } from '../stores/app'
 import { markLoggedIn } from '../router'
 
@@ -21,6 +21,7 @@ const busy = ref(false)
 const setup = computed(() => app.auth?.setup_required)
 
 onMounted(async () => {
+  if (requiresSignIn()) return
   try {
     const a = await app.loadAuth()
     if (a?.authenticated) router.replace('/')
@@ -37,8 +38,18 @@ async function submit() {
   }
   busy.value = true
   try {
-    await api.post(setup.value ? '/api/v1/auth/setup' : '/api/v1/auth/login', { username: username.value.trim(), password: password.value })
-    await app.loadAuth()
+    const result = await api.post<{ ok: boolean }>(setup.value ? '/api/v1/auth/setup' : '/api/v1/auth/login', {
+      username: username.value.trim(), password: password.value,
+    })
+    if (!result?.ok) {
+      error.value = t('auth.loginFailed')
+      return
+    }
+    const auth = await app.loadAuth()
+    if (!auth?.authenticated) {
+      error.value = t('auth.loginFailed')
+      return
+    }
     markLoggedIn()
     router.replace('/')
   } catch (e) {

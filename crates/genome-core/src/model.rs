@@ -94,6 +94,10 @@ str_enum!(
         VcfBgzip = "vcf_bgzip",
         VcfStats = "vcf_stats",
         Realign = "realign",
+        PackVerify = "pack_verify",
+        InstrumentZip = "instrument_zip",
+        ReadsZip = "reads_zip",
+        ReadsCram = "reads_cram",
         VcfNormalize = "vcf_normalize",
         VcfLiftover = "vcf_liftover",
         VcfFilter = "vcf_filter",
@@ -114,6 +118,14 @@ str_enum!(
 );
 
 impl JobKind {
+    pub fn is_pack_task(self) -> bool {
+        self.is_archive_job() || self == Self::PackVerify
+    }
+
+    pub fn is_archive_job(self) -> bool {
+        matches!(self, Self::ReadsZip | Self::ReadsCram | Self::InstrumentZip)
+    }
+
     /// CPU heavy jobs share the CPU concurrency limit (default 1).
     pub fn is_cpu_heavy(self) -> bool {
         matches!(
@@ -126,6 +138,9 @@ impl JobKind {
                 | JobKind::CramToBam
                 | JobKind::BamToCram
                 | JobKind::ToFastq
+                | JobKind::InstrumentZip
+                | JobKind::ReadsZip
+                | JobKind::ReadsCram
                 | JobKind::BamToSam
                 | JobKind::SamToBam
                 | JobKind::VcfBgzip
@@ -149,6 +164,9 @@ impl JobKind {
                 | JobKind::CramToBam
                 | JobKind::BamToCram
                 | JobKind::ToFastq
+                | JobKind::InstrumentZip
+                | JobKind::ReadsZip
+                | JobKind::ReadsCram
                 | JobKind::BamToSam
                 | JobKind::SamToBam
                 | JobKind::VcfBgzip

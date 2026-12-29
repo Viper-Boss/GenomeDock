@@ -4,6 +4,7 @@
 //! GenomeDock service layer. Both the desktop (Tauri) and the NAS/server
 //! (Axum) front doors call into [`App`]; business rules live here once.
 
+pub mod assistant;
 pub mod chains;
 pub mod clinvar;
 pub mod config;
@@ -13,7 +14,9 @@ pub mod events;
 pub mod files;
 pub mod genes;
 pub mod genome;
+mod instance;
 pub mod jobs;
+pub mod library;
 pub mod monitor;
 pub mod references;
 pub mod reports;
@@ -58,7 +61,10 @@ pub struct App {
     pub db: Db,
     pub policy: PathPolicy,
     pub(crate) workflow_tasks: std::sync::Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
-    pub(crate) network: RwLock<()>,
+    pub(crate) network: Arc<RwLock<()>>,
+    assistant_slot: Arc<tokio::sync::Mutex<()>>,
+    library_slot: Arc<tokio::sync::Mutex<()>>,
+    library_revision: std::sync::atomic::AtomicU64,
     offline: std::sync::atomic::AtomicBool,
     pub(crate) tool_lock: RwLock<()>,
     events: broadcast::Sender<Event>,
@@ -71,6 +77,8 @@ pub struct App {
     pub downloads: downloads::DownloadRuntime,
     pub usage: usage::UsageRuntime,
     pub shutdown: CancellationToken,
+    // Drop after the database and all runtime state, including task owners.
+    _instance: instance::Instance,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -89,8 +97,22 @@ pub struct About {
 impl App {
     /// Initialise storage, probe engines, recover jobs and start background
     /// loops (job queue, monitor, downloads, usage statistics).
-    pub async fn start(mut cfg: AppConfig) -> AppResult<Arc<App>> {
-        std::fs::create_dir_all(&cfg.data_dir)?;
+    pub async fn start(cfg: AppConfig) -> AppResult<Arc<App>> {
+        Self::start_inner(cfg, false).await
+    }
+
+    /// Opt-in for offline-first desktop distributions. Persist the initial
+    /// preference before probing backends, recovering jobs or starting aria2.
+    /// A user's later explicit choice wins at the next launch.
+    pub async fn start_offline_by_default(cfg: AppConfig) -> AppResult<Arc<App>> {
+        if cfg.mode != Mode::Desktop {
+            return Err(AppError::new(ErrorCode::InvalidInput));
+        }
+        Self::start_inner(cfg, true).await
+    }
+
+    async fn start_inner(mut cfg: AppConfig, offline_default: bool) -> AppResult<Arc<App>> {
+        let instance = instance::Instance::acquire(&cfg).await?;
         let db = Db::open(&cfg.db_path())?;
         if cfg.mode == Mode::Desktop && std::env::var_os("GENOMEDOCK_PUBLIC_DIR").is_none() {
             let storage: settings::StorageSettings =
@@ -122,7 +144,14 @@ impl App {
             .excluded
             .push(genome_core::paths::canonical(&cfg.managed_engines_dir())?);
         policy.excluded.push(genome_core::paths::canonical(&cfg.private_dir())?);
-        let offline: bool = db.with(|c| genome_storage::settings::get_or_default(c, "offline"))?;
+        policy
+            .excluded
+            .push(genome_core::paths::canonical(&instance::directory(&cfg))?);
+        let offline = if offline_default {
+            settings::initial_offline(&db)?
+        } else {
+            db.with(|c| genome_storage::settings::get_or_default(c, "offline"))?
+        };
         let engines = probe_engines(&cfg).await;
         let (backends, dynamic_engines) = probe_dynamic_and_backends(&cfg, offline).await;
         tracing::info!(
@@ -138,7 +167,10 @@ impl App {
         let app = Arc::new(App {
             policy,
             workflow_tasks: Default::default(),
-            network: RwLock::new(()),
+            network: Arc::new(RwLock::new(())),
+            assistant_slot: Arc::new(tokio::sync::Mutex::new(())),
+            library_slot: Arc::new(tokio::sync::Mutex::new(())),
+            library_revision: std::sync::atomic::AtomicU64::new(0),
             offline: std::sync::atomic::AtomicBool::new(offline),
             tool_lock: RwLock::new(()),
             events: tx,
@@ -151,6 +183,7 @@ impl App {
             downloads: downloads::DownloadRuntime::default(),
             usage,
             shutdown: CancellationToken::new(),
+            _instance: instance,
             db,
             cfg,
         });
@@ -177,6 +210,9 @@ impl App {
     }
 
     pub fn emit(&self, e: Event) {
+        if matches!(e, Event::FilesChanged) {
+            self.library_revision.fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
         let _ = self.events.send(e);
     }
 
@@ -199,13 +235,33 @@ impl App {
         })
     }
 
-    pub async fn reprobe_engines(&self) -> EngineSet {
+    /// User request: return immediately if a job, installer or probe holds
+    /// the tools. Keep the permit on this future so cancellation releases it.
+    pub async fn reprobe_engines(&self) -> AppResult<EngineSet> {
+        let lock = self.tool_lock.try_write().map_err(|_| {
+            AppError::new(ErrorCode::InUse).with_messages(
+                "工具正在使用、安装、卸载或检测中，请稍后重试",
+                "Tools are in use or being installed, removed or checked. Try again shortly.",
+            )
+        })?;
+        Ok(self.reprobe_locked(&lock).await)
+    }
+
+    // Install/uninstall already own the write guard. Never acquire it twice.
+    async fn reprobe_locked(&self, _lock: &tokio::sync::RwLockWriteGuard<'_, ()>) -> EngineSet {
         let _guard = self.network.read().await;
         let e = probe_engines(&self.cfg).await;
         let (b, dyn_e) = probe_dynamic_and_backends(&self.cfg, self.offline()).await;
-        *self.engines.write().await = e.clone();
-        *self.backends.write().await = b;
-        *self.dynamic_engines.write().await = dyn_e;
+        // Cancellation during a probe or lock wait must leave all three
+        // caches intact. No yield between the first assignment and the event.
+        {
+            let mut engines = self.engines.write().await;
+            let mut backends = self.backends.write().await;
+            let mut dynamic = self.dynamic_engines.write().await;
+            *engines = e.clone();
+            *backends = b;
+            *dynamic = dyn_e;
+        }
         self.emit(Event::EnginesChanged);
         e
     }
@@ -358,4 +414,55 @@ pub fn volume_space(path: &std::path::Path) -> Option<(u64, u64)> {
         .filter(|d| canon.starts_with(d.mount_point()))
         .max_by_key(|d| d.mount_point().as_os_str().len())
         .map(|d| (d.total_space(), d.available_space()))
+}
+
+#[cfg(test)]
+mod reprobe_tests {
+    use super::*;
+    use tokio::time::{timeout, Duration};
+
+    #[tokio::test]
+    async fn reprobe_respects_tool_users_and_allows_the_installers_own_refresh() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = AppConfig {
+            mode: Mode::Server,
+            data_dir: tmp.path().join("data"),
+            public_dir: tmp.path().join("public"),
+            engine_dirs: vec![],
+            allowed_roots: vec![],
+            allow_private_downloads: false,
+            platform_label: "test".into(),
+            usage_optout_markers: vec![],
+        };
+        cfg.ensure_dirs().unwrap();
+        Db::open(&cfg.db_path())
+            .unwrap()
+            .with(|db| genome_storage::settings::set(db, "offline", &true))
+            .unwrap();
+        let app = App::start(cfg).await.unwrap();
+        let mut events = app.subscribe();
+        let busy = async || {
+            let err = timeout(Duration::from_secs(1), app.reprobe_engines())
+                .await
+                .expect("manual probe queued behind a tool user")
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::InUse);
+            assert!(err.detail.is_none());
+        };
+        let reader = app.tool_lock.read().await;
+        busy().await;
+        drop(reader);
+        let installer = app.tool_lock.write().await;
+        busy().await;
+        timeout(Duration::from_secs(60), app.reprobe_locked(&installer))
+            .await
+            .expect("nested tool lock");
+        busy().await;
+        drop(installer);
+        let changes = std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|e| matches!(e, Event::EnginesChanged))
+            .count();
+        assert_eq!(changes, 1);
+        app.stop().await;
+    }
 }

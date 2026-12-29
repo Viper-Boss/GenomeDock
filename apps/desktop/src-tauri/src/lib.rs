@@ -14,6 +14,7 @@ use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{Manager, RunEvent};
+use tauri_plugin_dialog::DialogExt;
 
 #[derive(Clone, Serialize)]
 struct BackendInfo {
@@ -94,13 +95,34 @@ pub fn run() {
                     .into_iter()
                     .collect(),
             };
-            let (backend_app, listener) = tauri::async_runtime::block_on(async {
-                let a = App::start(cfg).await.map_err(|e| e.to_string())?;
+            let started = tauri::async_runtime::block_on(async {
+                #[cfg(feature = "offline-first")]
+                let start = App::start_offline_by_default(cfg);
+                #[cfg(not(feature = "offline-first"))]
+                let start = App::start(cfg);
+                let a = start.await?;
                 let l = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-                    .await
-                    .map_err(|e| e.to_string())?;
-                Ok::<_, String>((a, l))
-            })?;
+                    .await?;
+                Ok::<_, genome_core::AppError>((a, l))
+            });
+            let (backend_app, listener) = match started {
+                Ok(pair) => pair,
+                Err(error) => {
+                    // A second launch must not panic during setup or open a
+                    // disconnected workspace. Keep the UI thread responsive.
+                    for window in app.webview_windows().values() {
+                        let _ = window.hide();
+                    }
+                    let handle = app.handle().clone();
+                    let message = if error.code == genome_core::ErrorCode::InUse {
+                        format!("{}\n\n{}", error.message_zh, error.message_en)
+                    } else {
+                        "无法启动本地服务，请检查数据目录权限后重试。\n\nCould not start the local service. Check data directory permissions and retry.".to_owned()
+                    };
+                    app.dialog().message(message).title("GenomeDock").show(move |_| handle.exit(1));
+                    return Ok(());
+                }
+            };
             let port = listener.local_addr()?.port();
             let token = random_token();
             let (tx, mut rx) = tokio::sync::watch::channel(false);

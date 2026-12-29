@@ -1,5 +1,53 @@
 # Changelog
 
+## Unreleased
+
+- 文件库增加只读体检、跨页双文件对比、按需依次复算 SHA-256 和按输入或输出查任务履历。修复末页移除登记后误报空库、切换详情残留旧操作和校验冲突后仍沿用旧摘要的问题。
+- Check the library, compare two registrations across pages, recompute their checksums on request and trace input or output jobs. Fixed empty last pages, stale drawer actions and reuse of disputed checksums.
+
+- 交付验收支持记录当前状态，按文件编号对照更正后的清单。原先一致但现在需要复核的文件排在前面。记录只保留在本页。
+- Compare a corrected delivery list with results kept in this view. Files that lost a verified match appear first for review.
+- 交付清单可按原因筛选问题，输入原始行号直接定位。空行也计入行号。与手填值一致的行单独统计。
+- Filter manifest issues by reason or jump to an original line number, including across pages. Matching manual entries are counted separately.
+- 在交付验收页预览并下载可离线打印的中英文核对单。按编号区分一致、不一致、待核对和需补充的项目，可筛选、翻页并从问题行定位到对应文件。下载包含全部所选记录，省略文件名、路径、任务 ID 和摘要值。
+- Preview and print a local delivery summary after comparing checksums. Filter the preview, locate a file and return to the same row. The download includes the entire selection and unresolved list entries. Confirmation rechecks the measured files’ registrations without reading their contents again.
+
+## 0.1.5 — 2026-12-28
+
+### AI 接管模式 / Local task chat
+
+- Keep the manual workspace as the default. Use a reversible, reduced-motion-aware transition to open a separate Chinese and English task chat. Review archive jobs and whole-genome QC, inspect the same report and explicitly save a PDF.
+- Add optional OpenAI, DeepSeek, Ollama and user-specified Chat Completions configurations. No API key is bundled or persisted. Test the connection on demand, preview fixed action labels and ask for suggested next steps without sending prompts or genome data. Full offline mode blocks all model calls.
+
+### 测序归档与副本核验 / Sequencing archives and verification
+
+- Add byte-preserving ZIP archives for FASTQ and selected instrument files, optional reference fingerprints, and short-read CRAM with a required verified FASTA and CRAI index. Check original outputs or moved copies against saved SHA-256 values.
+- Preview skipped instrument entries by reason and check space on each output volume. Review the actual single-job destination, or group up to 24 FASTQ files into 12 separate ZIP jobs.
+- Import and check local FASTA files directly during packing. Validate existing index offsets, avoid overwriting verified references and redact import task paths.
+- Review a local SHA-256 manifest, confirm up to 24 full reads at a time and stop on the first discrepancy. Open a checked FASTQ pair together for ZIP or reference-based CRAM packing.
+- Protect previous checksums on file changes, commit check results with task status, and distinguish quick check failures from completed calculations. Hide check filenames by default.
+- Export a checksum list and optional reference record. Verify ZIP or CRAM with its index in a fresh workspace, with an optional byte-for-byte check of the original FASTA.
+- Check manually extracted files against the original ZIP job or an independent record bound to a ZIP verified on the new device. Ignore extracted manifests and show the scope of each check.
+- Inspect expected output locations after an interrupted archive and recheck volume space during ZIP writes. Hide private input in JSON rejection messages.
+
+### 个人工作台与任务 / Personal workspace and jobs
+
+- Inspect local coverage gaps, review individual calls and favorite variants across local ClinVar snapshots, and export an annual workspace summary.
+- Offer a first-run shortcut to packing, desktop path entry alongside the system picker and a dedicated reconnect screen that never resubmits a job.
+- Page through task history, protect in-use files and references, recover queued work on restart, and stop live updates after session revocation.
+- Protect active archive jobs and offline settings by checking exclusive access to the data directory before restart recovery. Close older versions before upgrading.
+
+### 基因组影室 / Genome studio
+
+- Add a local genome studio with rotatable schematic chromosomes, depth and VCF record density, gene search, favorites, regional coverage, IGV navigation and PNG/SVG export.
+- Compare two QC reports on the same verified reference. Explore weighted depth or breadth changes, jump to a chromosome and export the selected metric as CSV after confirmation.
+- Add six synthetic DNA art themes with 4K/8K PNG and looping WebP export. Optional local statistics only set a coarse visual density.
+- Scrub, undo, redo and reopen local JSON artwork drafts. Keep manual artwork settings when switching studio tabs and exclude statistics presets from drafts.
+
+### 构建 / Build
+
+- Update the desktop packaging CLI, the separate promo project and GitHub Actions for checkout, Node, pnpm and artifact transfers. Include the verified aria2 license in fnOS and Docker packages and its OpenSSL notice on Windows.
+
 ## 0.1.4 — 2026-12-27
 
 - Backport the upstream GLib string iterator fix (RUSTSEC-2024-0429) for Linux desktop builds. Add an optimized regression test.

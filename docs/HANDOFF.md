@@ -1,6 +1,6 @@
 # GenomeDock 交接文档 / Handoff
 
-> 更新于 2026-12-27。本文对应版本 **v0.1.4**，发布状态以 [GitHub Releases](https://github.com/Viper-Boss/GenomeDock/releases) 为准。
+> 更新于 2026-12-28。本文对应版本 **v0.1.5**，发布状态以 [GitHub Releases](https://github.com/Viper-Boss/GenomeDock/releases) 为准。
 > 接手的人（或 AI 助手）请先完整读完本文，再读 [README](../README.md)、[SPEC](SPEC.md)、[SECURITY](SECURITY.md)。
 
 ---
@@ -17,6 +17,16 @@
 - **状态**：#24、#26、#27、#28、#29、#30、#31 至 #41 已合并。0.1.4 包含实验预览功能，包括 GENCODE 推荐版、基因详情与个人变异汇总、染色体概览。升级 GENCODE 前核对 EMBL-EBI 清单、文件大小、SHA-256 和完整 GTF 导入，见验证矩阵。分段恢复、资源预算和比对前后报告仍为实验预览。可用 cargo test -p genome-service --test realign -- --nocapture 在已配齐工具的环境检查取消、服务重启和损坏分段重算。重新比对测试还需 Minimap2 2.31-r1302，可设置 GENOMEDOCK_MINIMAP2。设置 GD_TEST_ENSEMBL 指向包含两个原始 Ensembl .chain.gz 的目录会额外校验真实映射，否则使用合成映射。VCF 归一化和参考版本转换为实验预览。执行真实迁移集成测试时将 GD_TEST_PICARD 指向与清单 SHA-256 一致的 Picard 3.5.0 JAR，提供 Java 17+、samtools 和 BCFtools 1.19+。CI 强制执行。后续增量详见 [验证矩阵](INCREMENTAL.md)，发布前需复核安装版和 NAS。
 
 ---
+
+### v0.1.5 之后的开发预览
+
+#51 已合并，包含清单问题定位、更正对照及 HTML 核对单。本分支增加文件库体检、双文件校验和任务履历。前后端须一起更新，无数据库迁移。使用合成工作区验收，详见[文件库验收](INCREMENTAL.md#文件库验收)。不要把登记摘要作为当前文件或独立备份的证明。
+
+### v0.1.5 升级与对话预览
+
+#44 基因组影室、#45 个人工作台和测序归档、#47 对话模式与启动互斥已合入。前后端一起升级，无新增数据库迁移。先等任务结束并退出旧版。新版会在打开数据库和恢复任务前锁定数据目录，请保留 `.service/.instance.lock`。旧版不检查这个锁，不能与新版共用正在使用的数据目录。
+
+默认手动工作台。对话设置入口在「系统设置 → AI 与 API」及对话页。保持无内置密钥、无持久化聊天记录、每次确认标签、完全离线禁用所有模型接口。本地命令、任务与报告使用现有鉴权接口，模型返回值不包含可执行参数。见[指南](USER_GUIDE.md#ai-接管模式)、[隐私说明](PRIVACY.md#对话与自填-api)、[接口](API.md#对话规划与推荐)和[验证边界](INCREMENTAL.md#对话与自填-api)。修改操作或候选项请同时更新 `assistant.rs`、Web 的 `intent.ts`、`guidance.ts` 和前后端回归。只用合成输入。不要把供应商密钥、个人路径、测序数据、实际账户或生产截图写入仓库。
 
 ## 1. 红线（任何修改都不能违反）
 

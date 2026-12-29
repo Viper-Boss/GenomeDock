@@ -222,32 +222,76 @@ pub async fn start(app: &Arc<App>, req: StartWorkflowRequest) -> AppResult<Workf
     launch(app, nw).await
 }
 async fn launch(app: &Arc<App>, nw: NewWorkflow) -> AppResult<WorkflowRecord> {
-    let wf = app.db.call(move |c| store::insert(c, &nw)).await?;
-    let id = wf.id.clone();
-    spawn_runner(app.clone(), id.clone());
-    emit_wf(app, &id).await;
+    let owner = app.clone();
+    let wf = app
+        .db
+        .call(move |c| {
+            let wf = store::insert(c, &nw)?;
+            spawn_runner(owner, wf.id.clone());
+            Ok(wf)
+        })
+        .await?;
+    emit_wf(app, &wf.id).await;
     Ok(wf)
 }
 
-pub async fn cancel(app: &App, id: &str) -> AppResult<WorkflowRecord> {
-    let wf = get(app, id).await?;
-    if !matches!(wf.state, WorkflowState::Pending | WorkflowState::Running) {
-        return Err(AppError::new(ErrorCode::Conflict));
+// A cancellation must either prevent submission or see its job ID. Do not
+// hold a database lock across planning, or delay unrelated workflows.
+fn handoff(id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex, Weak};
+    type Gate = tokio::sync::Mutex<()>;
+    static GATES: LazyLock<Mutex<HashMap<String, Weak<Gate>>>> = LazyLock::new(Mutex::default);
+    let mut gates = GATES.lock().unwrap_or_else(|e| e.into_inner());
+    gates.retain(|_, gate| gate.strong_count() > 0);
+    if let Some(gate) = gates.get(id).and_then(Weak::upgrade) {
+        return gate;
     }
+    let gate = Arc::new(Gate::new(()));
+    gates.insert(id.to_owned(), Arc::downgrade(&gate));
+    gate
+}
+
+async fn stop_child(app: &App, id: &str) -> AppResult<()> {
+    match jobs::cancel(app, id).await {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            let state = jobs::get(app, id).await?.state;
+            if state.is_terminal() || matches!(state, JobState::CancelRequested | JobState::Cancelling) {
+                Ok(())
+            } else {
+                Err(e)
+            }
+        }
+    }
+}
+
+pub async fn cancel(app: &App, id: &str) -> AppResult<WorkflowRecord> {
+    let _guard = handoff(id).lock_owned().await;
     let wid = id.to_string();
-    app.db
-        .call(move |c| store::set_state(c, &wid, WorkflowState::Cancelled, Some("cancelled by user")))
+    let wf = app
+        .db
+        .call(move |c| {
+            let tx = c.transaction().map_err(AppError::internal)?;
+            let wf = store::get(&tx, &wid)?.ok_or_else(AppError::not_found)?;
+            if !matches!(wf.state, WorkflowState::Pending | WorkflowState::Running) {
+                return Err(AppError::new(ErrorCode::Conflict));
+            }
+            store::set_state(&tx, &wid, WorkflowState::Cancelled, Some("cancelled by user"))?;
+            for s in &wf.steps {
+                if s.state == WorkflowState::Running {
+                    store::update_step(&tx, s.id, WorkflowState::Cancelled, None, None, None)?;
+                }
+            }
+            tx.commit().map_err(AppError::internal)?;
+            Ok(wf)
+        })
         .await?;
     for s in &wf.steps {
         if s.state == WorkflowState::Running {
             if let Some(jid) = &s.job_id {
-                let _ = jobs::cancel(app, jid).await;
+                stop_child(app, jid).await?;
             }
-            let sid = s.id;
-            let _ = app
-                .db
-                .call(move |c| store::update_step(c, sid, WorkflowState::Cancelled, None, None, None))
-                .await;
         }
     }
     emit_wf(app, id).await;
@@ -255,6 +299,7 @@ pub async fn cancel(app: &App, id: &str) -> AppResult<WorkflowRecord> {
 }
 
 pub async fn resume(app: &Arc<App>, id: &str) -> AppResult<WorkflowRecord> {
+    let _guard = handoff(id).lock_owned().await;
     let wf = get(app, id).await?;
     if !matches!(wf.state, WorkflowState::Failed | WorkflowState::Cancelled) {
         return Err(AppError::new(ErrorCode::Conflict).with_messages(
@@ -280,8 +325,14 @@ pub async fn resume(app: &Arc<App>, id: &str) -> AppResult<WorkflowRecord> {
         }
     }
     let wid = id.to_string();
-    app.db.call(move |c| store::reset_workflow_for_resume(c, &wid)).await?;
-    spawn_runner(app.clone(), id.to_string());
+    let owner = app.clone();
+    app.db
+        .call(move |c| {
+            store::reset_workflow_for_resume(c, &wid)?;
+            spawn_runner(owner, wid);
+            Ok(())
+        })
+        .await?;
     emit_wf(app, id).await;
     get(app, id).await
 }
@@ -371,155 +422,324 @@ fn spawn_runner(app: Arc<App>, wf_id: String) {
     let owner = app.clone();
     let mut tasks = owner.workflow_tasks.lock().unwrap_or_else(|e| e.into_inner());
     tasks.retain(|_, job| !job.is_finished());
+    if tasks.contains_key(&wf_id) {
+        return;
+    }
     let key = wf_id.clone();
     let handle = tokio::spawn(async move {
-        let wid = wf_id.clone();
-        let _ = app
-            .db
-            .call(move |c| store::set_state(c, &wid, WorkflowState::Running, None))
-            .await;
-        emit_wf(&app, &wf_id).await;
+        run(&app, &wf_id).await;
+    });
+    tasks.insert(key, handle);
+}
 
-        let wf = match get(&app, &wf_id).await {
-            Ok(w) => w,
-            Err(_) => return,
-        };
-        let mut current_input = wf.input_file_id.clone();
-        for step in wf.steps {
-            if step.state == WorkflowState::Completed {
-                if let Some(out_id) = step.output_file_id {
-                    current_input = Some(out_id);
+async fn run(app: &Arc<App>, id: &str) {
+    if let Err(error) = run_steps(app, id).await {
+        // Never publish success if recording a step failed. Persist the
+        // failure independently, since the step write itself may still fail.
+        tracing::warn!(code = %error.code.as_str(), "workflow step failed");
+        let wid = id.to_owned();
+        let result = app
+            .db
+            .call(move |c| {
+                let wf = store::get(c, &wid)?.ok_or_else(AppError::not_found)?;
+                if !matches!(wf.state, WorkflowState::Running | WorkflowState::Pending) {
+                    return Ok(());
                 }
-                continue;
-            }
-            if let Ok(latest) = get(&app, &wf_id).await {
-                if latest.state == WorkflowState::Cancelled {
-                    return;
+                let msg = "无法确认步骤状态或输出登记，请检查任务 / Check step status and registered outputs";
+                store::set_state(c, &wid, WorkflowState::Failed, Some(msg))?;
+                for step in wf.steps {
+                    if step.state == WorkflowState::Running {
+                        store::update_step(c, step.id, WorkflowState::Failed, None, None, Some(msg))?;
+                    }
                 }
+                Ok(())
+            })
+            .await;
+        if let Err(error) = result {
+            tracing::error!(code = %error.code.as_str(), "could not record workflow failure");
+        }
+    }
+    emit_wf(app, id).await;
+}
+
+async fn run_steps(app: &Arc<App>, id: &str) -> AppResult<()> {
+    let wid = id.to_owned();
+    let wf = app
+        .db
+        .call(move |c| {
+            let wf = store::get(c, &wid)?.ok_or_else(AppError::not_found)?;
+            if wf.state != WorkflowState::Pending {
+                return Ok(None);
             }
-            let Some(inp) = current_input.clone() else {
-                let wid = wf_id.clone();
-                let _ = app
-                    .db
-                    .call(move |c| store::set_state(c, &wid, WorkflowState::Failed, Some("missing step input")))
-                    .await;
-                emit_wf(&app, &wf_id).await;
-                return;
-            };
+            store::set_state(c, &wid, WorkflowState::Running, None)?;
+            Ok(Some(wf))
+        })
+        .await?;
+    let Some(wf) = wf else { return Ok(()) };
+    emit_wf(app, id).await;
+    let mut current_input = wf.input_file_id;
+    for step in wf.steps {
+        if step.state == WorkflowState::Completed {
+            if let Some(out_id) = step.output_file_id {
+                current_input = Some(out_id);
+            }
+            continue;
+        }
+        let sid = step.id;
+        let job = {
+            let _guard = handoff(id).lock_owned().await;
+            if get(app, id).await?.state != WorkflowState::Running || app.shutdown.is_cancelled() {
+                return Ok(());
+            }
+            let input = current_input.as_deref().ok_or_else(AppError::not_found)?;
             let job = match launch_step(
-                &app,
+                app,
                 &step,
-                &inp,
+                input,
                 wf.output_dir.clone(),
                 wf.template_id == crate::genome::TEMPLATE,
             )
             .await
             {
-                Ok(j) => j,
+                Ok(job) => job,
                 Err(e) => {
                     let msg = format!("{} / {}", e.message_zh, e.message_en);
-                    let (sid, wid, m2) = (step.id, wf_id.clone(), msg.clone());
-                    let _ = app
-                        .db
-                        .call(move |c| {
-                            store::update_step(c, sid, WorkflowState::Failed, None, None, Some(&m2))?;
-                            store::set_state(c, &wid, WorkflowState::Failed, Some(&m2))
-                        })
-                        .await;
-                    emit_wf(&app, &wf_id).await;
-                    return;
+                    return finish_step(app, id, sid, WorkflowState::Failed, None, Some(msg)).await;
                 }
             };
-            let (sid, jid) = (step.id, job.id.clone());
-            let _ = app
+            let jid = job.id.clone();
+            if let Err(err) = app
                 .db
                 .call(move |c| store::update_step(c, sid, WorkflowState::Running, Some(&jid), None, None))
-                .await;
-            emit_wf(&app, &wf_id).await;
-
-            // Wait for this step's job to reach a terminal state.
-            let final_job = loop {
-                if app.shutdown.is_cancelled() {
-                    return;
+                .await
+            {
+                if !job.state.is_terminal() {
+                    stop_child(app, &job.id).await?;
                 }
-                if let Ok(latest) = get(&app, &wf_id).await {
-                    if latest.state == WorkflowState::Cancelled {
-                        let _ = jobs::cancel(&app, &job.id).await;
-                        let sid = step.id;
-                        let _ = app
-                            .db
-                            .call(move |c| store::update_step(c, sid, WorkflowState::Cancelled, None, None, None))
-                            .await;
-                        emit_wf(&app, &wf_id).await;
-                        return;
-                    }
-                }
-                match jobs::get(&app, &job.id).await {
-                    Ok(j) if j.state.is_terminal() => break j,
-                    Ok(_) => tokio::time::sleep(Duration::from_millis(500)).await,
-                    Err(_) => return,
-                }
+                return Err(err);
+            }
+            job
+        };
+        emit_wf(app, id).await;
+        let final_job = loop {
+            if app.shutdown.is_cancelled() {
+                return Ok(());
+            }
+            if get(app, id).await?.state != WorkflowState::Running {
+                // Covers a disconnect after the cancellation commit.
+                stop_child(app, &job.id).await?;
+                return Ok(());
+            }
+            let latest = jobs::get(app, &job.id).await?;
+            if latest.state.is_terminal() {
+                break latest;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        };
+        let out = final_job
+            .result
+            .as_ref()
+            .and_then(|v| v["output_file_id"].as_str())
+            .map(String::from);
+        let missing = final_job.kind == JobKind::Realign && out.is_none();
+        let failed_check = final_job.kind == JobKind::Quickcheck
+            && final_job.result.as_ref().and_then(|v| v["passed"].as_bool()) != Some(true);
+        if final_job.state != JobState::Completed || missing || failed_check {
+            let message = if final_job.state != JobState::Completed {
+                final_job
+                    .error_message
+                    .unwrap_or_else(|| format!("step ended in state {}", final_job.state))
+            } else if missing {
+                "无法登记比对输出 / Missing registered alignment".into()
+            } else {
+                "文件结构检查未通过 / Structural check failed".into()
             };
-
-            let missing = final_job.kind == JobKind::Realign
-                && final_job
-                    .result
-                    .as_ref()
-                    .and_then(|v| v["output_file_id"].as_str())
-                    .is_none();
-            let failed_check = final_job.kind == JobKind::Quickcheck
-                && final_job.result.as_ref().and_then(|v| v["passed"].as_bool()) != Some(true);
-            if final_job.state != JobState::Completed || missing || failed_check {
-                let err = if final_job.state == JobState::Completed {
-                    if missing {
-                        "无法登记比对输出 / Missing registered alignment".into()
-                    } else {
-                        "文件结构检查未通过 / Structural check failed".into()
-                    }
-                } else {
-                    final_job
-                        .error_message
-                        .unwrap_or_else(|| format!("step ended in state {}", final_job.state))
-                };
-                let wf_st = if final_job.state == JobState::Cancelled {
-                    WorkflowState::Cancelled
-                } else {
-                    WorkflowState::Failed
-                };
-                let (sid, wid, e2) = (step.id, wf_id.clone(), err.clone());
-                let _ = app
-                    .db
-                    .call(move |c| {
-                        store::update_step(c, sid, wf_st, None, None, Some(&e2))?;
-                        store::set_state(c, &wid, wf_st, Some(&e2))
-                    })
-                    .await;
-                emit_wf(&app, &wf_id).await;
-                return;
-            }
-
-            let out_file_id = final_job
-                .result
-                .as_ref()
-                .and_then(|r| r.get("output_file_id"))
-                .and_then(Value::as_str)
-                .map(String::from);
-            if let Some(ref oid) = out_file_id {
-                current_input = Some(oid.clone());
-            }
-            let sid = step.id;
-            let _ = app
-                .db
-                .call(move |c| store::update_step(c, sid, WorkflowState::Completed, None, out_file_id.as_deref(), None))
-                .await;
-            emit_wf(&app, &wf_id).await;
+            let state = if final_job.state == JobState::Cancelled {
+                WorkflowState::Cancelled
+            } else {
+                WorkflowState::Failed
+            };
+            return finish_step(app, id, sid, state, None, Some(message)).await;
         }
-        let wid = wf_id.clone();
-        let _ = app
-            .db
-            .call(move |c| store::set_state(c, &wid, WorkflowState::Completed, None))
-            .await;
-        emit_wf(&app, &wf_id).await;
-    });
-    tasks.insert(key, handle);
+        finish_step(app, id, sid, WorkflowState::Completed, out.clone(), None).await?;
+        if let Some(oid) = out {
+            current_input = Some(oid);
+        }
+        emit_wf(app, id).await;
+    }
+    let wid = id.to_owned();
+    app.db
+        .call(move |c| {
+            let tx = c.transaction().map_err(AppError::internal)?;
+            let wf = store::get(&tx, &wid)?.ok_or_else(AppError::not_found)?;
+            if wf.state != WorkflowState::Running {
+                return Ok(());
+            }
+            if wf.steps.is_empty() || wf.steps.iter().any(|s| s.state != WorkflowState::Completed) {
+                return Err(AppError::new(ErrorCode::Conflict));
+            }
+            store::set_state(&tx, &wid, WorkflowState::Completed, None)?;
+            tx.commit().map_err(AppError::internal)
+        })
+        .await
+}
+
+async fn finish_step(
+    app: &App,
+    id: &str,
+    sid: i64,
+    state: WorkflowState,
+    output: Option<String>,
+    message: Option<String>,
+) -> AppResult<()> {
+    let wid = id.to_owned();
+    app.db
+        .call(move |c| {
+            let tx = c.transaction().map_err(AppError::internal)?;
+            let wf = store::get(&tx, &wid)?.ok_or_else(AppError::not_found)?;
+            if wf.state != WorkflowState::Running {
+                return Ok(());
+            }
+            store::update_step(&tx, sid, state, None, output.as_deref(), message.as_deref())?;
+            if state != WorkflowState::Completed {
+                store::set_state(&tx, &wid, state, message.as_deref())?;
+            }
+            tx.commit().map_err(AppError::internal)
+        })
+        .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{AppConfig, Mode};
+    use genome_core::{format::FileFormat, model::ProgressKind};
+    use genome_storage::{files, jobs as queue};
+
+    async fn offline_app(root: &std::path::Path) -> AppResult<Arc<App>> {
+        let cfg = AppConfig {
+            mode: Mode::Server,
+            data_dir: root.join("data"),
+            public_dir: root.join("public"),
+            engine_dirs: vec![],
+            allowed_roots: vec![],
+            allow_private_downloads: false,
+            platform_label: "test".into(),
+            usage_optout_markers: vec![],
+        };
+        cfg.ensure_dirs()?;
+        genome_storage::Db::open(&cfg.db_path())?.with(|c| genome_storage::settings::set(c, "offline", &true))?;
+        App::start(cfg).await
+    }
+
+    fn workflow(input: Option<String>) -> NewWorkflow {
+        NewWorkflow {
+            template_id: crate::genome::TEMPLATE.into(),
+            title: "QC".into(),
+            input_file_id: input,
+            output_dir: None,
+            cleanup_intermediates: false,
+            steps: ["realign", "stats"]
+                .into_iter()
+                .map(|tool| NewWorkflowStep {
+                    tool_id: tool.into(),
+                    label: tool.into(),
+                    params: json!({}),
+                })
+                .collect(),
+        }
+    }
+
+    #[tokio::test]
+    async fn completed_child_with_missing_registration_never_advances_the_workflow() -> AppResult<()> {
+        // Simulate resuming a previous run after registration was removed.
+        // No tools are launched, only the synthetic metadata is inspected.
+        let tmp = tempfile::tempdir()?;
+        let app = offline_app(tmp.path()).await?;
+        let path = app.cfg.public_dir.join("test.bam");
+        std::fs::write(&path, b"fixture")?;
+        let meta = path.metadata()?;
+        let wf = app.db.with(|c| {
+            let file = files::insert(
+                c,
+                &files::NewFile {
+                    display_name: "test.bam".into(),
+                    canonical_path: genome_core::paths::canonical(&path)?.to_string_lossy().into_owned(),
+                    format: FileFormat::Bam,
+                    format_version: None,
+                    bgzf: false,
+                    gvcf: false,
+                    extension_mismatch: false,
+                    byte_size: meta.len(),
+                    mtime: crate::files::mtime(&meta),
+                    header: None,
+                    build_guess: None,
+                    declared_depth: None,
+                    declared_depth_source: None,
+                    index_path: None,
+                },
+            )?;
+            let wf = store::insert(c, &workflow(Some(file.id.clone())))?;
+            let (job, _) = queue::enqueue(
+                c,
+                &queue::NewJob {
+                    kind: JobKind::Realign,
+                    title: "test".into(),
+                    input_file_id: Some(file.id),
+                    input_path: None,
+                    output_path: None,
+                    params: json!({}),
+                    progress_kind: ProgressKind::Unsupported,
+                    client_request_id: None,
+                },
+            )?;
+            queue::transition(c, &job.id, JobState::Running, "running", None)?;
+            queue::set_result(c, &job.id, &json!({"output_file_id":"missing"}))?;
+            queue::transition(c, &job.id, JobState::Completed, "completed", None)?;
+            store::update_step(c, wf.steps[0].id, WorkflowState::Pending, Some(&job.id), None, None)?;
+            Ok(wf)
+        })?;
+        run(&app, &wf.id).await;
+        let failed = get(&app, &wf.id).await?;
+        assert_eq!(failed.state, WorkflowState::Failed);
+        assert_eq!(failed.steps[0].state, WorkflowState::Failed);
+        assert!(failed.steps[0].output_file_id.is_none());
+        assert_eq!(failed.steps[1].state, WorkflowState::Pending);
+        assert_eq!(jobs::list(&app, "all", 1, 10).await?.1, 1);
+        app.stop().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancelled_steps_stay_cancelled_and_failed_cancel_writes_roll_back() -> AppResult<()> {
+        let tmp = tempfile::tempdir()?;
+        let app = offline_app(tmp.path()).await?;
+        let wf = app.db.with(|c| {
+            let wf = store::insert(c, &workflow(None))?;
+            store::set_state(c, &wf.id, WorkflowState::Running, None)?;
+            store::update_step(c, wf.steps[0].id, WorkflowState::Running, None, None, None)?;
+            c.execute_batch(
+                "CREATE TEMP TRIGGER reject_cancel BEFORE UPDATE ON workflow_steps
+                WHEN NEW.state='cancelled' BEGIN SELECT RAISE(ABORT,'simulated'); END;",
+            )
+            .unwrap();
+            Ok(wf)
+        })?;
+        assert!(cancel(&app, &wf.id).await.is_err());
+        assert_eq!(get(&app, &wf.id).await?.state, WorkflowState::Running);
+        app.db.with(|c| {
+            c.execute_batch("DROP TRIGGER reject_cancel")
+                .map_err(AppError::internal)
+        })?;
+        cancel(&app, &wf.id).await?;
+        finish_step(&app, &wf.id, wf.steps[0].id, WorkflowState::Completed, None, None).await?;
+        run(&app, &wf.id).await;
+        let cancelled = get(&app, &wf.id).await?;
+        assert_eq!(cancelled.state, WorkflowState::Cancelled);
+        assert_eq!(cancelled.steps[0].state, WorkflowState::Cancelled);
+        assert_eq!(cancelled.steps[1].state, WorkflowState::Pending);
+        assert_eq!(jobs::list(&app, "all", 1, 10).await?.1, 0);
+        app.stop().await;
+        Ok(())
+    }
 }

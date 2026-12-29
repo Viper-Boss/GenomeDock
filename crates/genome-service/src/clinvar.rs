@@ -171,34 +171,62 @@ pub(crate) fn evidence(
     reference: &str,
     alternate: &str,
 ) -> AppResult<Vec<Value>> {
-    let mut stmt=db.prepare_cached("SELECT variation,classification,review,conflicts,condition FROM evidence WHERE chrom=? AND pos=? AND ref=? AND alt=? LIMIT 51").map_err(AppError::internal)?;
-    let args = params![chrom(chr), pos, reference, alternate];
-    let rows = stmt
-        .query_map(args, |r| {
-            let field = |i| r.get::<_, Option<String>>(i);
-            let sig = field(1)?;
-            let review = field(2)?;
-            let conflicts = field(3)?;
-            let conflict = conflicts.is_some()
-                || [&sig, &review]
-                    .iter()
-                    .any(|v| v.as_ref().is_some_and(|s| s.to_ascii_lowercase().contains("conflict")));
-            Ok(json!({
-                "variation_id":r.get::<_,i64>(0)?,
-                "classification":sig, "review":review,
-                "conflicts":conflicts, "conflict":conflict, "condition":field(4)?
-            }))
-        })
-        .map_err(AppError::internal)?
-        .collect::<Result<Vec<_>, _>>()
+    review_evidence(db, chr, pos, reference, alternate)?
+        .ok_or_else(|| AppError::invalid("匹配结果过多，无法完整显示", "Too many matches to display safely"))
+}
+
+fn evidence_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    let field = |i| r.get::<_, Option<String>>(i);
+    let sig = field(1)?;
+    let review = field(2)?;
+    let conflicts = field(3)?;
+    let conflict = conflicts.is_some()
+        || [&sig, &review].iter().any(|v| {
+            v.as_ref().is_some_and(|s| {
+                s.to_ascii_lowercase()
+                    .replace("no_conflicts", "")
+                    .replace("no conflicts", "")
+                    .contains("conflict")
+            })
+        });
+    Ok(json!({
+        "variation_id":r.get::<_,i64>(0)?,
+        "classification":sig, "review":review,
+        "conflicts":conflicts, "conflict":conflict, "condition":field(4)?
+    }))
+}
+
+// Distinguish a presentation limit from an unreadable or damaged database.
+// A batch may omit an oversized locus but must never display one side only.
+pub(crate) fn review_evidence(
+    db: &Connection,
+    chr: &str,
+    pos: u32,
+    reference: &str,
+    alternate: &str,
+) -> AppResult<Option<Vec<Value>>> {
+    let mut stmt = db
+        .prepare_cached(
+            "SELECT variation,classification,review,conflicts,condition
+           FROM evidence WHERE chrom=? AND pos=? AND ref=? AND alt=? LIMIT 51",
+        )
         .map_err(AppError::internal)?;
-    if rows.len() > 50 {
-        return Err(AppError::invalid(
-            "记录过多，无法完整显示",
-            "Too many matches to display safely",
-        ));
+    let args = params![chrom(chr), pos, reference, alternate];
+    let mut rows = Vec::new();
+    let mut matches = stmt.query(args).map_err(AppError::internal)?;
+    let mut size = 0usize;
+    while let Some(r) = matches.next().map_err(AppError::internal)? {
+        if rows.len() >= 50 {
+            return Ok(None);
+        }
+        let row = evidence_row(r).map_err(AppError::internal)?;
+        size += row.to_string().len();
+        if size > (2 << 20) {
+            return Ok(None);
+        }
+        rows.push(row);
     }
-    Ok(rows)
+    Ok(Some(rows))
 }
 pub async fn lookup(app: &App, q: Lookup) -> AppResult<Vec<Value>> {
     let base = app.cfg.private_dir();
@@ -426,6 +454,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out["rows"], json!([]));
+    }
+    #[test]
+    fn explicit_no_conflicts_does_not_trigger_warning() {
+        for (status, expected) in [
+            ("criteria_provided,_multiple_submitters,_no_conflicts", false),
+            ("criteria_provided,_conflicting_classifications", true),
+            ("no_conflicts|conflicting_interpretations", true),
+            ("no_conflicts;CLNSIGCONF=discordant", true),
+            ("no_conflicts;CLNSIG=Conflicting_classifications_of_pathogenicity", true),
+        ] {
+            let data = VCF.replace("ALLELEID=2", &format!("ALLELEID=2;CLNREVSTAT={status}"));
+            let (tmp, sha) = fixture(data.as_bytes(), &CancellationToken::new()).unwrap();
+            let db = open(tmp.path(), &sha).unwrap();
+            let rows = query(
+                &db,
+                Lookup {
+                    sha256: sha,
+                    assembly: "GRCh37".into(),
+                    chrom: "1".into(),
+                    pos: 43,
+                    reference: "A".into(),
+                    alternate: "G".into(),
+                },
+            )
+            .unwrap();
+            assert_eq!(rows[0]["conflict"], expected, "{status}");
+        }
     }
     #[test]
     fn evidence_is_assembly_and_allele_specific() {

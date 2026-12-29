@@ -10,97 +10,150 @@
 
 <p align="center">
   <a href="https://github.com/Viper-Boss/GenomeDock/actions/workflows/ci.yml"><img src="https://github.com/Viper-Boss/GenomeDock/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/Viper-Boss/GenomeDock/releases"><img src="https://img.shields.io/github/v/release/Viper-Boss/GenomeDock?include_prereleases&label=release" alt="Release"></a>
+  <a href="https://github.com/Viper-Boss/GenomeDock/releases"><img src="https://img.shields.io/github/v/release/Viper-Boss/GenomeDock?label=release" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="AGPL-3.0"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20fnOS%20%7C%20Docker-555" alt="Platforms">
 </p>
 
+<a id="english"></a>
+
 <p align="center">
-  <a href="docs/media/genomedock-film.mp4"><img src="docs/media/teaser.webp" width="800" alt="GenomeDock film teaser"></a><br>
-  <a href="docs/media/genomedock-film.mp4"><b>▶ 观看 66 秒宣传片《生命之书》/ Watch the 66-second film</b></a>
+  <b>简体中文</b> · <a href="README.en.md">English</a><br>
+  <a href="https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.5">下载 v0.1.5</a> · <a href="#下载安装">安装指南</a> · <a href="docs/USER_GUIDE.md">用户手册</a> · <a href="docs/media/genomedock-film.mp4">观看 66 秒短片</a>
 </p>
 
----
+拿到测序机构交付的一大批文件，先做哪一步？用 **GenomeDock** 在电脑或 NAS 上核对文件、找到对应的参考基因组，再看实际覆盖度和感兴趣的区间。日常操作都可以在图形界面完成，原件留在你指定的位置。
 
-拿到了 30× 全基因组测序的 CRAM / BAM / VCF，却不会用命令行？
+![GenomeDock 浅色工作台](docs/media/incremental/day41.png)
 
-GenomeDock 把 **Samtools / HTSlib** 这些专业工具做成了一个图形界面：登记文件、自动识别需要的参考基因组、
-下载并按 MD5 校验、一键把 CRAM 解压成 BAM / FASTQ、建索引、做统计——**所有数据只在你自己的电脑或 NAS 上处理，
-从不上传**。开源、免费、没有广告。
+## 第一次使用
 
-> ⚠️ 本软件仅用于个人数据管理与格式处理，**不提供任何医疗诊断或建议**。
+1. **登记原件。** 打开「基因组文件」，选本地文件或已授权的 NAS 目录。登记只记录位置和文件信息。按 `Ctrl+K` 可以查找文件、任务和功能。
+2. **核对交付。** 在「我的基因组 → 交付验收」导入测序方提供的 SHA-256 清单。[预览读取量与顺序](docs/media/incremental/delivery-review-zh-CN-1280.png)，每批最多 24 份。遇到不一致会停止后续核对。先保留原件，检查文件名、压缩状态和清单来源。
+3. **按文件类型选下一步。** 如果只想备份，可以直接考虑 ZIP。要查看比对结果或做质控，请先核对参考版本。计算前检查输出位置与可用空间，提交后到「任务中心」查看进度。
 
-## 截图
+| 手里的文件 | 想做什么 | 入口与注意事项 |
+| --- | --- | --- |
+| 仪器目录、FASTQ / FQ，含 `.gz` | 原样备份 | 「格式转换」中选择[仪器目录归档](docs/media/incremental/instrument-pack.png)或[原样归档](docs/media/incremental/fastq-zip.png)。检查跳过项，ZIP 只保留入选文件的字节和相对路径，未加密。 |
+| 单端或双端短读段 FASTQ | 生成便于浏览的比对文件 | 选择[参考压缩](docs/media/incremental/fastq-cram.png)，指定已校验的 FASTA，生成 CRAM 和 CRAI。读段会重排，头部注释会丢失，请保留 FASTQ 和参考。 |
+| CRAM / BAM / SAM | 看覆盖、转换或提取读段 | 先做快速检查。可转换 CRAM ↔ BAM、提取 FASTQ、建立索引。BAM 保存比对信息，从中提取的读段可能无法还原原始 FASTQ。 |
+| VCF / VCF.gz / gVCF | 查找个人变异 | 在 VCF 工作台按区间、已有 rsID、类型和质量筛选，导出新的 BGZF VCF。查询前确认坐标所属的参考版本。 |
+| FASTA | 导入参考 | 在「参考基因组」校验本地 FASTA。读取 CRAM 时用文件头中各序列的 M5 与参考的 MD5 核对。同名不足以确认匹配，校验不符时请向交付方索取准确版本。 |
 
-<table>
-  <tr>
-    <td width="50%"><img src="docs/media/screenshot-dashboard.webp" alt="首页"><p align="center">首页 · 深色主题</p></td>
-    <td width="50%"><img src="docs/media/screenshot-dashboard-light.webp" alt="首页浅色"><p align="center">首页 · 浅色主题</p></td>
-  </tr>
-  <tr>
-    <td><img src="docs/media/screenshot-files.webp" alt="基因组文件"><p align="center">基因组文件：只登记路径，不复制、不修改原始数据</p></td>
-    <td><img src="docs/media/screenshot-convert.webp" alt="格式转换"><p align="center">格式转换：CRAM ↔ BAM、提取 FASTQ、VCF → BGZF、建索引</p></td>
-  </tr>
-  <tr>
-    <td><img src="docs/media/screenshot-references.webp" alt="参考基因组"><p align="center">参考基因组：按每条序列的 MD5 精确匹配</p></td>
-    <td><img src="docs/media/screenshot-jobs.webp" alt="任务中心"><p align="center">任务中心：进度、时间线、结果与命令记录</p></td>
-  </tr>
-  <tr>
-    <td><img src="docs/media/screenshot-downloads.webp" alt="下载管理"><p align="center">下载管理：aria2 引擎，BT + 官方 Web Seed</p></td>
-    <td><img src="docs/media/screenshot-dashboard-en.webp" alt="English UI"><p align="center">English UI</p></td>
-  </tr>
-</table>
+[批量核对并打包](docs/USER_GUIDE.md#批量核对并打包) · [归档与参考压缩](docs/USER_GUIDE.md#测序归档与参考压缩) · [换机复查](docs/USER_GUIDE.md#换机或重装后用清单复查) · [核对解包文件](docs/USER_GUIDE.md#核对解包文件)
 
-## 本地工作台 · v0.1.4
-
-新版工作台按导入、参考核对、转换与分析引导新用户，已登记文件则显示下一步建议。按 Ctrl+K 搜索本地文件、最近任务及功能。支持浅色、深色和窄屏。[界面与验证记录](docs/INCREMENTAL.md#工作台与研究工具更新)
-
-| 浅色 | 深色 |
-| --- | --- |
-| ![新工作台](docs/media/incremental/day41.png) | ![夜间工作台](docs/media/incremental/night41.png) |
-
-[变异工作台](docs/USER_GUIDE.md#变异归一化与参考版本转换)新增实验预览。使用本地参考左对齐插缺，可选拆分多等位位点及复合替换。准备另一份参考和匹配的 chain 后，可转换 VCF 坐标并逐条复核拒绝原因。GRCh37 与 GRCh38 之间可按方向下载 Ensembl 主染色体映射。BAM / CRAM 请使用[跨参考重新比对](docs/USER_GUIDE.md#跨参考重新比对)，恢复短读段后用 Minimap2 生成新的 BAM。可选保存断点，重试时复用已校验的分段。系统按可用资源调整线程和内存预算，任务中心可对比前后比对率并导出汇总。
-
-The VCF workbench now previews local normalization, optional allele splitting and Picard liftover with separate rejected records. Choose a local chain or explicitly fetch a pinned Ensembl GRCh37 ↔ GRCh38 primary chromosome mapping. In Convert, preview local BAM/CRAM short-read realignment with Minimap2. Both workflows require verified references. Realignment sizes workers and buffers automatically. Opt in to local checkpoints to reuse verified batches on retry and open Jobs to compare and export mapping statistics.
-
-新增[离线参考版本库、分段恢复和 ClinVar 本地查询](docs/USER_GUIDE.md#离线版本与恢复)。坐标排序的 BAM 与 CRAM 可选择保留转换断点。工具箱的「研究预览」可按需从 NCBI 更新 ClinVar 或导入公开快照。进入[变异工作台](docs/USER_GUIDE.md#批量注释个人-vcf)可离线生成带逐位点证据的 VCF 副本，不推断个人携带情况。
-
-Offline reference dictionaries, opt-in checkpoints for sorted BAM/CRAM and local ClinVar lookups are available for review. Download a public release on request or import it offline, then annotate a VCF copy by exact allele. No genotype interpretation.
-
-首页选文件核对参考序列、实测深度和磁盘空间，再进入转换或质控。任务中心支持导出指标摘要。需要停止外联时，到设置 → 隐私与统计打开完全离线模式（预览）。查看[操作示例](docs/USER_GUIDE.md#本地工作台)和[平台验证记录](docs/INCREMENTAL.md)。
-
-## 功能
-
-| 模块 | 说明 |
-|---|---|
-| 基因组文件 | 登记 CRAM/BAM/SAM/VCF(.gz)/gVCF/FASTQ(.gz)/FASTA(.gz)；按魔数识别格式；读取文件头（@SQ/@RG/@PG）；只登记路径，从不复制或修改原始文件 |
-| 参考基因组 | 按每条序列的 M5（MD5）精确匹配，名称相同但内容不同时**拒绝转换**；内置 NCBI / 1000 Genomes / UCSC 官方资源目录 |
-| 格式转换 | CRAM→BAM、BAM→CRAM、提取 FASTQ（collate 后分 R1/R2/singleton/other）、BAM↔SAM、VCF→BGZF、BAI/CSI/CRAI/TBI/FAI 索引 |
-| VCF 工作台 | 工具箱内打开；BCFtools 全文件统计、染色体/坐标/已有 rsID 查询、SNP/Indel、PASS 和最低 QUAL 筛选，导出新的 BGZF VCF.gz 和可选 CSI 索引；全部本地处理 |
-| 统计与校验 | quickcheck、flagstat、stats、覆盖度（实测深度，区别于文件名里的“标称 30×”）、SHA-256 |
-| 下载管理 | aria2 引擎：HTTPS/FTP/磁力/种子；**BT + 官方 Web Seed**：用的人越多越快，没人做种时自动走官方源；每日 BT 上传配额；可选交给已安装的迅雷 |
-| 资源监控 | 类似任务管理器的 CPU / 内存 / 磁盘读写实时曲线与任务进程表，**只在任务运行时出现**，结束后自动隐藏 |
-| 使用人数统计 | 选择参加后显示 24 小时 / 30 天 / 90 天 NKN 订阅地址数及更新时间。完全离线时关闭统计 |
-| 界面 | 浅色 / 深色主题，简体中文 / English，桌面与手机浏览器自适应 |
+> **开发分支预览 · 未包含在 v0.1.5 中**
+>
+> 在「基因组文件」点[文件库体检](docs/USER_GUIDE.md#文件库体检与对比)，找出路径失效、摘要相同或仅大小相同的文件。可跨页选两份对比，确认读取量后逐份复算，也能从详情回看输入和输出任务。
+>
+> [PR #51](https://github.com/Viper-Boss/GenomeDock/pull/51) 增加了[按原因和原行号查找问题](docs/USER_GUIDE.md#查找清单问题行)、[对照更正后的清单](docs/USER_GUIDE.md#对照更正后的清单)和[保存 HTML 核对单](docs/USER_GUIDE.md#保存交付核对单)。核对单用编号代替文件名，导出前请核对编号对应关系。
 
 ## 下载安装
 
-在 [Releases](https://github.com/Viper-Boss/GenomeDock/releases) 页面下载：
+在 [v0.1.5 发布页](https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.5) 下载对应安装包和同名 `.sha256` 文件。**升级前请等任务完成，退出旧程序或停止服务。** 同一个应用数据目录只运行一个服务。
 
-- **Windows 10/11 x64**：`GenomeDock_<版本>_x64-setup.exe`。安装包已内置 BCFtools、samtools、bgzip、tabix、aria2，无需安装 Rust/Python/WSL。
-- **飞牛 fnOS**：x86 机器用 `genomedock_<版本>_x86.fpk`，ARM64 机器用 `genomedock_<版本>_arm.fpk`。在「应用中心 → 手动安装」上传，安装向导中设置管理员账号，之后在桌面图标或 `http://<NAS地址>:17878` 打开。
-- **Docker**：`docker compose -f packaging/docker/compose.yaml up -d`，然后访问 `http://<主机>:17878`。
+| 平台 | 下载文件 | 使用方法 |
+| --- | --- | --- |
+| Windows 10 / 11 x64 | `GenomeDock_0.1.5_x64-setup.exe` | [核对校验值](#code-signing)后安装。已内置 samtools、BCFtools、bgzip、tabix、Minimap2 和 aria2，无需 WSL。 |
+| 飞牛 fnOS x86 | `genomedock_0.1.5_x86.fpk` | 在「应用中心 → 手动安装」上传，设置管理员账号并授权数据目录。 |
+| 飞牛 fnOS ARM64 | `genomedock_0.1.5_arm.fpk` | 安装步骤同上。通过桌面图标或 `http://<NAS地址>:17878` 访问。 |
 
-详细说明见 [用户指南](docs/USER_GUIDE.md)。
+<details>
+<summary><b>Docker 从源码部署</b></summary>
+
+先把 [compose.yaml](packaging/docker/compose.yaml) 中的 `/path/to/genomes` 改成主机上的实际目录，容器内路径为 `/genomes`。示例默认开启匿名统计，如需关闭，将 `GENOMEDOCK_USAGE_STATS` 设为 `"off"`。在仓库根目录运行以下命令。
+
+```bash
+docker compose -f packaging/docker/compose.yaml up -d --build
+```
+
+在可信局域网内打开 `http://<主机地址>:17878`。为输出单独准备可写目录，原始数据建议只读挂载。详见[打包与部署](docs/PACKAGING.md)。
+
+</details>
+
+## 用自己的数据回答问题
+
+| 想知道什么 | 在哪里查看 |
+| --- | --- |
+| 标称 30×，实际测到了多少？ | [全基因组质控](docs/USER_GUIDE.md#基因组工作台)查看实测深度分布和逐染色体覆盖，导出 PDF 或 HTML。点选区间，用本地 IGV.js 查看读段和兼容的变异轨道。 |
+| 某个基因附近有什么记录？ | [基因与证据浏览](docs/USER_GUIDE.md#本地基因注释与证据浏览)支持本地 GENCODE 基因搜索和 ClinVar 证据查询。可[批量注释 VCF](docs/USER_GUIDE.md#批量注释个人-vcf)，按档案保存收藏和笔记，对照两版[本地证据](docs/media/incremental/personal-changes.png)。 |
+| 两份文件的参考版本不同怎么办？ | [VCF 坐标转换](docs/USER_GUIDE.md#变异归一化与参考版本转换)需要匹配的映射文件，另存被拒记录。BAM / CRAM 需要[重新比对](docs/USER_GUIDE.md#跨参考重新比对)。先看资源预算，再确认任务，可选保存已校验分段供重试。 |
+| 想直观看看整套染色体？ | [基因组影室](docs/USER_GUIDE.md#基因组影室)可显示深度、变异密度和收藏位置。也可用合成图案离线制作壁纸，无需导入个人数据。 |
+
+| [3D 染色体示意](docs/media/incremental/chromosomes44.png) | [合成 DNA 艺术画](docs/media/incremental/artwork44.png) |
+| --- | --- |
+| ![染色体概览](docs/media/incremental/chromosomes44.png) | ![双螺旋壁纸](docs/media/incremental/artwork44.png) |
+
+**研究预览。** 综合质控、参考迁移、变异证据和影室的验证范围见[测试记录](docs/INCREMENTAL.md)。缺失、未覆盖和未匹配均不能解读为正常。[亲缘比对](docs/USER_GUIDE.md#亲子比对与本地-pdf)和[遗传特征](docs/TRAIT_MODELS.md)仅供获授权的个人研究，不用于医学诊断、治疗决策或司法亲子鉴定。
+
+<details>
+<summary>更多截图、操作和研究方法</summary>
+
+- **界面** · [深色工作台](docs/media/incremental/night41.png) · [文件库](docs/media/screenshot-files.webp) · [转换](docs/media/screenshot-convert.webp) · [参考库](docs/media/screenshot-references.webp) · [下载](docs/media/screenshot-downloads.webp) · [任务](docs/media/screenshot-jobs.webp)
+- **备份** · [批量归档](docs/media/incremental/batch-plan.png) · [选择参考](docs/media/incremental/reference-choice.png) · [校验副本](docs/media/incremental/archive-verify.png) · [离线版本与恢复](docs/USER_GUIDE.md#离线版本与恢复)
+- **个人工作台** · [档案与收藏](docs/USER_GUIDE.md#个人变异档案与收藏) · [位点证据](docs/media/incremental/personal-locus.png) · [染色体概览](docs/USER_GUIDE.md#染色体概览与个人变异汇总) · [年度回顾](docs/media/incremental/personal-year.png)
+- **研究方法** · [亲权指数与频率库](docs/USER_GUIDE.md#亲权指数与频率库) · [分相与零计数](docs/PHASED.md) · [多基因评分](docs/POLYGENIC.md) · [身高校准](docs/HEIGHT_PGS.md) · [眼色校准](docs/IRIS_CN.md)
+
+</details>
+
+## AI 接管模式
+
+默认打开手动工作台。点击顶部「AI 接管模式」翻到独立对话页，试试下面这句话。
+
+> 把双端 FASTQ 压缩为 CRAM，再做综合质控，画图出 PDF。
+
+本地指令支持有限的中英文操作，**无需 API 密钥**。你选择文件、参考和输出位置，分别确认归档与质控，查看图表后再保存报告。返回手动界面后，已提交的任务仍可在任务中心查看。
+
+| [对话入口](docs/media/incremental/assistant-home.png) | [质控图表](docs/media/incremental/assistant-followup.png) |
+| --- | --- |
+| ![深色对话工作区](docs/media/incremental/assistant-dark.png) | ![合成数据的质控结果](docs/media/incremental/assistant-followup.png) |
+
+如需模型建议，在「系统设置 → AI 与 API」中[设置自己的 API](docs/USER_GUIDE.md#设置自己的-api)。可选 OpenAI、DeepSeek、Ollama 或兼容服务。软件不附带账户或密钥。测试连接会发起真实请求，可能收费。模型只接收固定任务标签和必要配置，不能自行选样本或运行工具。发送前可查看标签，也可改用本地指令。[对话与隐私](docs/PRIVACY.md#对话与自填-api)
 
 ## 隐私与安全
 
-- 基因数据、文件名、路径从不上传；BT 只用于公开参考数据，私人文件永不做种。
-- NKN 签到由用户选择开启。下载引擎运行时也可能产生网络流量。完全离线模式会停用两者。
-- 完整说明见 [隐私政策](docs/PRIVACY.md)。
-- 桌面版 API 只监听 `127.0.0.1` 且需要随机令牌；NAS 版必须登录（Argon2id 密码、HttpOnly Cookie、CSRF 防护、登录限速）。
-- 所有外部工具以参数数组调用（不经过 shell），输出先写 `.part` 临时文件，校验通过后才原子改名，取消/失败只清理本任务的临时文件。
-- 详见 [SECURITY.md](docs/SECURITY.md)。
+- 个人基因组文件、路径、对话原文和分析结果留在你的电脑或自管 NAS。导出的报告和校验清单请妥善保管。
+- 「系统设置 → 隐私与统计」可以关闭匿名统计。24 小时、30 天、90 天的数字表示 NKN 订阅地址数，不能据此推算实时在线人数。
+- 开启**完全离线模式**会停用统计、下载引擎和模型请求，包括 Ollama。请事先备好参考、索引和所需工具。BT 仅用于公开参考数据。
+- 桌面服务监听 `127.0.0.1`。NAS 需要登录，远程访问请使用可信 HTTPS。详见[隐私政策](docs/PRIVACY.md)和[安全说明](docs/SECURITY.md)。
+
+<a id="code-signing-policy"></a>
+
+## Code signing
+
+Windows 安装包目前**未做代码签名**。首次运行时 Windows SmartScreen 可能提示
+“Windows 已保护你的电脑”，点“更多信息 → 仍要运行”即可；个别杀毒软件可能误报。
+每个安装包都附带 `.sha256` 文件，可以用 PowerShell 核对：
+`Get-FileHash .\GenomeDock_<版本>_x64-setup.exe -Algorithm SHA256`。
+所有安装包都由本仓库公开的 [GitHub Actions 工作流](.github/workflows/packages.yml) 从源码构建。
+
+The Windows installer is currently **not code-signed**. Windows SmartScreen may warn on first run
+(“More info → Run anyway”). Verify downloads with the attached `.sha256` files. All packages are built
+from source by the public [GitHub Actions workflow](.github/workflows/packages.yml).
+
+隐私 / Privacy: This program will not transfer any information to other networked systems unless
+specifically requested by the user or the person installing or operating it — **except** the anonymous
+usage statistics described in the [privacy policy](docs/PRIVACY.md), which are shown during installation
+and can be turned off there or at any time in Settings. 见 [隐私政策](docs/PRIVACY.md)。
+
+以 v0.1.5 为例，在下载目录打开 PowerShell，执行以下命令。请将完整结果与同名 `.sha256` 文件比较。若不一致，请停止安装。
+
+```powershell
+Get-FileHash .\GenomeDock_0.1.5_x64-setup.exe -Algorithm SHA256
+```
+
+## 从源码构建
+
+准备 Rust stable、Node.js 22 和 pnpm 10。先按[打包指南](docs/PACKAGING.md)准备[外部工具](packaging/engines/)，把示例路径换成本机目录。下列命令在仓库根目录运行，服务只监听本机 `http://127.0.0.1:17878`。
+
+```bash
+pnpm -C apps/web install --frozen-lockfile
+pnpm -C apps/web build
+cargo test
+cargo run -p genomedock-server -- serve --bind 127.0.0.1 --root /path/to/genomes --port 17878
+```
+
+[架构决策](docs/ADR-001.md) · [HTTP API](docs/API.md) · [开发计划](docs/PLAN.md) · [版本记录](CHANGELOG.md) · [宣传片源码](promo/)
 
 ## 路线图
 
@@ -160,96 +213,8 @@ Offline reference dictionaries, opt-in checkpoints for sorted BAM/CRAM and local
 
 <p align="center"><img src="docs/media/screenshot-sponsor.webp" width="800" alt="赞助页面"></p>
 
-## 宣传片
-
-[`docs/media/genomedock-film.mp4`](docs/media/genomedock-film.mp4)：66 秒，1920×1080，中英双语字幕，原创配乐。
-
-用 [Remotion](https://www.remotion.dev/) 以代码制作，源码在 [`promo/`](promo/)：粒子双螺旋、测序成本计数器、
-路线图环绕的细胞、群星连成的双螺旋星座都是实时计算绘制的；配乐由 [`promo/music/score.py`](promo/music/score.py)
-从零合成（F 小调、112.5 BPM，每小节正好 64 帧，所有转场都卡在小节线上），没有使用任何采样或版权音乐。
-
-```bash
-cd promo && pnpm install && pnpm render   # → promo/out/genomedock-film.mp4
-```
-
-## 从源码构建
-
-需要 Rust (stable)、Node.js 22 + pnpm 10；运行时需要 samtools/bgzip/tabix/aria2（`packaging/engines/` 提供固定版本与 SHA-256 的构建脚本）。
-
-```bash
-pnpm -C apps/web install && pnpm -C apps/web build   # 前端
-cargo test                                            # 单元 + 集成测试（有 samtools/aria2 时跑真实引擎）
-cargo run -p genomedock-server -- serve --root /path/to/genomes   # NAS/服务器模式，http://localhost:17878
-pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build  # 桌面安装包
-# fnOS / Windows / Docker 打包步骤见 docs/PACKAGING.md
-```
-
-| 目录 | 内容 |
-|---|---|
-| `crates/` | Rust 核心：格式识别、参考匹配、任务调度、下载（aria2）、NKN 统计、HTTP API |
-| `apps/web/` | Vue 3 前端（中英文、深浅色主题） |
-| `apps/desktop/` | Tauri 桌面壳与 Windows 安装包 |
-| `apps/server/` | NAS / Docker 服务端 |
-| `packaging/` | fnOS fpk、Docker、引擎构建、SignPath 签名配置 |
-| `promo/` | 宣传片工程（Remotion）与配乐合成脚本 |
-| `docs/` | 用户指南、隐私政策、安全、架构决策、API、打包说明 |
-
-架构与决策见 [docs/ADR-001.md](docs/ADR-001.md)，接口见 [docs/API.md](docs/API.md)。
-
-## 全基因组质控与浏览 / Genome workspace
-
-实验预览。从首页「全基因组质控」或侧栏「可视化浏览」进入[基因组工作台](docs/USER_GUIDE.md#基因组工作台)。对本地 BAM / CRAM 检查结构、补建索引、汇总读段与逐染色体覆盖，点选染色体可在离线 IGV.js 窗口查看读段和兼容的变异。需要更换参考时，先预览资源预算，再单独确认重新比对。
-
-Development preview. Run local alignment QC, inspect the depth distribution and per-sequence coverage, or open a bounded [IGV.js](https://github.com/igvteam/igv.js) window with an optional compatible VCF. Realignment requires separate confirmation. See the [test matrix and screenshots](docs/INCREMENTAL.md).
-
-## Code signing
-
-Windows 安装包目前**未做代码签名**。首次运行时 Windows SmartScreen 可能提示
-“Windows 已保护你的电脑”，点“更多信息 → 仍要运行”即可；个别杀毒软件可能误报。
-每个安装包都附带 `.sha256` 文件，可以用 PowerShell 核对：
-`Get-FileHash .\GenomeDock_<版本>_x64-setup.exe -Algorithm SHA256`。
-所有安装包都由本仓库公开的 [GitHub Actions 工作流](.github/workflows/packages.yml) 从源码构建。
-
-The Windows installer is currently **not code-signed**. Windows SmartScreen may warn on first run
-(“More info → Run anyway”). Verify downloads with the attached `.sha256` files. All packages are built
-from source by the public [GitHub Actions workflow](.github/workflows/packages.yml).
-
-隐私 / Privacy: This program will not transfer any information to other networked systems unless
-specifically requested by the user or the person installing or operating it — **except** the anonymous
-usage statistics described in the [privacy policy](docs/PRIVACY.md), which are shown during installation
-and can be turned off there or at any time in Settings. 见 [隐私政策](docs/PRIVACY.md)。
-
-## English
-
-GenomeDock turns Samtools / HTSlib into a desktop and NAS app for your own genome data: register CRAM / BAM / VCF files
-(paths only, originals are never copied or changed), match the exact reference genome by per-sequence MD5, download
-references over HTTPS or BitTorrent with official web seeds, convert CRAM → BAM / FASTQ, build indexes and compute
-statistics — **everything runs on your own computer or NAS**. Windows installer, fnOS packages (x86 / ARM64) and Docker
-are available on the [Releases](https://github.com/Viper-Boss/GenomeDock/releases) page. The UI is available in English
-(switch in the top bar). Version 0.1.4 adds guided conversion and QC, opt-in NKN statistics and an application-level offline preview. See the [privacy policy](docs/PRIVACY.md).
-
-<p align="center"><img src="docs/media/screenshot-sponsor-en.webp" width="800" alt="Sponsor page"></p>
-
-## 许可 / License
+## 许可
 
 Copyright (C) 2026 Viper-Boss and GenomeDock contributors.
 
-本项目以 **GNU AGPL-3.0-only** 发布（见 [LICENSE](LICENSE)）：你可以自由使用、修改和分发；分发修改版，
-或把修改版通过网络提供给他人使用时，必须以同样的许可公开完整源代码。第三方组件见
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
-
-### 基因注释与证据浏览
-
-实验预览，可通过[操作指南](docs/USER_GUIDE.md#本地基因注释与证据浏览)导入本地 GTF，按基因名或 ID 定位并查看转录本与外显子。浏览器支持按区间和等位基因查本地 ClinVar，也可在工具箱独立浏览数据库。质控报告可导出 PDF、独立 HTML 和 JSON。
-
-Search local GTF annotations, inspect transcripts and exons in IGV.js, browse a local ClinVar snapshot and export QC to PDF or offline HTML. Research preview. No genotype or clinical interpretation.
-
-### 染色体概览与个人变异汇总
-
-在[个人变异档案](docs/USER_GUIDE.md#个人变异档案与收藏)中分样本筛选变异、收藏基因和编写本地笔记。质控概览新增交互式环形图。[个人位点分析](docs/USER_GUIDE.md#个人遗传特征位点)涵盖 ABO、发色、瞳色、发质、耳垢类型、成年乳糖酶活性、身高、肤色和酒精代谢。可单独授权[研究估计](docs/TRAIT_MODELS.md)，或从一个已授权档案生成九项综合 PDF，合计 24 个不同位点。可查看[四位点身高差值与三位点皮肤明度](docs/POLYGENIC.md)。另有[东亚身高多基因研究评分](docs/HEIGHT_PGS.md)，支持 GRCh37 的 955,806 个非零权重位点和 GRCh38 的独立 251 位点模型。缺少合格分型时仅显示覆盖和范围，不换算厘米。完整评分可用[经授权的实测汇总表进行本地成年身高校准](docs/HEIGHT_PGS.md#本地成年身高校准)，未内置人口换算系数。瞳色提供 EUREYE 欧洲队列对照和[中国实测研究与本地校准工具](docs/IRIS_CN.md)，尚无内置中国实测校准曲线。[亲子比对](docs/USER_GUIDE.md#亲子比对与本地-pdf)支持双人或三人统计和本地 PDF。可选用[人群频率库](docs/USER_GUIDE.md#亲权指数与频率库)查看逐位点亲权指数。GD21 和 GD22 提供累计指数，GD110 另列预选 GD22 子集的累计指数，不累乘全部 110 项。可查询[26 个队列的真实分相汇总](docs/PHASED.md)，使用四项计数均为正的位点对研究[双位点连锁与重组](docs/FREQUENCIES.md#双位点连锁研究)，或在有图谱和完整授权资料时，选择严格模式或仅限内置表的[零计数敏感性分析](docs/PHASED.md#零计数敏感性分析)，使用[GD110 全面板联合模型](docs/FREQUENCIES.md#gd110-全面板联合模型)分析 88 组相邻位点。均为研究预览，不能确认或排除亲子关系，不能用于医疗或司法鉴定。
-
-Research preview. Explore indexed variants by profile, keep local notes, inspect chromosome rings and learn about inherited traits. Consent-gated pair and trio summaries support PDF export. No parentage determination or personal trait prediction.
-
-从「一键分析与质控」展开[染色体概览](docs/USER_GUIDE.md#染色体概览与个人变异汇总)，查看平均深度、覆盖广度和可选 VCF 记录密度，按需扫描局部低覆盖区。进入浏览器后，可为匹配的参考一键安装经校验的 GENCODE 推荐版。搜索基因可查看转录本，选择单样本 VCF 后可按完整基因跨度汇总符合条件的变异。仅供研究。
-
-Development preview. Install pinned GENCODE CHR annotations, inspect gene details and summarize single-sample VCF calls locally. Open the chromosome map from a completed QC report to scan local windows. [Synthetic examples and limitations](docs/INCREMENTAL.md).
+[GNU AGPL-3.0-only](LICENSE) · [第三方组件声明](THIRD_PARTY_NOTICES.md)

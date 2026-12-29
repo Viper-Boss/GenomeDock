@@ -3,6 +3,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
+  Orbit,
   ArrowLeftRight,
   FileCode2,
   BarChart3,
@@ -17,6 +18,7 @@ import {
   Home,
   ListChecks,
   Settings,
+  ClipboardCheck,
   ShieldCheck,
 } from 'lucide-vue-next'
 import Logo from './Logo.vue'
@@ -52,9 +54,11 @@ const sections = computed(() => [
     title: locale.value === 'en' ? 'Analysis' : '分析与探索',
     items: [
       { to: '/explorer', icon: BarChart3, label: t('nav.explorer') },
+      { to: '/studio', icon: Orbit, label: locale.value === 'en' ? 'Genome studio' : '基因组影室' },
       { to: '/profiles', icon: BookUser, label: t('nav.profiles') },
       { to: '/vcf', icon: FileCode2, label: locale.value === 'en' ? 'VCF workbench' : 'VCF 工作台' },
       { to: '/kinship', icon: Users, label: t('nav.kinship') },
+      { to: '/personal', icon: ClipboardCheck, label: t('nav.personal') },
       { to: '/traits', icon: Dna, label: t('nav.traits') },
       { to: '/tools', icon: Box, label: t('nav.tools') },
     ],
@@ -100,7 +104,7 @@ const pct = computed(() => (used.value !== null && props.volumeTotal ? used.valu
       </router-link>
     </div>
     <div class="storage" v-if="used !== null">
-      <div class="small muted">{{ locale === 'en' ? 'Volume used' : '磁盘已用' }}</div>
+      <div class="small muted">{{ locale === 'en' ? 'App data volume · used' : '应用数据所在盘 · 已用' }}</div>
       <div class="progress"><div :style="{ width: (pct * 100).toFixed(1) + '%' }" /></div>
       <div class="row small num">
         <span>{{ bytes(used) }} / {{ bytes(volumeTotal) }}</span

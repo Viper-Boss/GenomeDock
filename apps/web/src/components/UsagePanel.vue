@@ -10,14 +10,15 @@ import type { UsageStatus } from '../api/types'
 import { useApp } from '../stores/app'
 import { dateTime, num } from '../utils/format'
 
-const props = withDefaults(defineProps<{ compact?: boolean }>(), { compact: false })
-const emit = defineEmits<{ decided: [enabled: boolean] }>()
+const props = defineProps<{ compact?: boolean; choice?: boolean; disabled?: boolean }>()
+const emit = defineEmits<{ decided: [enabled: boolean]; pending: [active: boolean]; uncertain: [failed: boolean] }>()
 const { t, locale } = useI18n()
 const app = useApp()
 const u = computed(() => app.usage)
 
 const nodesText = ref('')
 const busy = ref(false)
+const offlineError = ref(false)
 watch(() => u.value?.custom_nodes, (n) => { nodesText.value = (n ?? []).join('\n') }, { immediate: true })
 
 const chain = computed(() => {
@@ -35,6 +36,7 @@ const errorText = computed(() => {
 })
 
 async function run(fn: () => Promise<UsageStatus>) {
+  if (busy.value || props.disabled) return
   busy.value = true
   try {
     app.usage = await fn()
@@ -48,43 +50,61 @@ const saveNodes = () => run(() => api.put<UsageStatus>('/api/v1/usage-stats', { 
 const discover = () => run(() => api.post<UsageStatus>('/api/v1/usage-stats/discover'))
 const refresh = () => run(() => api.post<UsageStatus>('/api/v1/usage-stats/refresh'))
 
-async function offline(enabled: boolean) {
+async function offline(enabled?: boolean) {
+  if (busy.value || props.disabled) return
+  offlineError.value = false
   busy.value = true
+  emit('pending', true)
   try {
-    app.usage = await api.put<UsageStatus>('/api/v1/settings/offline', { enabled })
+    const result = enabled === undefined
+      ? await api.get<UsageStatus>('/api/v1/usage-stats')
+      : await api.put<UsageStatus>('/api/v1/settings/offline', { enabled })
+    if (typeof result?.offline !== 'boolean' || (enabled !== undefined && result.offline !== enabled)) throw Error('Invalid offline status')
+    app.usage = result
     emit('decided', false)
-  } catch (e) { app.fail(e) } finally { busy.value = false }
+    emit('uncertain', false)
+  } catch (e) {
+    if (props.compact) {
+      offlineError.value = true
+      emit('uncertain', true)
+    } else app.fail(e)
+  } finally {
+    busy.value = false
+    emit('pending', false)
+  }
 }
 
 async function set(enabled: boolean) {
-  try {
-    app.usage = await api.put<UsageStatus>('/api/v1/usage-stats', { enabled })
+  await run(async () => {
+    const result = await api.put<UsageStatus>('/api/v1/usage-stats', { enabled })
     emit('decided', enabled)
-  } catch (e) {
-    app.fail(e)
-  }
+    return result
+  })
 }
-void props
 </script>
 
 <template>
   <div v-if="u" class="stack">
     <div class="card stack">
       <label class="row">
-        <input type="checkbox" :checked="u.offline" :disabled="busy" @change="offline(!u.offline); ($event.target as HTMLInputElement).checked = !!u.offline"/>
+        <input type="checkbox" :checked="u.offline" :disabled="busy || disabled || offlineError" @change="offline(!u.offline); ($event.target as HTMLInputElement).checked = !!u.offline"/>
         <strong>{{ locale === 'en' ? 'Fully offline · Preview' : '完全离线模式 · 预览' }}</strong>
       </label>
-      <small class="muted">{{ locale === 'en' ? 'Stops downloads and NKN, blocks installs and remote checks. Resume downloads manually after leaving. NKN stays disabled. Applies to the entire service, not a system firewall.' : '对整个服务生效。停止下载与 NKN，阻止安装和远程查询。退出后需手动恢复下载、另行开启统计。此开关不能代替系统防火墙。' }}</small>
-      <small role="status">{{ busy ? '…' : u.offline ? (locale==='en'?'Offline':'已离线') : (locale==='en'?'Network permitted':'允许联网') }}</small>
+      <small class="muted">{{ locale === 'en' ? 'Stops downloads and NKN, blocks model APIs (including Ollama), installs and remote checks. Resume downloads manually after leaving. NKN stays disabled. Applies to the entire service, not a system firewall.' : '对整个服务生效。停止下载与 NKN，阻止模型接口（包括 Ollama）、安装和远程查询。退出后需手动恢复下载、另行开启统计。此开关不能代替系统防火墙。' }}</small>
+      <div v-if="offlineError" class="notice err row wrap" role="alert">
+        {{ locale === 'en' ? 'Could not confirm offline mode. Check the current setting before continuing.' : '未能确认离线状态，请重新读取设置后继续。' }}
+        <button class="btn sm" @click="offline()">{{ locale === 'en' ? 'Check setting' : '重新读取' }}</button>
+      </div>
+      <small v-else role="status">{{ busy ? t('common.loading') : u.offline ? (locale==='en'?'Offline':'已离线') : (locale==='en'?'Network permitted':'允许联网') }}</small>
     </div>
-    <template v-if="!u.offline">
+    <template v-if="!u.offline && !offlineError">
     <p class="muted" style="margin: 0">{{ t('usage.desc') }}</p>
     <div class="notice small">{{ t('usage.sends') }}</div>
     <div class="field">
       <label>{{ t('usage.address') }}</label>
       <CopyText :text="u.address" mono />
     </div>
-    <div class="topics">
+    <div v-if="!compact" class="topics">
       <div v-for="tp in u.topics" :key="tp.key" class="tp">
         <span class="small muted">{{ tp.key === 'day' ? t('top.usage24h') : tp.key === 'month' ? t('top.usage30d') : t('top.usage90d') }}</span>
         <b class="num">{{ num(tp.key === 'day' ? u.counts?.day ?? null : tp.key === 'month' ? u.counts?.month ?? null : u.counts?.quarter ?? null) }}</b>
@@ -101,10 +121,14 @@ void props
       <template v-if="u.enabled"><dt>{{ t('usage.node') }}</dt><dd class="mono">{{ u.rpc_node || '—' }}</dd></template>
       <template v-if="errorText"><dt>{{ t('usage.error') }}</dt><dd class="bad">{{ errorText }}</dd></template>
     </dl>
-    <p class="small faint" style="margin: 0">{{ t('usage.note') }}</p>
-    <div class="row wrap">
-      <button class="btn" :class="{ primary: u.enabled !== true }" :disabled="u.enabled === true && u.decided" @click="set(true)">{{ t('usage.enable') }}</button>
-      <button class="btn" :disabled="u.enabled === false" @click="set(false)">{{ t('usage.disable') }}</button>
+    <label v-if="compact" class="row opt-in">
+      <input type="checkbox" :checked="choice" :disabled="busy || disabled" @change="emit('decided', ($event.target as HTMLInputElement).checked)" />
+      <strong>{{ locale === 'en' ? 'Enable NKN statistics when I finish setup' : '完成向导时开启 NKN 匿名统计' }}</strong>
+    </label>
+    <p v-if="!compact" class="small faint" style="margin: 0">{{ t('usage.note') }}</p>
+    <div v-if="!compact" class="row wrap">
+      <button class="btn" :class="{ primary: u.enabled !== true }" :disabled="busy || (u.enabled === true && u.decided)" @click="set(true)">{{ t('usage.enable') }}</button>
+      <button class="btn" :disabled="busy || u.enabled === false" @click="set(false)">{{ t('usage.disable') }}</button>
       <span class="spacer" />
       <button v-if="u.decided && u.enabled && !compact" class="btn sm" :disabled="busy" @click="refresh"><RefreshCw :size="14" :class="{ spin: busy }" />{{ t('usage.refresh') }}</button>
     </div>
@@ -127,6 +151,8 @@ void props
 
 <style scoped>
 .topics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.opt-in { padding-block: 6px; cursor: pointer; }
+input[type=checkbox] { flex: none; width: 17px; height: 17px; accent-color: var(--primary); }
 .tp { border: 1px solid var(--border); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 2px; background: var(--card-2); min-width: 0; }
 .tp b { font-size: 22px; }
 .ok { color: var(--success); }

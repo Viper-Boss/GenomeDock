@@ -1,158 +1,345 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { FileText, ListChecks, RotateCcw, Square } from 'lucide-vue-next'
+import { ChevronLeft, ChevronRight, FileText, ListChecks, RefreshCw, RotateCcw, ShieldCheck } from 'lucide-vue-next'
+import JobAction from '../components/JobAction.vue'
 import JobStateTag from '../components/JobState.vue'
 import JobProgress from '../components/JobProgress.vue'
 import CopyText from '../components/CopyText.vue'
 import { diagnostics } from '../diagnostics'
 import RealignReport from '../components/RealignReport.vue'
+import ArchiveInspection from '../components/ArchiveInspection.vue'
+import ArchiveCheckResult from '../components/ArchiveCheckResult.vue'
+import ExtractedCheckResult from '../components/ExtractedCheckResult.vue'
+import ReadPackResult from '../components/ReadPackResult.vue'
 import QualitySummary from '../components/QualitySummary.vue'
 import ReportModal from '../components/ReportModal.vue'
-import { api } from '../api/client'
-import type { Job, JobEvent, JobReportRecord } from '../api/types'
+import JobMetadata from '../components/JobMetadata.vue'
+import CheckInputName from '../components/CheckInputName.vue'
+import { fileCheckResult, groups, isArchive, isFileCheck, taskName, useJobHistory } from './jobHistory'
+import type { Job } from '../api/types'
 import { useApp } from '../stores/app'
 import { useLive } from '../stores/live'
-import { bytes, dateTime, elapsed } from '../utils/format'
+import { dateTime, elapsed } from '../utils/format'
 
 const { t, locale } = useI18n()
-const route = useRoute()
+const en = computed(() => locale.value === 'en')
 const router = useRouter()
+const route = useRoute()
 const app = useApp()
 const live = useLive()
-const group = ref('all')
-const list = ref<Job[]>([])
-const selectedId = ref<string | null>((route.query.id as string) || null)
-const events = ref<JobEvent[]>([])
-const reports = ref<JobReportRecord[]>([])
-const openReport = ref<JobReportRecord | null>(null)
-const loading = ref(true)
-
-let listRevision=0
-async function load() {
-  const generation=++listRevision
-  try {
-    const r = await api.get<{ items: Job[] }>(`/api/v1/jobs?group=${group.value}&page_size=100`)
-    if(generation!==listRevision)return
-    list.value = r.items
-    if (!selectedId.value && r.items.length) selectedId.value = r.items[0].id
-  } catch (e) {
-    if(generation===listRevision)app.fail(e)
-  } finally {
-    if(generation===listRevision)loading.value = false
-  }
+const {
+  group,
+  page,
+  pages,
+  total,
+  rows,
+  selectedId,
+  job,
+  detached,
+  loading,
+  fetching,
+  detailError,
+  listError,
+  extraError,
+  timeline,
+  reports,
+  openReport,
+  change,
+  refresh,
+  choose,
+  retryJob,
+  retrying,
+  retryError,
+} = useJobHistory()
+const entries = computed(() => rows.value.map((j) => ({ j, check: fileCheckResult(j, en.value) })))
+const checkResult = computed(() => job.value && fileCheckResult(job.value, en.value))
+const digestVisible = ref(false)
+function hideDigest() {
+  digestVisible.value = false
 }
-watch(()=>route.query.id,id=>{ if(typeof id==='string'&&id!==selectedId.value){group.value='all';selectedId.value=id} })
-let revision=0
-async function loadEvents() {
-  const current=++revision
-  if(!selectedId.value){events.value=[];reports.value=[];return}
-  try {
-    const [nextEvents,nextReports] = await Promise.all([
-      api.get<JobEvent[]>(`/api/v1/jobs/${encodeURIComponent(selectedId.value)}/events`),
-      api.get<JobReportRecord[]>(`/api/v1/jobs/${encodeURIComponent(selectedId.value)}/reports`).catch(() => []),
-    ])
-    if(current!==revision)return
-    events.value=nextEvents
-    reports.value=nextReports
-  } catch {
-    if(current!==revision)return
-    events.value = []
-    reports.value = []
-  }
+function visibilityChanged() {
+  if (document.hidden) hideDigest()
 }
-onMounted(load)
-watch(group, load)
-watch(selectedId, (id) => {
-  events.value=[];reports.value=[];openReport.value=null
-  loadEvents()
-  if (id) router.replace({ query: { id } })
-}, { immediate: true })
-let pending = false
-watch(() => live.jobTick, () => {
-  // merge live updates; refresh the list when a new job appears
-  if (Object.keys(live.jobs).some((id) => !list.value.find((j) => j.id === id)) && !pending) {
-    pending = true
-    setTimeout(() => {
-      pending = false
-      load()
-    }, 400)
-  }
-  const s = selectedId.value && live.jobs[selectedId.value]
-  if (s && ['completed', 'failed', 'cancelled', 'interrupted'].includes(s.state)) loadEvents()
+onMounted(() => document.addEventListener('visibilitychange', visibilityChanged))
+onBeforeUnmount(() => document.removeEventListener('visibilitychange', visibilityChanged))
+watch(
+  [selectedId, () => checkResult.value?.digest, () => app.auth?.authenticated, () => live.connected],
+  hideDigest,
+  { flush: 'sync' },
+)
+const detailPanel = ref<HTMLElement>()
+const listPanel = ref<HTMLElement>()
+function focus(target?: HTMLElement) {
+  target?.focus({ preventScroll: true })
+  target?.scrollIntoView?.({ block: 'start' })
+}
+let linked = !!route.query.id
+watch(
+  () => route.query.id,
+  (id) => {
+    linked = !!id && id !== selectedId.value
+  },
+  { flush: 'sync' },
+)
+watch([() => job.value?.id, detailError, loading], async ([id, failure, pending]) => {
+  if (!linked || pending || (!id && !failure)) return
+  linked = false
+  await nextTick()
+  if (window.innerWidth <= 1100) focus(detailPanel.value)
 })
-
-const rows = computed(() => list.value.map((j) => live.jobs[j.id] ?? j))
-const job = computed(() => rows.value.find((j) => j.id === selectedId.value) ?? null)
-const active = computed(() => job.value && !['completed', 'failed', 'cancelled', 'interrupted'].includes(job.value.state))
-const timeline = computed(() => events.value.filter((e) => e.message_code !== 'tool_stderr'))
-const diag = computed(() => job.value ? diagnostics(job.value, app.about?.version) : '')
-
-async function cancel() {
-  if (!job.value || !confirm(t('jobs.cancelConfirm'))) return
-  try {
-    await api.post(`/api/v1/jobs/${job.value.id}/cancel`)
-  } catch (e) {
-    app.fail(e)
-  }
+async function select(item: Job) {
+  choose(item)
+  await nextTick()
+  if (window.innerWidth <= 1100) focus(detailPanel.value)
 }
-async function discardCheckpoint() {
-  if (!job.value || !confirm(locale.value === 'en' ? 'Delete saved segments for this conversion and all retries?' : '清除本次转换及其重试任务共用的分段？之后需从头转换。')) return
-  try {
-    await api.del('/api/v1/jobs/' + job.value.id + '/checkpoint')
-    app.toast(locale.value === 'en' ? 'Checkpoints deleted' : '断点已清除', 'ok')
-  } catch (e) { app.fail(e) }
+watch(selectedId, () => {
+  if (detailPanel.value) detailPanel.value.scrollTop = 0
+})
+const diag = computed(() => (job.value ? diagnostics(job.value, app.about?.version) : ''))
+
+const discarded = ref(new Set<string>())
+const checkpoint = computed(() => job.value?.params?.checkpoint_id)
+const sharedJobs = computed(() =>
+  checkpoint.value
+    ? [...rows.value, ...Object.values(live.jobs), ...(job.value ? [job.value] : [])].filter(
+        (j) => j.params?.checkpoint_id === checkpoint.value,
+      )
+    : [],
+)
+const checkpointBusy = computed(() =>
+  sharedJobs.value.some((j) => !['completed', 'failed', 'cancelled', 'interrupted'].includes(j.state)),
+)
+const hasCheckpoint = computed(
+  () =>
+    !!job.value &&
+    !!checkpoint.value &&
+    !discarded.value.has(job.value.id) &&
+    !job.value.result?.checkpoint?.cleaned,
+)
+const cleanupPending = computed(() => hasCheckpoint.value && job.value?.params?.discard_pending === true)
+function onDiscarded() {
+  for (const j of sharedJobs.value) discarded.value.add(j.id)
+  app.toast(locale.value === 'en' ? 'Checkpoints deleted' : '断点已清除', 'ok')
+}
+function syncJob(update: Job) {
+  if (job.value?.id !== update.id) return
+  live.updateJob(update)
 }
 async function retry() {
-  if (!job.value) return
-  try {
-    const j = await api.post<Job>(`/api/v1/jobs/${job.value.id}/retry`)
-    selectedId.value = j.id
-    load()
-  } catch (e) {
-    app.fail(e)
-  }
+  if (!job.value || cleanupPending.value || (hasCheckpoint.value && checkpointBusy.value)) return
+  await retryJob(job.value)
 }
 </script>
 
 <template>
   <div class="page">
-    <div class="page-head"><div><h1>{{ t('jobs.title') }}</h1><p>{{ t('jobs.subtitle') }}</p></div></div>
-    <div class="tabs">
-      <button v-for="g in ['all', 'running', 'waiting', 'completed', 'failed']" :key="g" :class="{ active: group === g }" @click="group = g">{{ t('jobs.' + g) }}</button>
+    <div class="page-head">
+      <div>
+        <h1>{{ t('jobs.title') }}</h1>
+        <p>{{ t('jobs.subtitle') }}</p>
+      </div>
+      <button
+        v-if="group === 'archive'"
+        id="jobs-verify-list"
+        class="btn sm"
+        @click="router.push({path:'/convert', query:{kind:'pack_verify'}})"
+      >
+        <ShieldCheck :size="15" aria-hidden="true" /> {{ en ? 'Verify from list' : '用清单复查' }}
+      </button>
+      <button class="btn sm" id="jobs-refresh" :disabled="loading || fetching" @click="refresh">
+        <RefreshCw :size="14" aria-hidden="true" /> {{ en ? 'Refresh' : '刷新' }}
+      </button>
     </div>
+    <div class="tabs filters" role="group" :aria-label="en ? 'Filter tasks' : '筛选任务'">
+      <button
+        v-for="g in groups"
+        :key="g"
+        :data-group="g"
+        :class="{ active: group === g }"
+        :aria-pressed="group === g"
+        @click="change(g)"
+      >
+        {{ g === 'archive' ? (en ? 'Archives & checks' : '归档与复查') : t('jobs.' + g) }}
+      </button>
+    </div>
+    <p v-if="!live.connected" role="status" class="notice warn">
+      {{
+        en
+          ? 'Live updates are disconnected. Refresh to check the latest status.'
+          : '实时更新已断开，可手动刷新查看任务状态。'
+      }}
+    </p>
     <div class="split">
-      <section class="card" style="padding: 0">
-        <div v-if="loading" class="skeleton" style="height: 200px; margin: 16px" />
-        <div v-else-if="!rows.length" class="empty"><ListChecks :size="40" class="icon" />{{ t('jobs.empty') }}</div>
-        <div v-else class="table-wrap">
+      <section
+        class="card history"
+        ref="listPanel"
+        tabindex="-1"
+        :aria-label="en ? 'Task list' : '任务列表'"
+        :aria-busy="loading"
+      >
+        <nav class="pager" v-if="total || page > 1" :aria-label="en ? 'Task pages' : '任务分页'">
+          <span class="small muted num" aria-live="polite"
+            >{{ en ? total + ' tasks' : '共 ' + total + ' 条' }} · {{ page }} / {{ pages }}</span
+          >
+          <span class="spacer" />
+          <button class="btn sm" id="jobs-prev" :disabled="page <= 1" @click="change(group, page - 1)">
+            <ChevronLeft :size="14" aria-hidden="true" />{{ en ? 'Previous' : '上一页' }}
+          </button>
+          <button class="btn sm" id="jobs-next" :disabled="page >= pages" @click="change(group, page + 1)">
+            {{ en ? 'Next' : '下一页' }}<ChevronRight :size="14" aria-hidden="true" />
+          </button>
+        </nav>
+        <div v-if="listError" class="notice err" role="alert">
+          {{ en ? 'Could not update task history.' : '任务历史刷新失败。' }}
+          <button class="btn sm" @click="refresh">{{ t('common.retry') }}</button>
+        </div>
+        <div v-if="loading && !rows.length" class="skeleton" style="height: 200px; margin: 16px" />
+        <div v-else-if="!rows.length && !listError" class="empty">
+          <ListChecks :size="40" class="icon" />{{ t('jobs.empty') }}
+        </div>
+        <div v-else-if="rows.length" class="table-wrap">
           <table class="table">
-            <thead><tr><th>{{ t('common.name') }}</th><th>{{ t('jobs.progress') }}</th><th>{{ t('common.status') }}</th><th>{{ t('jobs.elapsed') }}</th></tr></thead>
+            <thead>
+              <tr>
+                <th>{{ t('common.name') }}</th>
+                <th>{{ t('jobs.progress') }}</th>
+                <th>{{ t('common.status') }}</th>
+                <th>{{ t('jobs.elapsed') }}</th>
+              </tr>
+            </thead>
             <tbody>
-              <tr v-for="j in rows" :key="j.id" class="clickable" :class="{ selected: j.id === selectedId }" tabindex="0" @keydown.enter="selectedId=j.id" @click="selectedId = j.id">
-                <td><div class="ellipsis" style="max-width: 300px">{{ j.title }}</div><div class="small faint">{{ dateTime(j.created_at, locale) }} · {{ j.stage ?? '' }}</div></td>
+              <tr
+                v-for="{ j, check } in entries"
+                :key="j.id"
+                class="clickable"
+                :class="{ selected: j.id === selectedId }"
+                @click="select(j)"
+              >
+                <td>
+                  <button
+                    class="task-title"
+                    :aria-current="j.id === selectedId ? 'true' : undefined"
+                    @click.stop="select(j)"
+                  >
+                    <strong class="ellipsis">{{ taskName(j, en) }}</strong>
+                    <span class="small muted num">{{ dateTime(j.created_at, locale) }}</span>
+                    <span v-if="isArchive(j) || isFileCheck(j)" class="short-id mono">#{{ j.id.slice(0, 8) }}</span>
+                    <span v-else-if="j.stage" class="small faint ellipsis">{{ j.stage }}</span>
+                  </button>
+                </td>
                 <td><JobProgress :job="j" /></td>
-                <td><JobStateTag :state="j.state" /></td>
+                <td>
+                  <span v-if="check" class="tag check-result" :class="check.tone">{{ check.label }}</span>
+                  <JobStateTag v-else :state="j.state" />
+                </td>
                 <td class="num small">{{ elapsed(j.started_at, j.finished_at) }}</td>
               </tr>
             </tbody>
           </table>
         </div>
+        <button v-if="pages > 1" class="btn ghost sm mobile" @click="focus(listPanel)">
+          {{ en ? 'Back to page controls' : '回到分页导航' }}
+        </button>
       </section>
-
-      <section class="card detail">
-        <div v-if="!job" class="empty small">{{ t('jobs.select') }}</div>
+      <section
+        class="card detail"
+        tabindex="-1"
+        ref="detailPanel"
+        :aria-label="en ? 'Task details' : '任务详情'"
+        :aria-busy="fetching"
+      >
+        <button class="btn ghost sm mobile" @click="focus(listPanel)">
+          {{ en ? 'Back to list' : '返回列表' }}
+        </button>
+        <div v-if="fetching" role="status" class="empty small">{{ t('common.loading') }}</div>
+        <div v-else-if="detailError" class="notice err" role="alert">
+          {{
+            detailError === 'missing'
+              ? en
+                ? 'This task could not be found.'
+                : '未找到该任务。'
+              : en
+                ? 'Could not load this task.'
+                : '任务详情加载失败。'
+          }}
+          <button class="btn sm" @click="refresh">{{ t('common.retry') }}</button>
+        </div>
+        <div v-else-if="!job" class="empty small">{{ t('jobs.select') }}</div>
         <div v-else class="stack">
-          <div class="row wrap"><b style="font-size: 16px">{{ job.title }}</b><span class="spacer" /><JobStateTag :state="job.state" /></div>
+          <span class="small muted" v-if="detached && !loading && !listError" role="status">{{
+            en ? 'This task is outside the current page.' : '本任务不在当前列表页。'
+          }}</span>
+          <div class="row wrap">
+            <b style="font-size: 16px">{{ taskName(job, en) }}</b
+            ><span v-if="isArchive(job) || isFileCheck(job)" class="short-id mono">#{{ job.id.slice(0, 8) }}</span
+            ><span class="spacer" />
+            <span v-if="checkResult" class="tag gray">{{ en ? 'Task finished' : '任务已结束' }}</span>
+            <JobStateTag v-else :state="job.state" />
+          </div>
+          <div v-if="isArchive(job) || isFileCheck(job)" class="small muted">{{ dateTime(job.created_at, locale) }}</div>
+          <div v-if="checkResult" class="notice check-result" :class="checkResult.tone" role="status">
+            <div>
+              <strong>{{ checkResult.label }}</strong>
+              <p>{{ checkResult.note }}</p>
+            </div>
+          </div>
+          <div
+            v-if="checkResult?.digest && app.auth?.authenticated"
+            class="check-digest"
+            @keydown.esc.prevent="hideDigest"
+          >
+            <button
+              type="button"
+              class="btn sm"
+              id="check-digest-toggle"
+              :aria-expanded="digestVisible"
+              @click="digestVisible = !digestVisible"
+            >
+              {{ digestVisible ? (en ? 'Hide SHA-256' : '隐藏 SHA-256') : en ? 'Show SHA-256' : '查看 SHA-256' }}
+            </button>
+            <code v-if="digestVisible" dir="ltr">{{ checkResult.digest }}</code>
+          </div>
+          <CheckInputName v-if="isFileCheck(job)" :key="job.id" :job="job" />
           <JobProgress :job="job" />
           <div class="row wrap">
-            <button v-if="active" class="btn sm danger" @click="cancel"><Square :size="14" />{{ t('common.cancel') }}</button>
-            <button v-if="['failed', 'cancelled', 'interrupted'].includes(job.state)" class="btn sm" @click="retry"><RotateCcw :size="14" />{{ job.params?.checkpoint_id ? (locale === 'en' ? 'Resume / retry' : '继续转换 / 重试') : t('common.retry') }}</button>
-            <button v-if="!active && job.params?.checkpoint_id && !job.result?.checkpoint?.cleaned" class="btn sm danger" @click="discardCheckpoint">{{ locale === 'en' ? 'Discard checkpoints' : '清除断点' }}</button>
-            <button v-for="rep in reports" :key="rep.id" class="btn sm primary" @click="openReport = rep"><FileText :size="14" />{{ t('tools.viewReport') }}: {{ rep.title }}</button>
+            <JobAction
+              :key="job.id"
+              :job="isFileCheck(job) ? { ...job, title: taskName(job, en) + ' #' + job.id.slice(0, 8) } : job"
+              :checkpoint-busy="checkpointBusy"
+              :discarded="discarded.has(job.id)"
+              @updated="syncJob"
+              @discarded="onDiscarded"
+            />
+            <button
+              v-if="['failed', 'cancelled', 'interrupted'].includes(job.state)"
+              class="btn sm"
+              :disabled="retrying || cleanupPending || (hasCheckpoint && checkpointBusy)"
+              @click="retry"
+            >
+              <RotateCcw :size="14" />{{
+                hasCheckpoint ? (locale === 'en' ? 'Resume / retry' : '继续转换 / 重试') : t('common.retry')
+              }}
+            </button>
+            <button v-for="rep in reports" :key="rep.id" class="btn sm primary" @click="openReport = rep">
+              <FileText :size="14" />{{ t('tools.viewReport') }}: {{ rep.title }}
+            </button>
           </div>
+          <div v-if="retryError" class="notice err" role="alert">
+            {{
+              en
+                ? 'Retry not confirmed. Check task history before trying again.'
+                : '未能确认重试结果，请先刷新任务历史。'
+            }}
+          </div>
+          <ArchiveInspection v-if="isArchive(job)" :key="job.id" :job="job" />
+          <template v-if="job.kind === 'pack_verify'">
+            <ExtractedCheckResult v-if="job.params?.recovered === true || job.result?.recovered === true" :job="job" />
+            <ArchiveCheckResult v-else :job="job" />
+          </template>
+          <ReadPackResult v-if="job.state==='completed' && (job.kind==='reads_zip' || job.kind==='reads_cram' || job.kind==='instrument_zip') && job.result" :key="job.id" :job="job" />
           <div v-if="job.result?.checkpoint" class="small muted">{{ locale === 'en' ? 'Verified segments reused' : '已复用校验通过的分段' }} {{ job.result.checkpoint.reused }} / {{ job.result.checkpoint.total }}</div>
           <div v-if="job.kind==='clinvar_update' && job.result" class="notice stack small">
             <b>{{ job.result.assembly }} · {{ job.result.date }} · {{ job.result.records.toLocaleString() }}</b>
@@ -166,7 +353,10 @@ async function retry() {
             <span>{{ locale === 'en' ? 'Site matches only. No personal findings.' : '仅统计位点证据，不代表个人携带情况。' }}</span>
             <button v-if="job.result.output_file_id" class="btn sm" @click="router.push('/files?open='+job.result.output_file_id)">{{ locale === 'en' ? 'View output file' : '查看注释文件' }}</button>
           </div>
-          <div v-if="job.kind==='realign' && job.params?.checkpoint_id && !job.result?.checkpoint?.cleaned" class="notice small">
+          <div v-if="cleanupPending" class="notice small" role="status">
+            {{ locale === 'en' ? 'Checkpoint cleanup is pending. If interrupted, discard again before retrying.' : '断点清理尚未完成。如果清理已中断，请再次清除断点后再重试。' }}
+          </div>
+          <div v-else-if="job.kind==='realign' && hasCheckpoint" class="notice small">
             {{ locale === 'en' ? 'Saved alignments contain personal data. Resume re-extracts reads and checks both references, tools and each completed batch. Clear checkpoints to restart from scratch.' : '已保存的分段含个人数据。继续时会重新提取读段，核验两份参考、工具和已完成分段。清除断点后将从头处理。' }}
           </div>
           <RealignReport v-if="job.kind==='realign' && job.result?.quality" :result="job.result" />
@@ -188,35 +378,24 @@ async function retry() {
             </div>
           </div>
           <QualitySummary :job="job" />
-          <dl class="kv">
-            <dt>ID</dt><dd class="mono small">{{ job.id }}</dd>
-            <dt>{{ t('jobs.stage') }}</dt><dd>{{ job.stage ?? '—' }}</dd>
-            <dt>{{ t('jobs.input') }}</dt><dd>{{ job.input_file_id ?? '—' }}</dd>
-            <dt>{{ t('jobs.output') }}</dt><dd>{{ job.result?.output_file_id ?? (job.output_redacted ? '•••' : '—') }}</dd>
-            <template v-if="job.kind === 'clinvar_annotate' && job.result?.bytes">
-              <dt>{{ t('jobs.written') }}</dt><dd class="num">{{ bytes(job.result.bytes) }}</dd>
-            </template>
-            <template v-else-if="job.kind.startsWith('clinvar_') || ['gene_import','gencode_update'].includes(job.kind)">
-              <dt>{{ locale === 'en' ? 'Processed' : '已处理' }}</dt><dd class="num">{{ bytes(job.bytes_written) }}</dd>
-            </template>
-            <template v-else>
-              <dt>{{ t('jobs.written') }}</dt><dd class="num">{{ bytes(job.result?.bytes ?? job.bytes_written) }}</dd>
-            </template>
-            <dt>{{ t('jobs.created') }}</dt><dd>{{ dateTime(job.created_at, locale) }}</dd>
-            <dt>{{ t('jobs.elapsed') }}</dt><dd class="num">{{ elapsed(job.started_at, job.finished_at) }}</dd>
-            <dt>{{ t('jobs.tools') }}</dt><dd class="small">{{ ['gene_import','gencode_update'].includes(job.kind) ? 'SQLite · GTF' : job.kind.startsWith('clinvar_') ? 'SQLite · ClinVar' : job.result?.tool_id || (job.kind==='vcf_liftover' ? 'Picard · BCFtools' : job.kind==='vcf_stats'||job.kind==='vcf_normalize'||job.kind==='vcf_filter' ? 'bcftools' : job.kind==='sha256' ? 'SHA-256' : 'samtools') }}
-              {{ ['gene_import','gencode_update'].includes(job.kind) ? job.result?.release : job.result?.tool_id ? (job.result.engine_version ?? job.result.minimap2 ?? job.result.bcftools) : job.kind.startsWith('vcf_') ? job.tool_versions?.bcftools?.version : job.tool_versions?.samtools?.version }}</dd>
-          </dl>
+          <JobMetadata :job="job" />
           <div v-if="job.error_message" class="notice err small"><b>{{ job.error_code }}</b>&nbsp;{{ job.error_message }}</div>
           <template v-if="job.command_summary">
             <b>{{ t('jobs.command') }}</b>
             <pre class="code">{{ job.command_summary }}</pre>
           </template>
-          <details v-if="job.result">
+          <details v-if="job.result && !isArchive(job) && !isFileCheck(job)">
             <summary>{{ t('jobs.result') }}</summary>
             <pre class="code">{{ JSON.stringify(job.result, null, 2) }}</pre>
           </details>
           <b>{{ t('jobs.timeline') }}</b>
+          <div v-if="extraError" class="notice warn" role="alert">
+            {{
+              en
+                ? 'Some timeline or report entries could not be loaded.'
+                : '部分任务记录或报告加载失败，请刷新。'
+            }}
+          </div>
           <ol class="tl">
             <li v-for="e in timeline" :key="e.id"><span class="faint small num">{{ dateTime(e.time, locale) }}</span> <span>{{ e.new_state ? t('jobs.state.' + e.new_state) : e.message_code.replace('stage:', '▸ ') }}</span></li>
           </ol>
@@ -229,10 +408,165 @@ async function retry() {
 </template>
 
 <style scoped>
-.split { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 16px; align-items: start; }
-.detail { position: sticky; top: 76px; max-height: calc(100vh - 100px); overflow: auto; }
-.code { background: var(--card-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; max-height: 260px; overflow: auto; }
-.log { max-height: 200px; }
-.tl { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
-@media (max-width: 1100px) { .split { grid-template-columns: minmax(0, 1fr); } .detail { position: static; max-height: none; } }
+.history {
+  padding: 0;
+  min-width: 0;
+  container-type: inline-size;
+}
+.page-head {
+  justify-content: space-between;
+}
+.filters {
+  flex-wrap: wrap;
+}
+.pager {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 12px;
+  flex-wrap: wrap;
+}
+.task-title {
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  background: none;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+  display: grid;
+  gap: 3px;
+  max-width: min(260px, 52vw);
+}
+.short-id {
+  font-size: 12px;
+  color: var(--primary);
+}
+.check-result p {
+  margin: 4px 0 0;
+}
+.check-digest code {
+  display: block;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.task-title .num,
+.short-id {
+  white-space: nowrap;
+}
+@container (width < 535px) {
+  .table,
+  .table tbody {
+    display: block;
+  }
+  .table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  .table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 9px;
+    padding: 12px;
+    border-top: 1px solid var(--border);
+    align-items: center;
+  }
+  .table tbody tr.selected {
+    background: var(--primary-soft);
+  }
+  .table tbody tr td {
+    border: 0;
+    padding: 0;
+    min-width: 0;
+  }
+  .table tbody td:nth-child(3) {
+    grid-row: 1;
+    grid-column: 2;
+  }
+  .table tbody td:nth-child(4) {
+    text-align: right;
+  }
+  .task-title {
+    max-width: 100%;
+    width: 100%;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .task-title .num {
+    white-space: normal;
+  }
+  .task-title strong {
+    white-space: normal;
+  }
+  .history :deep(.jp) {
+    min-width: 0;
+  }
+}
+.mobile {
+  display: none;
+}
+.history,
+.detail {
+  scroll-margin-top: 80px;
+}
+.history:focus-visible,
+.detail:focus-visible,
+.task-title:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+@media (max-width: 1100px) {
+  .mobile {
+    display: inline-flex;
+    margin: 8px;
+  }
+}
+.split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.detail {
+  position: sticky;
+  top: 76px;
+  max-height: calc(100vh - 100px);
+  overflow: auto;
+}
+.code {
+  background: var(--card-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+  max-height: 260px;
+  overflow: auto;
+}
+.log {
+  max-height: 200px;
+}
+.tl {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+@media (max-width: 1100px) {
+  .split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .detail {
+    position: static;
+    max-height: none;
+  }
+}
 </style>

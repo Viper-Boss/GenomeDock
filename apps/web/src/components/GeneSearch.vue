@@ -51,7 +51,7 @@ interface Hit {
   strand: string
   n: number
 }
-const props = defineProps<{ reference: string }>()
+const props = defineProps<{ reference: string; initialLibrary?: string }>()
 const id = defineModel<string>({ required: true })
 const emit = defineEmits<{ jump: [hit: Hit]; ready: [] }>()
 const { locale } = useI18n()
@@ -109,7 +109,10 @@ async function refresh(n: number) {
   if (n !== turn) return
   offer.value = edition
   libraries.value = list.filter((x) => x.reference_id === props.reference)
-  if (!library.value) id.value = libraries.value[0]?.id ?? ''
+  if (!library.value) {
+    const preferred = libraries.value.find((x) => x.id === props.initialLibrary)
+    id.value = preferred?.id ?? libraries.value[0]?.id ?? ''
+  }
 }
 watch(
   () => props.reference,

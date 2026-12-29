@@ -13,12 +13,16 @@
 //! * on failure or cancellation only this job's `.part` files are removed.
 
 pub(crate) mod checkpoint;
+mod delivery;
+mod reference_import;
 use crate::events::Event;
 use crate::settings::{PerformanceSettings, StorageSettings, KEY_PERFORMANCE, KEY_STORAGE};
+pub use crate::transform::reads::space::{archive_space, Request as ArchiveSpaceRequest, Snapshot as ArchiveSpace};
+use crate::transform::reads::{folder, verify};
 use crate::App;
 pub use checkpoint::discard;
 use genome_core::format::FileFormat;
-use genome_core::model::{FileRecord, Job, JobKind, JobState, ProgressKind, QuickcheckStatus, ValidationStatus};
+use genome_core::model::{FileRecord, Job, JobKind, JobState, ProgressKind, ValidationStatus};
 use genome_core::paths::{part_path, redact_path};
 use genome_core::{AppError, AppResult, ErrorCode};
 use genome_storage::jobs::{self as store, NewJob};
@@ -37,9 +41,187 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstrumentSelection {
+    // Only storage::jobs::input_path retains this path. It must not appear
+    // in a response, a live event, the archive or a diagnostic payload.
+    #[serde(skip_serializing, default)]
+    pub directory: String,
+    pub fingerprint: String,
+    pub confirmed: bool,
+}
+
+pub async fn preview_instrument(app: &App, directory: String) -> AppResult<Value> {
+    Ok(json!(folder::preview(app, PathBuf::from(directory)).await?))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackVerification {
+    pub source_job_id: String,
+    #[serde(skip_serializing, default)]
+    pub copy_path: Option<String>,
+}
+
+/// Verify extracted payloads against a previous ZIP job, or against an
+/// explicit receipt bound to a successful portable check on this machine.
+/// The folder stays in input_path. The receipt stays in the retry request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveredVerification {
+    pub source_job_id: String,
+    #[serde(skip_serializing, default)]
+    pub directory: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "verify::receipt::parse"
+    )]
+    pub receipt: Option<Value>,
+}
+
+/// A manually selected file and expected byte digests. The path lives
+/// only in input_path. The digests stay in the private retry request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortableVerification {
+    #[serde(skip_serializing, default)]
+    pub path: String,
+    pub sha256: String,
+    pub index_sha256: Option<String>,
+    pub reference_sha256: Option<String>,
+}
+
+fn public_error(job: &mut Job) {
+    // Never return engine output, free text or an arbitrary legacy code.
+    job.error_message = job.error_code.as_mut().map(|code| {
+        let known = [
+            ErrorCode::DiskSpaceLow,
+            ErrorCode::PathForbidden,
+            ErrorCode::FormatUnsupported,
+            ErrorCode::EngineNotFound,
+            ErrorCode::EngineFailed,
+            ErrorCode::ChecksumFailed,
+            ErrorCode::JobInterrupted,
+            ErrorCode::OutputExists,
+            ErrorCode::NotFound,
+            ErrorCode::InvalidInput,
+            ErrorCode::Conflict,
+            ErrorCode::InUse,
+        ]
+        .into_iter()
+        .find(|known| known.as_str() == code)
+        .unwrap_or(ErrorCode::Internal);
+        *code = known.as_str().to_owned();
+        let error = AppError::new(known);
+        format!("{} / {}", error.message_zh, error.message_en)
+    });
+}
+
+/// Job snapshots are shared by the dashboard, job list and SSE.
+/// The retry record stays in the database. Fetch locations on demand.
+pub fn public_job(job: &mut Job) {
+    if matches!(job.kind, JobKind::Sha256 | JobKind::Quickcheck) {
+        delivery::public_check(job);
+        return;
+    }
+    if job.kind == JobKind::ReferenceImport {
+        // Neither basename redaction nor stripping the top-level source path
+        // is enough: old jobs include names in titles, requests and results.
+        job.title = "导入参考基因组 / Import reference".into();
+        job.input_file_id = None;
+        job.input_redacted = None;
+        job.output_path = None;
+        job.output_redacted = None;
+        job.command_summary = None;
+        job.tool_versions = Value::Null;
+        let id = job.params["reference_id"].as_str().filter(|s| {
+            (1..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        });
+        job.params = json!({ "reference_id": id });
+        job.stage = job.stage.take().filter(|stage| {
+            matches!(
+                stage.as_str(),
+                "decompressing" | "verifying_checksum" | "faidx" | "computing_md5" | "publishing" | "done"
+            )
+        });
+        job.result = job.result.take().map(|r| {
+            let checksum = &r["checksum"];
+            let verified = match checksum["algo"].as_str() {
+                Some(algo @ ("md5" | "sha256")) if checksum["verified"] == true => {
+                    json!({"algo": algo, "verified": true})
+                }
+                _ => Value::Null,
+            };
+            json!({
+                "sequences": r["sequences"].as_u64(),
+                "total_length": r["total_length"].as_u64(),
+                "checksum": verified
+            })
+        });
+        public_error(job);
+        return;
+    }
+    if job.kind.is_pack_task() {
+        job.output_path = None;
+        job.input_redacted = None;
+        job.output_redacted = None;
+        job.command_summary = None;
+        if job.kind == JobKind::PackVerify && job.params["recovered"] == true {
+            let from_receipt = job.params["from_receipt"] == true;
+            job.params = json!({
+                "recovered": true, "source_job_id": job.params["source_job_id"],
+                "source_kind": job.params["source_kind"],
+            });
+            if from_receipt {
+                job.params["from_receipt"] = json!(true);
+            }
+            return;
+        }
+        if job.kind == JobKind::PackVerify && job.params["portable"] == true {
+            job.params = json!({"portable": true});
+            return;
+        }
+        if let Some(map) = job.params.as_object_mut() {
+            map.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "source_job_id"
+                        | "copy"
+                        | "threads"
+                        | "create_index"
+                        | "quickcheck_after"
+                        | "estimated_output_bytes"
+                        | "file_id"
+                        | "second_file_id"
+                        | "reference_id"
+                        | "target_reference_id"
+                )
+            });
+        }
+    }
+}
+
+pub async fn archive_path(app: &App, id: &str) -> AppResult<String> {
+    verify::archive_path(app, id).await
+}
+
+pub async fn archive_inspection(app: &App, id: &str) -> AppResult<Value> {
+    crate::transform::reads::review::inspect(app, id).await
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CreateJobRequest {
     pub kind: JobKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instrument: Option<InstrumentSelection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification: Option<PackVerification>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub portable: Option<PortableVerification>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovered: Option<RecoveredVerification>,
     pub file_id: Option<String>,
     pub reference_id: Option<String>,
     pub output_dir: Option<String>,
@@ -65,7 +247,7 @@ pub struct CreateJobRequest {
     pub vcf_options: Option<genome_tools::bcftools::VcfOptions>,
     /// Internal: plugin tool / package id for `ToolRun` and `ToolInstall`.
     pub tool_id: Option<String>,
-    /// Internal: secondary input file id (e.g. R2 FASTQ or BED).
+    /// Optional R2 for raw read jobs, or the second input for a plugin.
     pub second_file_id: Option<String>,
     /// Internal: validated JSON parameters for `ToolRun`.
     pub tool_params: Option<Value>,
@@ -82,6 +264,10 @@ impl Default for CreateJobRequest {
     fn default() -> Self {
         Self {
             kind: JobKind::Quickcheck,
+            instrument: None,
+            verification: None,
+            portable: None,
+            recovered: None,
             file_id: None,
             reference_id: None,
             output_dir: None,
@@ -178,7 +364,7 @@ impl ConcurrencyLimit {
 }
 
 pub struct JobRuntime {
-    cancels: Mutex<HashMap<String, CancellationToken>>,
+    cancels: Arc<Mutex<HashMap<String, CancellationToken>>>,
     realign: tokio::sync::Mutex<()>,
     cpu: Arc<ConcurrencyLimit>,
     io: Arc<ConcurrencyLimit>,
@@ -188,7 +374,7 @@ pub struct JobRuntime {
 impl JobRuntime {
     pub fn new(cpu_jobs: u32, io_jobs: u32) -> Self {
         Self {
-            cancels: Mutex::new(HashMap::new()),
+            cancels: Arc::new(Mutex::new(HashMap::new())),
             realign: tokio::sync::Mutex::new(()),
             cpu: ConcurrencyLimit::new(cpu_jobs.clamp(1, 16) as usize),
             io: ConcurrencyLimit::new(io_jobs.clamp(1, 16) as usize),
@@ -242,6 +428,8 @@ fn stem_of(name: &str) -> String {
         ".vcf.gz",
         ".fastq.gz",
         ".fq.gz",
+        ".fastq",
+        ".fq",
         ".fa.gz",
         ".fasta.gz",
         ".cram",
@@ -257,17 +445,26 @@ fn stem_of(name: &str) -> String {
     name.to_string()
 }
 
-async fn file_of(app: &App, req: &CreateJobRequest) -> AppResult<FileRecord> {
+async fn file_of(app: &App, req: &CreateJobRequest, params: &mut Value) -> AppResult<FileRecord> {
     let id = req
         .file_id
         .as_deref()
         .ok_or_else(|| AppError::invalid("请选择输入文件", "Please choose an input file"))?;
     let f = crate::files::get(app, id).await?;
-    if !f.exists {
-        return Err(AppError::new(ErrorCode::NotFound)
-            .with_messages("输入文件已不存在或无法访问", "The input file no longer exists"));
+    let input = crate::files::registered_path(app, Path::new(&f.path))?;
+    if req.kind == JobKind::Quickcheck {
+        crate::genome::local_hts_path(&input)?;
     }
-    std::fs::File::open(&f.path).map_err(AppError::from)?;
+    let file = std::fs::File::open(input)?;
+    if matches!(req.kind, JobKind::Sha256 | JobKind::Quickcheck) {
+        let meta = file.metadata()?;
+        if !f.exists || meta.len() != f.byte_size || crate::files::mtime(&meta) != f.mtime {
+            return Err(crate::files::registration_changed());
+        }
+        params["source_version"] = json!(delivery::version(&file, &meta)?);
+        params["source_bytes"] = json!(f.byte_size);
+        params["source_mtime"] = json!(f.mtime);
+    }
     Ok(f)
 }
 
@@ -324,25 +521,26 @@ async fn checked_reference(
     Ok((rid, r.fasta_path))
 }
 
+pub(crate) fn output_directory(requested: Option<&str>, storage: &StorageSettings, first: &Path) -> PathBuf {
+    requested
+        .filter(|d| !d.trim().is_empty())
+        .or_else(|| (!storage.output_dir.is_empty()).then_some(storage.output_dir.as_str()))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| first.parent().unwrap_or(Path::new("")).to_owned())
+}
+
 async fn output_target(app: &App, f: &FileRecord, req: &CreateJobRequest, default_name: String) -> AppResult<PathBuf> {
     let storage: StorageSettings = app.get_setting(KEY_STORAGE).await?;
-    let dir = req
-        .output_dir
-        .clone()
-        .filter(|d| !d.trim().is_empty())
-        .or_else(|| (!storage.output_dir.is_empty()).then(|| storage.output_dir.clone()))
-        .unwrap_or_else(|| {
-            Path::new(&f.path)
-                .parent()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_default()
-        });
+    let dir = output_directory(req.output_dir.as_deref(), &storage, Path::new(&f.path));
     let name = req
         .output_name
         .clone()
         .filter(|n| !n.trim().is_empty())
         .unwrap_or(default_name);
-    let out = app.policy.check_new_file(&Path::new(&dir).join(name.trim()))?;
+    if matches!(req.kind, JobKind::ReadsZip | JobKind::ReadsCram) {
+        crate::transform::reads::archive_output_directory(app, &dir)?;
+    }
+    let out = app.policy.check_new_file(&dir.join(name.trim()))?;
     if out.exists() {
         return Err(AppError::new(ErrorCode::OutputExists).with_detail(redact_path(&out)));
     }
@@ -405,6 +603,40 @@ pub(crate) async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned
         "quickcheck_after": quickcheck_after,
     });
 
+    if req.kind == JobKind::PackVerify {
+        let selected = verify::prepare(app, req, &mut params).await?;
+        return Ok(Planned {
+            title: kind_title(req.kind).into(),
+            input_file_id: None,
+            input_path: Some(selected.to_string_lossy().into_owned()),
+            output_path: None,
+            progress_kind: ProgressKind::Exact,
+            params,
+        });
+    }
+    if req.verification.is_some() || req.portable.is_some() || req.recovered.is_some() {
+        return Err(AppError::invalid(
+            "请单独提交归档复查",
+            "Submit verification as a separate job.",
+        ));
+    }
+    if req.kind == JobKind::InstrumentZip {
+        let (input, out) = folder::prepare(app, req, &mut params).await?;
+        return Ok(Planned {
+            title: kind_title(req.kind).into(),
+            input_file_id: None,
+            input_path: Some(input.to_string_lossy().into_owned()),
+            output_path: Some(out.to_string_lossy().into_owned()),
+            progress_kind: ProgressKind::Unsupported,
+            params,
+        });
+    }
+    if req.instrument.is_some() {
+        return Err(AppError::invalid(
+            "仪器目录仅用于原样归档",
+            "Instrument folders are archive-only.",
+        ));
+    }
     if req.kind == JobKind::ClinvarUpdate {
         let _permit = app.online().await?;
         let assembly = req.clinvar_assembly.as_deref().unwrap_or_default();
@@ -536,13 +768,15 @@ pub(crate) async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned
             .ok_or_else(|| AppError::invalid("缺少源文件", "Missing source"))?;
         let src_path = app.policy.check_existing(Path::new(&src))?;
         let src = src_path.to_string_lossy().to_string();
-        let src_size = std::fs::metadata(&src_path)?.len();
+        let stamp = reference_import::Source::open(app, &src_path)?;
+        let src_size = stamp.size();
         if src != r.fasta_path {
             // decompression target in the references directory
             check_space(app, &app.cfg.references_dir(), src_size.saturating_mul(4)).await?;
         }
         params["reference_id"] = json!(rid);
         params["source_path"] = json!(src);
+        params["source_version"] = json!(stamp.version());
         params["fasta_path"] = json!(r.fasta_path);
         params["checksum_algo"] = json!(req.checksum_algo);
         params["checksum_expected"] = json!(req.checksum_expected);
@@ -556,7 +790,7 @@ pub(crate) async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned
         });
     }
 
-    let f = file_of(app, req).await?;
+    let f = file_of(app, req, &mut params).await?;
     let stem = stem_of(&f.display_name);
     let mut progress_kind = ProgressKind::Estimated;
     let mut output: Option<PathBuf> = None;
@@ -596,6 +830,21 @@ pub(crate) async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned
             }
             // (indexing CRAM reads container boundaries only; no reference needed)
             output = Some(idx);
+        }
+        JobKind::ReadsZip | JobKind::ReadsCram => {
+            let ext = if req.kind == JobKind::ReadsZip { "zip" } else { "cram" };
+            let name = format!("{stem}.reads.{ext}");
+            genome_core::paths::validate_file_name(
+                req.output_name
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&name),
+            )?;
+            let out = output_target(app, &f, req, name).await?;
+            let needed = crate::transform::reads::prepare(app, req, &f, &out, &mut params).await?;
+            params["estimated_output_bytes"] = json!(needed);
+            output = Some(out);
+            progress_kind = ProgressKind::Unsupported;
         }
         JobKind::Realign => {
             require_format(&f, &[Bam, Cram])?;
@@ -768,6 +1017,8 @@ pub(crate) async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned
         | JobKind::GeneImport
         | JobKind::ClinvarImport
         | JobKind::Extract
+        | JobKind::PackVerify
+        | JobKind::InstrumentZip
         | JobKind::ReferenceImport
         | JobKind::ToolRun
         | JobKind::ToolInstall => {
@@ -803,15 +1054,26 @@ pub(crate) async fn plan(app: &App, req: &CreateJobRequest) -> AppResult<Planned
     }
     if let Some(out) = &output {
         if req.kind.produces_output() {
-            let needed = estimate_output(req.kind, &f).saturating_add(params["staging_bytes"].as_u64().unwrap_or(0));
-            check_space(app, out.parent().unwrap_or(Path::new(".")), needed).await?;
+            let needed = params["estimated_output_bytes"].as_u64().unwrap_or_else(|| {
+                estimate_output(req.kind, &f).saturating_add(params["staging_bytes"].as_u64().unwrap_or(0))
+            });
+            let dir = out.parent().unwrap_or(Path::new("."));
+            if matches!(req.kind, JobKind::ReadsZip | JobKind::ReadsCram) {
+                crate::transform::reads::space::check_budget(app, dir, needed).await?;
+            } else {
+                check_space(app, dir, needed).await?;
+            }
             params["estimated_output_bytes"] = json!(needed);
         }
     }
     params["file_id"] = json!(f.id);
     params["input_format"] = json!(f.format.as_str());
     Ok(Planned {
-        title: format!("{} · {}", kind_title(req.kind), f.display_name),
+        title: if req.kind.is_archive_job() || matches!(req.kind, JobKind::Sha256 | JobKind::Quickcheck) {
+            kind_title(req.kind).to_owned()
+        } else {
+            format!("{} · {}", kind_title(req.kind), f.display_name)
+        },
         input_file_id: Some(f.id.clone()),
         input_path: Some(f.path.clone()),
         output_path: output.map(|p| p.to_string_lossy().to_string()),
@@ -826,6 +1088,10 @@ pub fn kind_title(k: JobKind) -> &'static str {
         JobKind::Index => "创建索引 Index",
         JobKind::Faidx => "FASTA 索引 faidx",
         JobKind::Realign => "跨参考重新比对 / Realign reads",
+        JobKind::PackVerify => "归档复查 / Verify backup",
+        JobKind::InstrumentZip => "仪器文件归档 / Instrument → ZIP",
+        JobKind::ReadsZip => "原始读段归档 / FASTQ → ZIP",
+        JobKind::ReadsCram => "参考压缩 / FASTQ → CRAM",
         JobKind::CramToBam => "CRAM → BAM",
         JobKind::BamToCram => "BAM → CRAM",
         JobKind::ToFastq => "提取 FASTQ",
@@ -855,7 +1121,12 @@ pub fn kind_title(k: JobKind) -> &'static str {
 // --------------------------------------------------------------- public API
 
 pub async fn create(app: &Arc<App>, req: CreateJobRequest) -> AppResult<Job> {
-    let p = plan(app, &req).await?;
+    let p = plan(app, &req).await.map_err(|mut e| {
+        if req.kind.is_pack_task() || matches!(req.kind, JobKind::Quickcheck | JobKind::Sha256) {
+            e.detail = None;
+        }
+        e
+    })?;
     let new = NewJob {
         kind: req.kind,
         title: p.title,
@@ -866,21 +1137,46 @@ pub async fn create(app: &Arc<App>, req: CreateJobRequest) -> AppResult<Job> {
         progress_kind: p.progress_kind,
         client_request_id: req.client_request_id.clone(),
     };
-    let (job, created) = app.db.call(move |c| store::insert(c, &new)).await?;
-    if !created {
-        return Ok(job);
-    }
-    let id = job.id.clone();
-    let job = app
-        .db
+    enqueue(app, new).await
+}
+
+async fn enqueue(app: &Arc<App>, new: NewJob) -> AppResult<Job> {
+    let owner = Arc::clone(app);
+    // Db::call runs on a Tokio blocking worker. Once the write starts it
+    // outlives a disconnected HTTP request. Dispatch on that same worker
+    // immediately after commit, without an await or a second DB lock.
+    app.db
         .call(move |c| {
-            store::transition(c, &id, JobState::Validating, "validated", None)?;
-            store::transition(c, &id, JobState::Queued, "queued", None)
+            if new.kind == JobKind::ReferenceImport {
+                reference_import::check_available(c, &new)?;
+            }
+            let (job, created) = store::enqueue(c, &new)?;
+            // The storage idempotency key is shared by all job kinds.
+            // Reuse a verification only for the same selected path and digests.
+            if !created
+                && (job.params["portable"] == true
+                    || new.params["portable"] == true
+                    || job.params["recovered"] == true
+                    || new.params["recovered"] == true)
+                && (job.kind != new.kind
+                    || job.params["reference_id"] != new.params["reference_id"]
+                    || job.params["request"] != new.params["request"]
+                    || job.params["source_job_id"] != new.params["source_job_id"]
+                    || job.params["source_kind"] != new.params["source_kind"]
+                    || job.params["from_receipt"] != new.params["from_receipt"]
+                    || job.params["recovered"] != new.params["recovered"]
+                    || job.params["portable"] != new.params["portable"]
+                    || store::input_path(c, &job.id)? != new.input_path)
+            {
+                return Err(AppError::new(ErrorCode::Conflict));
+            }
+            if created {
+                owner.emit(Event::JobUpdated(job.clone()));
+                spawn_run(owner, job.id.clone());
+            }
+            Ok(job)
         })
-        .await?;
-    app.emit(Event::JobUpdated(job.clone()));
-    spawn_run(app.clone(), job.id.clone());
-    Ok(job)
+        .await
 }
 
 pub async fn get(app: &App, id: &str) -> AppResult<Job> {
@@ -891,17 +1187,65 @@ pub async fn get(app: &App, id: &str) -> AppResult<Job> {
         .ok_or_else(AppError::not_found)
 }
 
-pub async fn cancel(app: &App, id: &str) -> AppResult<Job> {
-    let job = get(app, id).await?;
-    if job.state.is_terminal() {
-        return Err(AppError::new(ErrorCode::Conflict).with_messages("任务已结束", "The job has already finished"));
+/// Reconcile a lost submission response without re-planning or starting work.
+/// Match the web requestId() format: base36 milliseconds, random suffix,
+/// decimal counter. Math.random() can produce zero (an empty suffix).
+pub async fn lookup_reads_zip(app: &App, key: &str) -> AppResult<Job> {
+    let invalid = || AppError::new(ErrorCode::InvalidInput);
+    let base36 = |s: &str| s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    if key.is_empty() || key.len() > 37 {
+        return Err(invalid());
     }
+    let (time, tail) = key.split_once('-').ok_or_else(invalid)?;
+    let (random, counter) = tail.split_once('-').ok_or_else(invalid)?;
+    if !(1..=11).contains(&time.len())
+        || !base36(time)
+        || random.len() > 8
+        || !base36(random)
+        || !(1..=16).contains(&counter.len())
+        || counter.starts_with('0')
+        || !counter.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(invalid());
+    }
+    let key = key.to_owned();
+    app.db
+        .call(move |db| store::by_request_id(db, &key))
+        .await?
+        .filter(|job| job.kind == JobKind::ReadsZip)
+        .ok_or_else(AppError::not_found)
+}
+
+pub async fn cancel(app: &App, id: &str) -> AppResult<Job> {
     let jid = id.to_string();
-    let job = app
-        .db
-        .call(move |c| store::transition(c, &jid, JobState::CancelRequested, "cancel_requested", None))
-        .await?;
-    app.jobs.token(id).cancel();
+    let signals = app.jobs.cancels.clone();
+    let job =
+        app.db
+            .call(move |c| {
+                let updated = job_write(c, &jid, |c, job| {
+                    if job.state.is_terminal() {
+                        return Err(AppError::new(ErrorCode::Conflict)
+                            .with_messages("任务已结束", "The job has already finished"));
+                    }
+                    if (job.kind.is_archive_job() || job.kind == JobKind::ReferenceImport)
+                        && job.stage.as_deref() == Some("publishing")
+                    {
+                        return Err(AppError::new(ErrorCode::Conflict).with_messages(
+                            "正在保存已核验的输出，无法取消",
+                            "Committing verified output. Cancellation is closed.",
+                        ));
+                    }
+                    store::transition(c, &jid, JobState::CancelRequested, "cancel_requested", None)
+                })?;
+                // Do not lose the signal if the caller disconnects after the write.
+                // A worker not yet dispatched will see the committed state instead.
+                let token = signals.lock().unwrap_or_else(|e| e.into_inner()).get(&jid).cloned();
+                if let Some(token) = token {
+                    token.cancel();
+                }
+                Ok(updated)
+            })
+            .await?;
     app.emit(Event::JobUpdated(job.clone()));
     Ok(job)
 }
@@ -918,7 +1262,34 @@ pub async fn retry(app: &Arc<App>, id: &str) -> AppResult<Job> {
             "Only failed, cancelled or interrupted jobs can be retried",
         ));
     }
-    let mut req: CreateJobRequest = serde_json::from_value(job.params["request"].clone()).unwrap_or_default();
+    let saved = serde_json::from_value::<CreateJobRequest>(job.params["request"].clone());
+    let mut req = if matches!(job.kind, JobKind::Sha256 | JobKind::Quickcheck) {
+        let req = saved.map_err(|_| AppError::new(ErrorCode::InvalidInput))?;
+        if req.kind != job.kind || req.file_id.is_none() || req.file_id != job.input_file_id {
+            return Err(AppError::new(ErrorCode::Conflict));
+        }
+        req
+    } else if job.kind == JobKind::PackVerify {
+        let req = saved.map_err(|_| AppError::new(ErrorCode::InvalidInput))?;
+        verify::check_recovered_request(&job, &req)?;
+        req
+    } else {
+        saved.unwrap_or_default()
+    };
+    if job.kind == JobKind::PackVerify && job.params["recovered"] == true {
+        req.recovered.as_mut().ok_or_else(AppError::not_found)?.directory = folder::source(app, id).await?;
+    }
+    if job.kind == JobKind::PackVerify && job.params["portable"] == true {
+        req.portable.as_mut().ok_or_else(AppError::not_found)?.path = folder::source(app, id).await?;
+    }
+    if job.kind == JobKind::PackVerify && job.params["copy"] == true {
+        let requested = req.verification.as_mut().ok_or_else(AppError::not_found)?;
+        requested.copy_path = Some(folder::source(app, id).await?);
+    }
+    if job.kind == JobKind::InstrumentZip {
+        let instrument = req.instrument.as_mut().ok_or_else(AppError::not_found)?;
+        instrument.directory = folder::source(app, id).await?;
+    }
     req.client_request_id = None;
     req.checkpoint_id = job.params["checkpoint_id"].as_str().map(String::from);
     if req.checkpoint_id.is_some() {
@@ -931,10 +1302,6 @@ pub async fn retry(app: &Arc<App>, id: &str) -> AppResult<Job> {
         req.source_path = job.params["source_path"].as_str().map(String::from);
         req.checksum_algo = job.params["checksum_algo"].as_str().map(String::from);
         req.checksum_expected = job.params["checksum_expected"].as_str().map(String::from);
-        let rid = req.reference_id.clone().unwrap_or_default();
-        app.db
-            .call(move |c| genome_storage::references::set_status(c, &rid, ValidationStatus::Pending))
-            .await?;
     }
     create(app, req).await
 }
@@ -946,18 +1313,21 @@ pub async fn recover(app: &Arc<App>) -> AppResult<()> {
         let res = app
             .db
             .call(move |c| {
-                let j = store::get(c, &jid)?.ok_or_else(AppError::not_found)?;
-                if j.state == JobState::Created {
-                    store::transition(c, &jid, JobState::Validating, "requeued", None)?;
-                }
-                let j = store::get(c, &jid)?.ok_or_else(AppError::not_found)?;
-                if j.state != JobState::Queued {
+                job_write(c, &jid, |c, j| {
+                    match j.state {
+                        JobState::Created => {
+                            store::transition(c, &jid, JobState::Validating, "requeued", None)?;
+                        }
+                        JobState::WaitingReference | JobState::WaitingSpace | JobState::Validating => {}
+                        JobState::Queued | JobState::CancelRequested | JobState::Cancelling => return Ok(true),
+                        _ => return Ok(false),
+                    }
                     store::transition(c, &jid, JobState::Queued, "requeued", None)?;
-                }
-                Ok(())
+                    Ok(true)
+                })
             })
-            .await;
-        if res.is_ok() {
+            .await?;
+        if res {
             spawn_run(app.clone(), id);
         }
     }
@@ -1118,6 +1488,17 @@ impl Ctx {
         progress_input: Option<PathBuf>,
         watch: Vec<PathBuf>,
     ) -> FResult<RunOutput> {
+        self.run_tools_stream(cmds, stage, progress_input, watch, None).await
+    }
+
+    pub(crate) async fn run_tools_stream(
+        &self,
+        cmds: Vec<ToolCommand>,
+        stage: &str,
+        progress_input: Option<PathBuf>,
+        watch: Vec<PathBuf>,
+        sink: Option<Box<dyn genome_tools::runner::StdoutSink>>,
+    ) -> FResult<RunOutput> {
         let summary = pipeline_summary(&cmds);
         {
             let joined = {
@@ -1199,10 +1580,16 @@ impl Ctx {
                 }
             })
         };
-        let res = genome_tools::run(cmds, self.cancel.clone(), redact, move |p| {
-            app.monitor.register_job(&job_id, p.clone());
-            *pids2.lock().unwrap_or_else(|x| x.into_inner()) = p;
-        })
+        let res = genome_tools::runner::run_with_stdout(
+            cmds,
+            self.cancel.clone(),
+            redact,
+            move |p| {
+                app.monitor.register_job(&job_id, p.clone());
+                *pids2.lock().unwrap_or_else(|x| x.into_inner()) = p;
+            },
+            sink,
+        )
         .await;
         ticker_stop.cancel();
         let _ = ticker.await;
@@ -1218,9 +1605,35 @@ impl Ctx {
                 }
             }
             Err(RunError::Cancelled { .. }) => Err(Fail::Cancelled),
+            Err(RunError::InvalidOutput) => Err(Fail::Error(AppError::new(ErrorCode::ChecksumFailed))),
             Err(e) => Err(Fail::Error(
                 AppError::new(ErrorCode::EngineFailed).with_detail(e.to_string()),
             )),
+        }
+    }
+
+    // Check and close cancellation under the same database lock used by
+    // cancel(). A cancelled job must never publish new files afterwards.
+    pub(crate) async fn begin_publish(&self) -> FResult<()> {
+        self.check_cancel()?;
+        let id = self.job.id.clone();
+        let claimed = self
+            .app
+            .db
+            .call(move |c| {
+                let j = store::get(c, &id)?.ok_or_else(AppError::not_found)?;
+                if j.state != JobState::Verifying {
+                    return Ok(None);
+                }
+                store::update_progress(c, &id, Some("publishing"), ProgressKind::Unsupported, None, None)?;
+                store::get(c, &id)
+            })
+            .await?;
+        if let Some(job) = claimed {
+            self.app.emit(Event::JobUpdated(job));
+            Ok(())
+        } else {
+            Err(Fail::Cancelled)
         }
     }
 
@@ -1249,16 +1662,105 @@ pub(crate) fn finalize(part: &Path, final_path: &Path) -> AppResult<()> {
         })
 }
 
+/// Keep the original handles alive until the full set is published. Never
+/// deliberately unlink another writer's replacement on a later conflict.
+fn rollback_output(path: &Path, original: &same_file::Handle) {
+    let Ok(entry) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if entry.is_file() && same_file::Handle::from_path(path).is_ok_and(|current| current == *original) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 pub(crate) fn publish_batch(files: &[(&Path, &Path)]) -> AppResult<()> {
+    let originals = files
+        .iter()
+        .map(|(part, _)| same_file::Handle::from_path(part))
+        .collect::<std::io::Result<Vec<_>>>()?;
     for (i, (part, dest)) in files.iter().enumerate() {
         if let Err(err) = finalize(part, dest) {
-            for (_, published) in &files[..i] {
-                let _ = std::fs::remove_file(published);
+            for ((_, published), handle) in files[..i].iter().zip(&originals) {
+                rollback_output(published, handle);
             }
             return Err(err);
         }
     }
     Ok(())
+}
+
+// A database connection's mutex is local to this process. Reserve the SQLite
+// writer before reading the state so another connection cannot cancel between
+// that read and the event. No filesystem work belongs inside this closure.
+fn job_write<T>(
+    conn: &mut rusqlite::Connection,
+    id: &str,
+    update: impl FnOnce(&rusqlite::Connection, Job) -> AppResult<T>,
+) -> AppResult<T> {
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(AppError::internal)?;
+    let job = store::get(&tx, id)?.ok_or_else(AppError::not_found)?;
+    let result = update(&tx, job)?;
+    tx.commit().map_err(AppError::internal)?;
+    Ok(result)
+}
+
+/// Only the worker that claims a queued row may execute it. A duplicate
+/// dispatch must not remove the token of an already running worker.
+fn claim_run(conn: &mut rusqlite::Connection, id: &str, skipped: bool) -> AppResult<Option<Job>> {
+    job_write(conn, id, |c, pending| {
+        if pending.state.is_terminal() {
+            return Ok(Some(pending));
+        }
+        let cancelling = matches!(pending.state, JobState::CancelRequested | JobState::Cancelling);
+        if pending.state != JobState::Queued && (!cancelling || pending.started_at.is_some()) {
+            return Ok(None);
+        }
+        if skipped || cancelling {
+            if !cancelling {
+                store::transition(c, id, JobState::CancelRequested, "cancel_requested", None)?;
+            }
+            if pending.kind == JobKind::ReferenceImport {
+                reference_import::mark_failed(c, &pending)?;
+            }
+            store::transition(c, id, JobState::Cancelled, "cancelled_before_start", None).map(Some)
+        } else {
+            store::transition(c, id, JobState::Running, "started", None).map(Some)
+        }
+    })
+}
+
+fn finish_unsuccessful(conn: &mut rusqlite::Connection, id: &str, failure: Fail) -> AppResult<Job> {
+    job_write(conn, id, |c, job| {
+        if job.state.is_terminal() {
+            return Ok(job);
+        }
+        let cancelling = matches!(job.state, JobState::CancelRequested | JobState::Cancelling);
+        if let Fail::Error(e) = failure {
+            // A committed cancellation takes precedence over a late read
+            // error even if the cancellation signal has not reached us.
+            if !cancelling
+                || !(job.kind.is_pack_task()
+                    || matches!(
+                        job.kind,
+                        JobKind::ReferenceImport | JobKind::Sha256 | JobKind::Quickcheck
+                    ))
+            {
+                let code = e.code.as_str();
+                let msg = format!("{} / {}", e.message_zh, e.message_en);
+                store::set_error(c, id, code, &msg)?;
+                return store::transition(c, id, JobState::Failed, "failed", Some(json!({"code": code})));
+            }
+        }
+        if !cancelling {
+            store::transition(c, id, JobState::CancelRequested, "cancel_requested", None)?;
+        }
+        if job.state != JobState::Cancelling {
+            store::transition(c, id, JobState::Cancelling, "cleaning_up", None)?;
+        }
+        store::transition(c, id, JobState::Cancelled, "cancelled", None)
+    })
 }
 
 fn spawn_run(app: Arc<App>, id: String) {
@@ -1272,9 +1774,12 @@ fn spawn_run(app: Arc<App>, id: String) {
 async fn run(app: Arc<App>, id: String) -> AppResult<()> {
     let token = app.jobs.token(&id);
     let job = get(&app, &id).await?;
+    if matches!(job.state, JobState::CancelRequested | JobState::Cancelling) {
+        token.cancel();
+    }
     // Queue large reference indexes before taking a CPU slot. Waiting jobs
     // stay cancellable and do not consume other conversions' slots.
-    let realign = if job.kind == JobKind::Realign {
+    let realign = if matches!(job.kind, JobKind::Realign | JobKind::ReadsCram) {
         tokio::select! {
             guard=app.jobs.realign.lock()=>Some(guard),
             _=token.cancelled()=>None,
@@ -1291,25 +1796,22 @@ async fn run(app: Arc<App>, id: String) -> AppResult<()> {
         p = sem.acquire() => Some(p),
         _ = token.cancelled() => None,
     };
-    let job = get(&app, &id).await?;
-    if permit.is_none() || matches!(job.state, JobState::CancelRequested | JobState::Cancelling) {
-        let jid = id.clone();
-        if let Ok(j) = app
-            .db
-            .call(move |c| store::transition(c, &jid, JobState::Cancelled, "cancelled_before_start", None))
-            .await
-        {
-            app.emit(Event::JobUpdated(j));
+    // The queue check and start transition must share the database lock.
+    // A cancellation while waiting for the CPU/index slot must not strand a
+    // job in cancel_requested or start work after a user cancelled.
+    let jid = id.clone();
+    let skipped = permit.is_none() || token.is_cancelled();
+    let Some(job) = app.db.call(move |c| claim_run(c, &jid, skipped)).await? else {
+        return Ok(());
+    };
+    app.emit(Event::JobUpdated(job.clone()));
+    if job.state != JobState::Running {
+        if job.kind == JobKind::ReferenceImport {
+            app.emit(Event::ReferencesChanged);
         }
         app.jobs.forget(&id);
         return Ok(());
     }
-    let jid = id.clone();
-    let job = app
-        .db
-        .call(move |c| store::transition(c, &jid, JobState::Running, "started", None))
-        .await?;
-    app.emit(Event::JobUpdated(job.clone()));
     app.jobs.running.fetch_add(1, Ordering::Relaxed);
 
     let ctx = Ctx {
@@ -1321,6 +1823,11 @@ async fn run(app: Arc<App>, id: String) -> AppResult<()> {
         commands: Mutex::new(vec![]),
     };
     let result = execute(&ctx).await;
+    let result = if ctx.job.kind.is_pack_task() && result.is_err() && ctx.cancel.is_cancelled() {
+        Err(Fail::Cancelled)
+    } else {
+        result
+    };
     app.jobs.running.fetch_sub(1, Ordering::Relaxed);
     drop(permit);
     drop(realign);
@@ -1337,6 +1844,27 @@ async fn run(app: Arc<App>, id: String) -> AppResult<()> {
         }
     }
     let jid = id.clone();
+    let checking = matches!(ctx.job.kind, JobKind::Sha256 | JobKind::Quickcheck);
+    // Successful checks publish their file status and job outcome together.
+    // On a failed commit, reuse the normal failure handling below.
+    let result = match result {
+        Ok(value) if checking => {
+            let key = id.clone();
+            match app.db.call(move |c| store::complete_check(c, &key, &value)).await {
+                Ok(done) => {
+                    if done.state == JobState::Completed {
+                        app.emit(Event::FilesChanged);
+                    }
+                    app.emit(Event::JobUpdated(done));
+                    app.jobs.forget(&id);
+                    return Ok(());
+                }
+                Err(e) if e.code == ErrorCode::Conflict => Err(Fail::Error(crate::files::registration_changed())),
+                Err(e) => Err(Fail::Error(e)),
+            }
+        }
+        other => other,
+    };
     let final_job = match result {
         Ok(res) => {
             app.db
@@ -1353,29 +1881,11 @@ async fn run(app: Arc<App>, id: String) -> AppResult<()> {
                 })
                 .await?
         }
-        Err(Fail::Cancelled) => {
-            app.db
-                .call(move |c| {
-                    let j = store::get(c, &jid)?.ok_or_else(AppError::not_found)?;
-                    if j.state != JobState::CancelRequested {
-                        store::transition(c, &jid, JobState::CancelRequested, "cancel_requested", None)?;
-                    }
-                    store::transition(c, &jid, JobState::Cancelling, "cleaning_up", None)?;
-                    store::transition(c, &jid, JobState::Cancelled, "cancelled", None)
-                })
-                .await?
-        }
-        Err(Fail::Error(e)) => {
-            let code = e.code.as_str().to_string();
-            let msg = format!("{} / {}", e.message_zh, e.message_en);
-            app.db
-                .call(move |c| {
-                    store::set_error(c, &jid, &code, &msg)?;
-                    store::transition(c, &jid, JobState::Failed, "failed", Some(json!({"code": code})))
-                })
-                .await?
-        }
+        Err(failure) => app.db.call(move |c| finish_unsuccessful(c, &jid, failure)).await?,
     };
+    if final_job.kind == JobKind::Sha256 && final_job.error_code.as_deref() == Some("CONFLICT") {
+        app.emit(Event::FilesChanged);
+    }
     app.emit(Event::JobUpdated(final_job));
     app.jobs.forget(&id);
     Ok(())
@@ -1506,8 +2016,14 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
         }
         return crate::clinvar::import(ctx, path, sha).await;
     }
+    if kind == JobKind::PackVerify {
+        return verify::execute(ctx).await;
+    }
+    if kind == JobKind::InstrumentZip {
+        return folder::execute(ctx).await;
+    }
     if kind == JobKind::ReferenceImport {
-        return reference_import(ctx).await;
+        return reference_import::execute(ctx).await;
     }
     if kind == JobKind::ToolInstall {
         return crate::tools::execute_install(ctx).await;
@@ -1519,7 +2035,10 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
         .param_str("file_id")
         .ok_or_else(|| AppError::invalid("缺少文件", "missing file"))?;
     let f = crate::files::get(app, &file_id).await?;
-    let input = app.policy.check_existing(Path::new(&f.path))?;
+    let input = crate::files::registered_path(app, Path::new(&f.path))?;
+    if matches!(kind, JobKind::ReadsZip | JobKind::ReadsCram) {
+        return crate::transform::reads::execute(ctx, &f).await;
+    }
     if kind == JobKind::Realign {
         return crate::transform::realign::execute(ctx, input).await;
     }
@@ -1535,6 +2054,17 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
     if matches!(kind, JobKind::VcfStats | JobKind::VcfFilter) {
         return execute_vcf(ctx, &f).await;
     }
+    // Whole-file hashing is a local byte operation and does not require
+    // any of the optional analysis tools. Never attach a digest to stale
+    // registration metadata if the file changed while it was being read.
+    if kind == JobKind::Sha256 {
+        ctx.stage("hashing", ProgressKind::Exact, Some(0.0)).await;
+        let source = delivery::Input::open(ctx, &f)?;
+        let hex = hash_open(ctx, source.reader()?, HashAlgo::Sha256).await?;
+        ctx.check_cancel()?;
+        source.verify(ctx, &f)?;
+        return Ok(delivery::digest_result(&hex));
+    }
     let tools = app.tools().await?;
     let threads = ctx.threads();
     let reference = ctx.param_str("reference_path").map(PathBuf::from);
@@ -1547,6 +2077,8 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
 
     match kind {
         JobKind::Quickcheck => {
+            crate::genome::local_hts_path(&input)?;
+            let source = delivery::Input::open(ctx, &f)?;
             let r = genome_tools::run(
                 vec![tools.quickcheck(&input)],
                 ctx.cancel.clone(),
@@ -1560,22 +2092,9 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
                 Err(e) => return Err(AppError::new(ErrorCode::EngineFailed).with_detail(e.to_string()).into()),
             };
             let passed = out.success();
-            let status = if passed {
-                QuickcheckStatus::Passed
-            } else {
-                QuickcheckStatus::Failed
-            };
-            let fid = f.id.clone();
-            app.db
-                .call(move |c| genome_storage::files::set_quickcheck(c, &fid, status))
-                .await?;
-            app.emit(Event::FilesChanged);
-            Ok(json!({
-                "passed": passed,
-                "note_zh": "基本结构检查，不代表整份文件完全无损",
-                "note_en": "Basic structural check only; does not prove the whole file is intact",
-                "exit_code": out.code,
-            }))
+            ctx.check_cancel()?;
+            source.verify(ctx, &f)?;
+            Ok(delivery::quick_result(passed, Some(i64::from(out.code))))
         }
         JobKind::Index | JobKind::Faidx => {
             let idx = output.clone().ok_or_else(|| AppError::internal("index path"))?;
@@ -1964,21 +2483,14 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
             app.emit(Event::FilesChanged);
             Ok(v)
         }
-        JobKind::Sha256 => {
-            ctx.stage("hashing", ProgressKind::Exact, Some(0.0)).await;
-            let hex = hash_file(ctx, &input, HashAlgo::Sha256).await?;
-            let (fid, h) = (f.id.clone(), hex.clone());
-            app.db
-                .call(move |c| genome_storage::files::set_sha256(c, &fid, &h))
-                .await?;
-            app.emit(Event::FilesChanged);
-            Ok(
-                json!({"sha256": hex, "note_zh": "全文件哈希，不等于生物学数据有效性", "note_en": "Whole-file hash; not a check of biological validity"}),
-            )
-        }
-        JobKind::ReferenceImport
+        JobKind::Sha256
+        | JobKind::ReferenceImport
         | JobKind::Extract
+        | JobKind::PackVerify
+        | JobKind::InstrumentZip
         | JobKind::Realign
+        | JobKind::ReadsZip
+        | JobKind::ReadsCram
         | JobKind::VcfNormalize
         | JobKind::VcfLiftover
         | JobKind::VcfStats
@@ -2001,14 +2513,18 @@ pub(crate) enum HashAlgo {
 
 /// Stream-hash a file with exact progress and cancellation.
 pub(crate) async fn hash_file(ctx: &Ctx, path: &Path, algo: HashAlgo) -> FResult<String> {
+    hash_open(ctx, tokio::fs::File::open(path).await?.into_std().await, algo).await
+}
+
+/// Read the same handle that was checked, even if a directory entry moves.
+pub(crate) async fn hash_open(ctx: &Ctx, file: std::fs::File, algo: HashAlgo) -> FResult<String> {
     use sha2::Digest;
-    let total = std::fs::metadata(path)?.len().max(1);
-    let path = path.to_path_buf();
+    let total = file.metadata()?.len().max(1);
     let cancel = ctx.cancel.clone();
     let progress = Arc::new(Mutex::new(0u64));
     let p2 = progress.clone();
     let handle = tokio::task::spawn_blocking(move || -> std::io::Result<String> {
-        let mut f = std::io::BufReader::with_capacity(4 << 20, std::fs::File::open(&path)?);
+        let mut f = std::io::BufReader::with_capacity(4 << 20, file);
         let mut buf = vec![0u8; 4 << 20];
         let mut sha = sha2::Sha256::new();
         let mut md5 = md5::Md5::new();
@@ -2066,130 +2582,47 @@ async fn report_progress_until<T: Send + 'static>(
     }
 }
 
-async fn reference_import(ctx: &Ctx) -> FResult<Value> {
-    let app = &ctx.app;
-    let rid = ctx
-        .param_str("reference_id")
-        .ok_or_else(|| AppError::internal("reference id"))?;
-    let src = PathBuf::from(
-        ctx.param_str("source_path")
-            .ok_or_else(|| AppError::internal("source"))?,
-    );
-    let fasta = PathBuf::from(ctx.param_str("fasta_path").ok_or_else(|| AppError::internal("fasta"))?);
-    let set_status = |s: ValidationStatus| {
-        let rid = rid.clone();
-        async move {
-            let _ = app
-                .db
-                .call(move |c| genome_storage::references::set_status(c, &rid, s))
-                .await;
-            app.emit(Event::ReferencesChanged);
-        }
-    };
-    set_status(ValidationStatus::Validating).await;
-    let result = async {
-        let mut checksum_result = Value::Null;
-        // 1. publisher checksum of the downloaded file
-        if let (Some(algo), Some(expected)) = (ctx.param_str("checksum_algo"), ctx.param_str("checksum_expected")) {
-            ctx.stage("verifying_checksum", ProgressKind::Exact, Some(0.0)).await;
-            let a = if algo == "sha256" { HashAlgo::Sha256 } else { HashAlgo::Md5 };
-            let got = hash_file(ctx, &src, a).await?;
-            if !got.eq_ignore_ascii_case(&expected) {
-                return Err(Fail::Error(AppError::new(ErrorCode::ChecksumFailed).with_detail(format!("{algo}: expected {expected}, got {got}"))));
-            }
-            checksum_result = json!({"algo": algo, "value": got, "verified": true});
-        }
-        // 2. decompress into the references directory when needed
-        if src != fasta {
-            ctx.stage("decompressing", ProgressKind::Exact, Some(0.0)).await;
-            let part = ctx.part_for(&fasta);
-            let total = std::fs::metadata(&src)?.len().max(1);
-            let progress = Arc::new(Mutex::new(0u64));
-            let (p2, s2, part2, cancel) = (progress.clone(), src.clone(), part.clone(), ctx.cancel.clone());
-            let h = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-                struct Counting<R> { inner: R, n: Arc<Mutex<u64>>, cancel: CancellationToken }
-                impl<R: Read> Read for Counting<R> {
-                    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
-                        if self.cancel.is_cancelled() {
-                            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
-                        }
-                        let k = self.inner.read(b)?;
-                        *self.n.lock().unwrap_or_else(|x| x.into_inner()) += k as u64;
-                        Ok(k)
-                    }
-                }
-                let input = Counting { inner: std::fs::File::open(&s2)?, n: p2, cancel };
-                let mut dec = flate2::read::MultiGzDecoder::new(std::io::BufReader::with_capacity(4 << 20, input));
-                let out = std::fs::OpenOptions::new().write(true).create_new(true).open(&part2)?;
-                let mut w = std::io::BufWriter::with_capacity(4 << 20, out);
-                std::io::copy(&mut dec, &mut w)?;
-                w.flush()?;
-                w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-                Ok(())
-            });
-            report_progress_until(ctx, h, progress, total).await?;
-            finalize(&part, &fasta)?;
-        }
-        ctx.check_cancel()?;
-        // 3. faidx (samtools) unless an index already exists
-        let fai = PathBuf::from(format!("{}.fai", fasta.to_string_lossy()));
-        if !fai.exists() {
-            let tools = app.tools().await?;
-            let fai_part = ctx.part_for(&fai);
-            ctx.run_tools(
-                vec![tools.faidx_to(&fasta, &fai_part, None)],
-                "faidx",
-                Some(fasta.clone()),
-                vec![fai_part.clone()],
-            )
-            .await?;
-            ctx.check_cancel()?;
-            finalize(&fai_part, &fai)?;
-        }
-        // 4. per-contig MD5 (SAM M5 definition)
-        ctx.stage("computing_md5", ProgressKind::Exact, Some(0.0)).await;
-        let total = std::fs::metadata(&fasta)?.len().max(1);
-        let progress = Arc::new(Mutex::new(0u64));
-        let (p2, f2, cancel) = (progress.clone(), fasta.clone(), ctx.cancel.clone());
-        let h = tokio::task::spawn_blocking(move || {
-            let r = std::io::BufReader::with_capacity(4 << 20, std::fs::File::open(&f2)?);
-            genome_core::fasta::digest_fasta(r, |n| {
-                *p2.lock().unwrap_or_else(|x| x.into_inner()) = n;
-                !cancel.is_cancelled()
-            })
-        });
-        let digests = report_progress_until(ctx, h, progress, total).await?;
-        // 5. cross-check lengths with the .fai written by samtools
-        let fai_entries = genome_core::fasta::parse_fai(&std::fs::read_to_string(&fai)?);
-        if fai_entries.len() != digests.len() || fai_entries.iter().zip(&digests).any(|(a, b)| a.name != b.name || a.length != b.length) {
-            return Err(Fail::Error(AppError::new(ErrorCode::ChecksumFailed).with_detail("FASTA index and sequence lengths disagree")));
-        }
-        let n = digests.len();
-        let total_len: u64 = digests.iter().map(|d| d.length).sum();
-        let (rid2, fai_s) = (rid.clone(), fai.to_string_lossy().to_string());
-        app.db.call(move |c| genome_storage::references::store_contigs(c, &rid2, &digests, Some(&fai_s))).await?;
-        Ok(json!({"sequences": n, "total_length": total_len, "fasta": redact_path(&fasta), "checksum": checksum_result}))
-    }
-    .await;
-    match &result {
-        Ok(_) => {
-            app.emit(Event::ReferencesChanged);
-            let app2 = app.clone();
-            tokio::spawn(async move { crate::references::rematch_unbound(&app2).await });
-        }
-        Err(_) => set_status(ValidationStatus::Failed).await,
-    }
-    result
-}
-
 pub async fn list(app: &App, group: &str, page: u32, page_size: u32) -> AppResult<(Vec<Job>, u64)> {
     let g = group.to_string();
     app.db.call(move |c| store::list(c, &g, page, page_size)).await
 }
 
+/// Only the current registration grants a view into related tasks. Reading a
+/// history never opens the original, including when a drive is disconnected.
+pub async fn file_history(app: &App, id: String, role: &str, page: u32) -> AppResult<store::history::Page> {
+    let filter = match role {
+        "all" => store::history::Filter::All,
+        "input" => store::history::Filter::Input,
+        "output" => store::history::Filter::Output,
+        _ => return Err(AppError::new(ErrorCode::InvalidInput)),
+    };
+    if page == 0 || !delivery::identifier(&id) {
+        return Err(AppError::new(ErrorCode::InvalidInput));
+    }
+    let policy = app.policy.clone();
+    app.db
+        .call(move |c| store::history::list(c, &policy, &id, filter, page))
+        .await
+        .map_err(|e| AppError::new(e.code))
+}
+
 pub async fn events(app: &App, id: &str) -> AppResult<Vec<genome_core::model::JobEvent>> {
     let id = id.to_string();
     app.db.call(move |c| store::events(c, &id)).await
+}
+
+#[test]
+fn rollback_does_not_unlink_a_replacement_at_the_same_path() {
+    let d = tempfile::tempdir().unwrap();
+    let slot = d.path().join("sample.cram.crai");
+    let other = d.path().join("moved");
+    std::fs::write(&slot, b"checksum-A").unwrap();
+    let file = same_file::Handle::from_path(&slot).unwrap();
+    std::fs::rename(&slot, &other).unwrap();
+    std::fs::write(&slot, b"checksum-B").unwrap();
+    rollback_output(&slot, &file);
+    assert_eq!(std::fs::read(&slot).unwrap(), b"checksum-B");
+    assert_eq!(std::fs::read(&other).unwrap(), b"checksum-A");
 }
 
 #[test]
@@ -2207,6 +2640,188 @@ fn failed_batch_does_not_leave_partial_output() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_reference_import_keeps_only_progress_and_verified_counts() {
+        let private = "/private-data/private-label.fa";
+        let mut job = Job {
+            id: "import-id".into(),
+            kind: JobKind::ReferenceImport,
+            title: private.into(),
+            input_file_id: None,
+            input_redacted: Some(private.into()),
+            output_path: Some(private.into()),
+            output_redacted: Some(private.into()),
+            state: JobState::Completed,
+            stage: Some("done".into()),
+            progress_kind: ProgressKind::Exact,
+            progress_value: Some(1.0),
+            bytes_written: Some(90),
+            created_at: String::new(),
+            started_at: None,
+            finished_at: None,
+            error_code: None,
+            error_message: Some(private.into()),
+            params: json!({
+                "reference_id": "ref-1",
+                "source_path": private, "fasta_path": private,
+                "request": {"source_path": private, "extra": private}
+            }),
+            command_summary: Some(private.into()),
+            tool_versions: json!({"samtools": private}),
+            result: Some(json!({
+                "sequences": 2, "total_length": 64, "fasta": private,
+                "checksum": {"verified": true, "algo": "sha256", "value": private}
+            })),
+        };
+        let mut public = job.clone();
+        public_job(&mut public);
+        assert_eq!(public.params, json!({"reference_id":"ref-1"}));
+        assert_eq!(public.stage.as_deref(), Some("done"));
+        assert_eq!(
+            public.result,
+            Some(json!({
+                "sequences": 2, "total_length": 64,
+                "checksum": {"verified": true, "algo": "sha256"}
+            }))
+        );
+        assert!(!json!(public).to_string().contains("private"));
+        assert_eq!(job.params["request"]["source_path"], private);
+        job.state = JobState::Failed;
+        job.stage = Some(private.into());
+        job.params["reference_id"] = json!(private);
+        job.error_code = Some("CHECKSUM_FAILED".into());
+        job.result = Some(json!({"sequences": private, "checksum": {"algo": private}}));
+        public_job(&mut job);
+        assert_eq!(job.error_code.as_deref(), Some("CHECKSUM_FAILED"));
+        assert!(job.error_message.is_some());
+        assert!(!json!(job).to_string().contains("private"));
+        job.error_code = Some(private.into());
+        public_job(&mut job);
+        assert_eq!(job.error_code.as_deref(), Some("INTERNAL"));
+        assert!(!json!(job).to_string().contains("private"));
+    }
+
+    #[test]
+    fn only_one_connection_can_claim_a_queued_check_and_cancel_beats_late_failures() -> AppResult<()> {
+        use genome_storage::Db;
+        use std::sync::Barrier;
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("checks.sqlite");
+        let first = Db::open(&path)?;
+        let second = Db::open(&path)?;
+        let new = NewJob {
+            kind: JobKind::Sha256,
+            title: "synthetic check".into(),
+            input_file_id: None,
+            input_path: None,
+            output_path: None,
+            params: json!({}),
+            progress_kind: ProgressKind::Exact,
+            client_request_id: None,
+        };
+        let (job, _) = first.with(|c| store::enqueue(c, &new))?;
+        let gate = Barrier::new(2);
+        let claim = |db: &Db| {
+            gate.wait();
+            db.with(|c| claim_run(c, &job.id, false))
+        };
+        let (a, b) = std::thread::scope(|scope| {
+            let a = scope.spawn(|| claim(&first));
+            let b = claim(&second);
+            (a.join().unwrap(), b)
+        });
+        let owners: Vec<_> = [a?, b?].into_iter().flatten().collect();
+        assert_eq!(owners.len(), 1);
+        assert_eq!(owners[0].state, JobState::Running);
+        second.with(|c| {
+            job_write(c, &job.id, |tx, _| {
+                store::transition(tx, &job.id, JobState::CancelRequested, "cancel_requested", None)
+            })
+        })?;
+        assert!(first.with(|c| claim_run(c, &job.id, false))?.is_none());
+        let fail = || Fail::Error(AppError::new(ErrorCode::Conflict));
+        let terminal = first.with(|c| finish_unsuccessful(c, &job.id, fail()))?;
+        assert_eq!(terminal.state, JobState::Cancelled);
+        assert!(terminal.error_code.is_none());
+        let late = second.with(|c| finish_unsuccessful(c, &job.id, fail()))?;
+        assert_eq!(late.state, JobState::Cancelled);
+        assert!(late.error_code.is_none());
+        let events = first.with(|c| store::events(c, &job.id))?;
+        for code in ["started", "cancelled"] {
+            assert_eq!(events.iter().filter(|e| e.message_code == code).count(), 1);
+        }
+        assert!(!events.iter().any(|e| e.message_code == "failed"));
+
+        let (unstarted, _) = second.with(|c| store::enqueue(c, &new))?;
+        first.with(|c| store::transition(c, &unstarted.id, JobState::CancelRequested, "cancel_requested", None))?;
+        let cancelled = second.with(|c| claim_run(c, &unstarted.id, false))?.unwrap();
+        assert_eq!(cancelled.state, JobState::Cancelled);
+        assert!(cancelled.started_at.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn disconnected_submitter_still_has_a_worker_to_finish_cancellation() -> AppResult<()> {
+        use crate::config::{AppConfig, Mode};
+        use std::future::Future;
+        use std::task::{Context, Waker};
+        let tmp = tempfile::tempdir()?;
+        let cfg = AppConfig {
+            mode: Mode::Server,
+            data_dir: tmp.path().join("data"),
+            public_dir: tmp.path().join("public"),
+            engine_dirs: vec![],
+            allowed_roots: vec![],
+            allow_private_downloads: false,
+            platform_label: "test".into(),
+            usage_optout_markers: vec![],
+        };
+        cfg.ensure_dirs()?;
+        genome_storage::Db::open(&cfg.db_path())?.with(|c| genome_storage::settings::set(c, "offline", &true))?;
+        let app = App::start(cfg).await?;
+        let mut rx = app.subscribe();
+        app.jobs.update_limits(1, 1);
+        let _held = app.jobs.io.acquire().await;
+        let new = NewJob {
+            kind: JobKind::Sha256,
+            title: "queue test".into(),
+            input_file_id: None,
+            input_path: None,
+            output_path: None,
+            params: json!({}),
+            progress_kind: ProgressKind::Exact,
+            client_request_id: Some("one".into()),
+        };
+        // Hold the database so the handler drops its response future
+        // deterministically between handing off the insert and committing.
+        app.db.with(|_| {
+            let mut submission = std::pin::pin!(enqueue(&app, new));
+            assert!(submission
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending());
+            Ok(())
+        })?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Event::JobUpdated(job) = rx.recv().await.unwrap() {
+                    match job.state {
+                        JobState::Queued => {
+                            cancel(&app, &job.id).await.unwrap();
+                        }
+                        JobState::CancelRequested => {}
+                        JobState::Cancelled => break,
+                        state => panic!("unexpected job state {state:?}"),
+                    }
+                }
+            }
+        })
+        .await
+        .expect("a disconnected submission should not be stranded");
+        app.stop().await;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn concurrency_limit_updates_live() {

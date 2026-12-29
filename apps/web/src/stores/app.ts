@@ -42,10 +42,22 @@ export const useApp = defineStore('app', () => {
   const onboardingDone = ref(true)
   const toasts = ref<Toast[]>([])
   let toastSeq = 0
+  let generation = 0
+  let closed = false
+  function clearSession() {
+    generation++
+    closed = true
+    auth.value = null
+    about.value = null
+    usage.value = null
+    toasts.value = []
+    onboardingDone.value = true
+  }
 
   applyTheme(theme.value)
 
   function toast(text: string, kind: Toast['kind'] = 'info') {
+    if (closed) return
     const id = ++toastSeq
     toasts.value.push({ id, kind, text })
     setTimeout(() => (toasts.value = toasts.value.filter((t) => t.id !== id)), kind === 'err' ? 8000 : 4000)
@@ -56,17 +68,23 @@ export const useApp = defineStore('app', () => {
   }
 
   async function loadAuth() {
-    auth.value = await api.get('/api/v1/auth/status')
+    const current = generation
+    const status = await api.get<NonNullable<typeof auth.value>>('/api/v1/auth/status')
+    if (generation !== current) return null
+    auth.value = status
+    closed = !status.authenticated
     return auth.value
   }
 
   async function loadAfterLogin() {
+    const current = generation
     const [a, g, u, o] = await Promise.all([
       api.get<About>('/api/v1/about'),
       api.get<GeneralSettings>('/api/v1/settings/general'),
       api.get<UsageStatus>('/api/v1/usage-stats'),
       api.get<{ completed: boolean }>('/api/v1/onboarding'),
     ])
+    if (generation !== current) return
     about.value = a
     usage.value = u
     onboardingDone.value = o.completed
@@ -92,8 +110,10 @@ export const useApp = defineStore('app', () => {
   }
 
   async function refreshUsage() {
-    usage.value = await api.post('/api/v1/usage-stats/refresh')
+    const current = generation
+    const data = await api.post<UsageStatus>('/api/v1/usage-stats/refresh')
+    if (generation === current) usage.value = data
   }
 
-  return { about, auth, theme, usage, onboardingDone, toasts, toast, fail, loadAuth, loadAfterLogin, setTheme, toggleLang, refreshUsage }
+  return { clearSession, about, auth, theme, usage, onboardingDone, toasts, toast, fail, loadAuth, loadAfterLogin, setTheme, toggleLang, refreshUsage }
 })

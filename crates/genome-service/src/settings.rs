@@ -160,9 +160,96 @@ pub struct OnboardingState {
     pub completed_at: Option<String>,
 }
 
+/// Called only by an offline-first desktop build. Make both initial choices
+/// in one transaction. A stored false is a deliberate network preference.
+pub(crate) fn initial_offline(db: &genome_storage::Db) -> genome_core::AppResult<bool> {
+    use genome_core::AppError;
+    use genome_storage::settings::{get, get_or_default, set};
+    db.with(|conn| {
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(AppError::internal)?;
+        if let Some(value) = get::<bool>(&tx, "offline")? {
+            return Ok(value);
+        }
+        // Existing installs can predate the offline switch. Preserve their
+        // completed onboarding even if they never wrote that particular key.
+        if get_or_default::<OnboardingState>(&tx, KEY_ONBOARDING)?.completed {
+            return Ok(false);
+        }
+        let mut usage: UsageStatsSettings = get_or_default(&tx, KEY_USAGE_STATS)?;
+        usage.enabled = Some(false);
+        set(&tx, KEY_USAGE_STATS, &usage)?;
+        set(&tx, "offline", &true)?;
+        tx.commit().map_err(AppError::internal)?;
+        Ok(true)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initial_offline_respects_saved_choices_and_rolls_back_both_settings() {
+        use genome_storage::{
+            settings::{get, set},
+            Db,
+        };
+        let db = Db::open_in_memory().unwrap();
+        db.with(|c| {
+            c.execute_batch(
+                "CREATE TRIGGER refuse_offline BEFORE INSERT ON settings WHEN NEW.key='offline'
+                 BEGIN SELECT RAISE(ABORT, 'test'); END;",
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert!(initial_offline(&db).is_err());
+        db.with(|c| {
+            assert!(get::<UsageStatsSettings>(c, KEY_USAGE_STATS)?.is_none());
+            assert!(get::<bool>(c, "offline")?.is_none());
+            c.execute_batch("DROP TRIGGER refuse_offline").unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert!(initial_offline(&db).unwrap());
+        db.with(|c| {
+            set(c, "offline", &false)?;
+            set(
+                c,
+                KEY_USAGE_STATS,
+                &UsageStatsSettings {
+                    enabled: Some(true),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+        assert!(!initial_offline(&db).unwrap());
+        db.with(|c| {
+            assert_eq!(
+                get::<UsageStatsSettings>(c, KEY_USAGE_STATS)?.unwrap().enabled,
+                Some(true)
+            );
+            Ok(())
+        })
+        .unwrap();
+        let old = Db::open_in_memory().unwrap();
+        old.with(|c| {
+            set(
+                c,
+                KEY_ONBOARDING,
+                &OnboardingState {
+                    completed: true,
+                    completed_at: None,
+                },
+            )
+        })
+        .unwrap();
+        assert!(!initial_offline(&old).unwrap());
+    }
 
     #[test]
     fn defaults_are_safe() {

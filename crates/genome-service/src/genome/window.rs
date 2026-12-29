@@ -83,20 +83,16 @@ fn write_reads(out: &mut impl Write, raw: &[u8], chrom: &str, length: u64) -> Ap
 
 pub(super) async fn vcf_source(app: &App, id: &str) -> AppResult<(PathBuf, PathBuf, Vec<u8>)> {
     let v = files::get(app, id).await?;
+    local_hts_path(Path::new(&v.path))?;
     let p = app.policy.check_existing(Path::new(&v.path))?;
     let metadata = p.metadata()?;
-    if p != Path::new(&v.path) || files::mtime(&metadata) != v.mtime || metadata.len() != v.byte_size {
+    if p != Path::new(&v.path)
+        || !metadata.is_file()
+        || metadata.len() == 0
+        || files::mtime(&metadata) != v.mtime
+        || metadata.len() != v.byte_size
+    {
         return Err(mismatch());
-    }
-    // HTSlib may prefer a CSI over TBI. Check both, including dangling symlinks.
-    for ext in [".csi", ".tbi"] {
-        let candidate = PathBuf::from(format!("{}{ext}", p.display()));
-        if candidate.is_symlink()
-            || (candidate.try_exists()?
-                && (!candidate.is_file() || candidate.metadata()?.modified()? < metadata.modified()?))
-        {
-            return Err(mismatch());
-        }
     }
     if v.format != FileFormat::VcfGz || !v.bgzf || checked_index(app, &p, v.format)?.is_none() {
         return Err(AppError::invalid("需要已建索引的 BGZF VCF", "Use an indexed BGZF VCF"));
@@ -214,6 +210,50 @@ async fn variants(
     Ok(json!({"features":rows,"omitted":omitted}))
 }
 
+// Send the redacted snapshot directly to the encoder. No path containing
+// read bases needs cleanup if the app exits while the child is running.
+async fn encode_bam(app: &App, sam: &[u8]) -> AppResult<Vec<u8>> {
+    use genome_tools::runner::{hide_console, ProcessTreeGuard};
+    use std::process::Stdio;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let failed = || AppError::new(ErrorCode::EngineFailed);
+    let template = app.tools().await?.sam();
+    let mut command = tokio::process::Command::new(template.program);
+    command
+        .args(["view", "--no-PG", "-b", "-"])
+        .envs(template.envs)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    hide_console(&mut command);
+    let guard = ProcessTreeGuard::new();
+    let mut child = command.spawn().map_err(|_| failed())?;
+    if let Some(pid) = child.id() {
+        guard.assign(pid);
+    }
+    let mut stdin = child.stdin.take().ok_or_else(failed)?;
+    let mut stdout = child.stdout.take().ok_or_else(failed)?.take((8 << 20) + 1);
+    let mut bam = Vec::new();
+    let encode = async {
+        let write = async move { stdin.write_all(sam).await };
+        tokio::try_join!(write, stdout.read_to_end(&mut bam)).map_err(|_| failed())?;
+        if bam.len() > 8 << 20 {
+            return Err(dense());
+        }
+        if !child.wait().await.map_err(|_| failed())?.success() || bam.is_empty() {
+            return Err(failed());
+        }
+        Ok(bam)
+    };
+    tokio::select! {
+        _=app.shutdown.cancelled()=>Err(failed()),
+        output=tokio::time::timeout(Duration::from_secs(25),encode)=>output.map_err(|_|failed())?,
+    }
+}
+
 pub async fn window(app: &App, id: &str, req: Window) -> AppResult<Value> {
     let _slot = SLOTS.try_acquire().map_err(|_| AppError::new(ErrorCode::Conflict))?;
     if !safe_name(&req.chrom)
@@ -224,20 +264,23 @@ pub async fn window(app: &App, id: &str, req: Window) -> AppResult<Value> {
     {
         return Err(invalid());
     }
-    let f = files::get(app, id).await?;
-    let input = current(app, &f)?;
-    let row = f
+    let source = coverage::Alignment::open(app, id, &req.reference_id, &req.chrom, req.end).await?;
+    let row = source
         .header
-        .as_ref()
-        .and_then(|h| h.sequences.iter().find(|r| r.name == req.chrom && r.length >= req.end))
+        .sequences
+        .iter()
+        .find(|r| r.name == req.chrom)
         .ok_or_else(invalid)?;
     let md5 = row.md5.as_deref().ok_or_else(mismatch)?;
-    let fasta = exact(app, &f, &req.reference_id).await?;
-    let index = checked_index(app, &input, f.format)?
-        .ok_or_else(|| AppError::invalid("请先建立索引", "Build an index first"))?;
+    let vcf = if let Some(id) = &req.vcf_id {
+        let file = files::get(app, id).await?;
+        Some(HtsSnapshot::vcf(app, Path::new(&file.path), &source.fasta)?)
+    } else {
+        None
+    };
     let tools = app.tools().await?;
     let region = format!("{}:{}-{}", req.chrom, req.start, req.end);
-    let raw = capture(app, tools.sam().arg("faidx").arg(&fasta).arg(&region)).await?;
+    let raw = capture(app, tools.sam().arg("faidx").arg(&source.fasta).arg(&region)).await?;
     let seq = std::str::from_utf8(&raw)
         .map_err(|_| mismatch())?
         .lines()
@@ -247,8 +290,8 @@ pub async fn window(app: &App, id: &str, req: Window) -> AppResult<Value> {
     if seq.len() as u64 != req.end - req.start + 1 || !seq.bytes().all(|b| b.is_ascii_uppercase()) {
         return Err(mismatch());
     }
-    let dict = crate::references::contigs(app, &req.reference_id).await?;
-    let assembly = crate::genes::assembly(&dict).filter(|a| {
+    let dict = &source.dict;
+    let assembly = crate::genes::assembly(dict).filter(|a| {
         dict.iter()
             .any(|r| r.name == req.chrom && genome_core::dictionary::matches_primary(a, r))
     });
@@ -273,25 +316,21 @@ pub async fn window(app: &App, id: &str, req: Window) -> AppResult<Value> {
     let cmd = tools
         .sam()
         .args(["view", "--no-PG", "-F", "0xF04", "-X", "-T"])
-        .arg(&fasta)
-        .arg(&input)
-        .arg(index)
+        .arg(&source.fasta)
+        .arg(&source.input)
+        .arg(&source.index)
         .arg(&region);
     let raw = capture(app, cmd).await?;
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(".igv-window-");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    let mut sam = Vec::new();
+    let count = write_reads(&mut sam, &raw, &req.chrom, row.length)?;
+    let bam = encode_bam(app, &sam).await?;
+    if let (Some(before), Some(v)) = (vcf, &req.vcf_id) {
+        let file = files::get(app, v).await?;
+        if HtsSnapshot::vcf(app, Path::new(&file.path), &source.fasta)? != before {
+            return Err(AppError::new(ErrorCode::Conflict));
+        }
     }
-    let dir = builder.tempdir_in(app.cfg.private_dir())?;
-    let sam = dir.path().join("window.sam");
-    let mut writer = std::io::BufWriter::new(std::fs::File::create_new(&sam)?);
-    let count = write_reads(&mut writer, &raw, &req.chrom, row.length)?;
-    writer.flush()?;
-    drop(writer);
-    let bam = capture(app, tools.sam().args(["view", "--no-PG", "-b"]).arg(&sam)).await?;
+    source.recheck(app, id, &req.reference_id).await?;
     let reference = format!(">{region} @len={}\n{seq}\n", row.length);
     Ok(
         json!({"locus":region,"reads":count,"bam":STANDARD.encode(bam),"fasta":STANDARD.encode(reference),"variants":track,"assembly":assembly,"genes":genes}),

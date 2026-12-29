@@ -1,13 +1,14 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, inject, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { FolderOpen, RefreshCw } from 'lucide-vue-next'
+import { FolderOpen, RefreshCw, Sparkles, Settings2, Server, LockKeyhole } from 'lucide-vue-next'
 import PathPicker from '../components/PathPicker.vue'
 import UsagePanel from '../components/UsagePanel.vue'
 import { api, errorText } from '../api/client'
-import type { EngineSet, PerformanceSettings, StorageSettings } from '../api/types'
+import type { PerformanceSettings, StorageSettings } from '../api/types'
+import { minimapVersion, useAlignmentEngines } from '../utils/alignmentEngines'
 import { useApp, type Theme } from '../stores/app'
 import { setLocale } from '../i18n'
 import { dateTime } from '../utils/format'
@@ -17,14 +18,15 @@ const { t, locale } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const app = useApp()
-const tabs = computed(() => ['general', 'storage', 'performance', 'engines', 'privacy', ...(app.auth?.mode === 'server' ? ['account'] : []), 'about'])
+const openAssistant = inject<() => void>('genomedock.openAssistantSettings')
+const tabs = computed(() => ['general', 'assistant', 'storage', 'performance', 'engines', 'privacy', ...(app.auth?.mode === 'server' ? ['account'] : []), 'about'])
 const tab = ref((route.query.tab as string) || 'general')
 watch(tab, (v) => router.replace({ query: { tab: v } }))
 watch(() => route.query.tab, (v) => v && (tab.value = v as string))
 
 const storage = ref<StorageSettings | null>(null)
 const perf = ref<PerformanceSettings | null>(null)
-const engines = ref<EngineSet | null>(null)
+const { engines, loading: checkingEngines, failed: engineError, mismatch, status: toolStatus, guidance, reprobe } = useAlignmentEngines(() => tab.value === 'engines')
 const onboarding = ref<any>(null)
 const sessions = ref<any[]>([])
 const pw = ref({ old: '', new1: '', new2: '' })
@@ -33,10 +35,9 @@ const picking = ref<'output' | 'temp' | 'public' | null>(null)
 
 onMounted(async () => {
   try {
-    ;[storage.value, perf.value, engines.value, onboarding.value] = await Promise.all([
+    ;[storage.value, perf.value, onboarding.value] = await Promise.all([
       api.get<StorageSettings>('/api/v1/settings/storage'),
       api.get<PerformanceSettings>('/api/v1/settings/performance'),
-      api.get<EngineSet>('/api/v1/engines'),
       api.get('/api/v1/onboarding'),
     ])
     if (app.auth?.mode === 'server') sessions.value = await api.get('/api/v1/account/sessions')
@@ -49,13 +50,6 @@ async function save(key: string, value: unknown) {
   try {
     await api.put(`/api/v1/settings/${key}`, value)
     app.toast(t('common.saved'), 'ok')
-  } catch (e) {
-    app.fail(e)
-  }
-}
-async function reprobe() {
-  try {
-    engines.value = await api.post<EngineSet>('/api/v1/engines/reprobe')
   } catch (e) {
     app.fail(e)
   }
@@ -83,7 +77,10 @@ const lowWaterGb = computed({
   get: () => (storage.value ? +(storage.value.low_water_bytes / 1024 ** 3).toFixed(1) : 0),
   set: (v: number) => storage.value && (storage.value.low_water_bytes = Math.round(v * 1024 ** 3)),
 })
-const engineList = computed(() => (engines.value ? [engines.value.bcftools, engines.value.samtools, ...(engines.value.minimap2 ? [engines.value.minimap2] : []), engines.value.bgzip, engines.value.tabix, engines.value.aria2c] : []))
+const engineList = computed(() => {
+  const e = engines.value
+  return e ? [e.bcftools, e.samtools, e.minimap2, e.bgzip, e.tabix, e.aria2c].filter(item => !!item) : []
+})
 async function setLang(l: 'zh-CN' | 'en') {
   setLocale(l)
   await api.put('/api/v1/settings/general', { language: l, theme: app.theme }).catch(() => {})
@@ -94,7 +91,7 @@ async function setLang(l: 'zh-CN' | 'en') {
   <div class="page">
     <div class="page-head"><div><h1>{{ t('settings.title') }}</h1></div></div>
     <div class="tabs">
-      <button v-for="k in tabs" :key="k" :class="{ active: tab === k }" @click="tab = k">{{ t('settings.' + k) }}</button>
+      <button v-for="k in tabs" :key="k" :class="{ active: tab === k }" @click="tab = k">{{ k === 'assistant' ? (locale === 'en' ? 'AI & API' : 'AI 与 API') : t('settings.' + k) }}</button>
     </div>
 
     <section v-if="tab === 'general'" class="card stack narrow">
@@ -109,6 +106,33 @@ async function setLang(l: 'zh-CN' | 'en') {
         <select class="select" :value="app.theme" @change="app.setTheme(($event.target as HTMLSelectElement).value as Theme)">
           <option value="system">{{ t('settings.system') }}</option><option value="light">{{ t('settings.light') }}</option><option value="dark">{{ t('settings.dark') }}</option>
         </select>
+      </div>
+    </section>
+
+    <section v-else-if="tab === 'assistant'" class="card narrow stack ai-entry" data-test="assistant-entry">
+      <div class="row">
+        <span class="ai-node"><Sparkles :size="22" aria-hidden="true" /></span>
+        <div>
+          <h2>{{ locale === 'en' ? 'Use your own API' : '使用自己的 API' }}</h2>
+          <p>{{ locale === 'en' ? 'Local commands work without a model.' : '默认使用本地指令，无需模型或密钥。' }}</p>
+        </div>
+      </div>
+      <div class="ai-options">
+        <div>
+          <Server :size="18" aria-hidden="true" />
+          <strong>{{ locale === 'en' ? 'Choose a service' : '选择服务' }}</strong>
+          <p>{{ locale === 'en' ? 'Choose OpenAI, DeepSeek or a compatible public HTTPS endpoint. A local Ollama instance can also run on the GenomeDock host.' : '支持 OpenAI、DeepSeek 和自填 HTTPS 兼容接口，也可连接服务主机上的 Ollama。' }}</p>
+        </div>
+        <div>
+          <LockKeyhole :size="18" aria-hidden="true" />
+          <strong>{{ locale === 'en' ? 'One chat only' : '仅本次对话有效' }}</strong>
+          <p>{{ locale === 'en' ? 'No key is included or saved. Review action labels before sending. The provider may charge for requests.' : '软件不附带密钥，也不保存密钥。发送前可核对操作标签，调用可能计费。' }}</p>
+        </div>
+      </div>
+      <p v-if="app.usage?.offline" class="notice" data-test="assistant-entry-offline">{{ locale === 'en' ? 'Full offline mode is on. All model APIs are disabled. Network access can be changed under Privacy & stats.' : '完全离线模式已开启，所有模型接口均已停用。需要联网时，请到「隐私与统计」手动切换。' }}</p>
+      <div class="row wrap">
+        <button type="button" class="btn primary" data-test="assistant-configure" :disabled="!openAssistant" @click="openAssistant?.()"><Settings2 :size="16" />{{ locale === 'en' ? 'Open API settings in chat' : '进入对话并配置 API' }}</button>
+        <button type="button" class="btn" data-test="assistant-privacy" @click="tab = 'privacy'">{{ t('settings.privacy') }}</button>
       </div>
     </section>
 
@@ -145,20 +169,35 @@ async function setLang(l: 'zh-CN' | 'en') {
     </section>
 
     <section v-else-if="tab === 'engines'" class="card stack">
-      <div class="table-wrap">
+      <div class="row wrap engine-summary">
+        <div>
+          <b>{{ locale === 'en' ? 'FASTQ to CRAM and realignment' : 'FASTQ 参考压缩与重新比对' }}</b>
+          <div class="small muted">Minimap2 {{ minimapVersion }} + samtools</div>
+          <div id="engine-status" :role="engineError ? 'alert' : 'status'">{{ toolStatus }}</div>
+        </div>
+        <button type="button" class="btn engine-check" :aria-disabled="checkingEngines" aria-describedby="engine-status"
+          data-test="settings-reprobe" @click="!checkingEngines && reprobe()">
+          <RefreshCw :size="15" aria-hidden="true" />{{ t('settings.reprobe') }}
+        </button>
+      </div>
+      <small v-if="guidance" class="notice">{{ guidance }}</small>
+      <div v-if="engines" class="table-wrap engine-table" tabindex="0" role="region" :aria-label="t('settings.engines')">
         <table class="table">
           <thead><tr><th>{{ t('settings.engine') }}</th><th>{{ t('settings.version') }}</th><th>{{ t('settings.sourceKind') }}</th><th>{{ t('common.status') }}</th></tr></thead>
           <tbody>
             <tr v-for="e in engineList" :key="e.name">
               <td><b>{{ e.name }}</b> <span class="small faint">{{ e.detail ?? '' }}</span></td>
               <td class="num">{{ e.version ?? '—' }}</td>
-              <td>{{ t('settings.' + (e.source === 'bundled' ? 'srcBundled' : e.source === 'override' ? 'srcOverride' : 'srcSystem')) }}</td>
-              <td><span class="tag" :class="e.ok ? 'ok' : 'err'">{{ e.ok ? t('onboard.ready') : t('onboard.missing') }}</span></td>
+              <td v-if="e.source === 'managed'">{{ locale === 'en' ? 'Managed' : '托管' }}</td>
+              <td v-else>{{ t('settings.' + (e.source === 'bundled' ? 'srcBundled' : e.source === 'override' ? 'srcOverride' : 'srcSystem')) }}</td>
+              <td>
+                <span v-if="e.name === 'minimap2' && mismatch" class="tag warn">{{ locale === 'en' ? 'Version mismatch' : '版本不符' }}</span>
+                <span v-else class="tag" :class="e.ok ? 'ok' : 'err'">{{ e.ok ? t('onboard.ready') : t('onboard.missing') }}</span>
+              </td>
             </tr>
           </tbody>
         </table>
       </div>
-      <div class="row"><span class="spacer" /><button class="btn" @click="reprobe"><RefreshCw :size="15" />{{ t('settings.reprobe') }}</button></div>
     </section>
 
     <section v-else-if="tab === 'privacy'" class="card narrow">
@@ -198,4 +237,22 @@ async function setLang(l: 'zh-CN' | 'en') {
 
 <style scoped>
 .narrow { max-width: 760px; }
+.ai-entry, .ai-entry .row { min-width: 0; }
+.ai-entry .row > div { min-width: 0; overflow-wrap: anywhere; }
+.ai-node { display: grid; place-items: center; flex: none; width: 45px; height: 45px; border-radius: 15px; background: var(--violet-soft); color: var(--violet); }
+.ai-entry h2 { font-size: 18px; margin: 0; }
+.ai-entry p { font-size: 14px; color: var(--text-2); line-height: 1.65; margin: 4px 0 0; }
+.ai-options { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(235px, 100%), 1fr)); }
+.ai-options > div { padding: 16px; border-radius: 14px; border: 1px solid var(--border); background: var(--card-2); }
+.ai-options svg { display: block; color: var(--primary); margin-bottom: 10px; }
+.ai-entry .btn { min-height: 36px; height: auto; white-space: normal; padding-block: 7px; }
+.engine-summary { justify-content: space-between; }
+.engine-check[aria-disabled="true"] { cursor: progress; color: var(--text-2); background: var(--card-2); }
+@media (max-width: 540px) {
+  .engine-check { width: 100%; }
+  .engine-table :is(th, td) { padding-inline: 4px; overflow-wrap: normal; }
+  .engine-table :is(th, td):first-child { padding-left: 0; }
+  .engine-table :is(th, td):last-child { padding-right: 0; }
+  .engine-table .tag { white-space: normal; height: auto; min-height: 22px; padding: 2px 5px; }
+}
 </style>
