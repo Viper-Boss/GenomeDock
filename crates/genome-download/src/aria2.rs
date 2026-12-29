@@ -282,6 +282,7 @@ pub struct GlobalStat {
 pub struct Aria2 {
     pub rpc: RpcClient,
     pub version: String,
+    pub dht_enabled: bool,
     child: tokio::sync::Mutex<Option<Child>>,
 }
 
@@ -362,7 +363,13 @@ fn paused_session(saved: &[u8]) -> Vec<u8> {
             let key = line.split(|b| *b == b'=').next().unwrap_or_default().trim_ascii();
             if matches!(
                 key,
-                b"pause" | b"pause-metadata" | b"follow-torrent" | b"follow-metalink"
+                b"pause"
+                    | b"pause-metadata"
+                    | b"follow-torrent"
+                    | b"follow-metalink"
+                    | b"enable-dht"
+                    | b"enable-dht6"
+                    | b"bt-enable-lpd"
             ) {
                 continue;
             }
@@ -421,9 +428,19 @@ impl Aria2 {
                 Ok(version) => {
                     rpc.verify_speed_limits(cfg.max_download_limit, cfg.max_upload_limit)
                         .await?;
+                    let options = rpc.call("aria2.getGlobalOption", vec![]).await?;
+                    let expected_dht = if cfg.enable_dht { "true" } else { "false" };
+                    if options["enable-dht"] != expected_dht
+                        || options["enable-dht6"] != "false"
+                        || options["bt-enable-lpd"] != "false"
+                        || options["pause-metadata"] != "true"
+                    {
+                        return Err(Aria2Error("cannot verify aria2 peer discovery policy".into()));
+                    }
                     return Ok(Aria2 {
                         rpc,
                         version,
+                        dht_enabled: cfg.enable_dht,
                         child: tokio::sync::Mutex::new(Some(child)),
                     });
                 }

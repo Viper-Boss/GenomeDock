@@ -62,6 +62,7 @@ pub struct AddRequest {
 #[derive(Debug, Serialize)]
 pub struct EngineState {
     pub running: bool,
+    pub dht_enabled: bool,
     pub version: Option<String>,
     pub error: Option<String>,
 }
@@ -720,6 +721,7 @@ pub async fn view(app: &App, group: &str) -> AppResult<DownloadsView> {
         quota,
         engine: EngineState {
             running: a.is_some(),
+            dht_enabled: a.as_ref().is_some_and(|aria| aria.dht_enabled),
             version: a.as_ref().map(|a| a.version.clone()),
             error: app
                 .downloads

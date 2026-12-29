@@ -45,8 +45,12 @@ async fn isolated(root: &Path) -> Arc<App> {
     let app = App::start_offline_by_default(cfg).await.unwrap();
     assert!(app.offline());
     let s = DownloadSettings {
-        enable_dht: false,
-        bt_listen_ports: "45788-45798".into(),
+        bt_listen_ports: std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+            .to_string(),
         daily_upload_quota: Some(quota::RESERVE_BYTES + 8000),
         max_download_speed: 2_097_152,
         ..Default::default()
@@ -125,6 +129,11 @@ async fn live_protection_restarts_and_midnight_only_resume_eligible_tasks() {
         .unwrap();
     app.set_offline(false).await.unwrap();
     let a = engine(&app).await.unwrap();
+    let flags = a.rpc.call("aria2.getGlobalOption", vec![]).await.unwrap();
+    assert_eq!(flags["enable-dht"], "false");
+    assert_eq!(flags["enable-dht6"], "false");
+    assert_eq!(flags["bt-enable-lpd"], "false");
+    assert!(!view(&app, "all").await.unwrap().engine.dht_enabled);
     a.rpc.verify_speed_limits(2_097_152, 1).await.unwrap();
     let status = |r: &DownloadRecord| {
         let gid = r.aria_gid.clone().unwrap();
@@ -177,6 +186,40 @@ async fn live_protection_restarts_and_midnight_only_resume_eligible_tasks() {
     sample_once(&app).await.unwrap();
     assert_eq!(status(&active).await, "paused");
     assert_eq!(quota_today(&app).await.unwrap().used_bytes, 8000);
+
+    // A real torrent without trackers, DHT or web seeds cannot reach an
+    // external source. It must be registered before unpause, and its
+    // actual RPC status must change when the daily quota becomes zero.
+    let data = b"synthetic bytes only";
+    let torrent =
+        genome_download::torrent::create_from_reader(data.as_slice(), data.len() as u64, "tiny.bin", &[], &[], |_| {
+            true
+        })
+        .unwrap();
+    let request = AddRequest {
+        torrent_base64: Some(base64::engine::general_purpose::STANDARD.encode(torrent.torrent)),
+        ..Default::default()
+    };
+    let local = add(&app, request.clone()).await.unwrap();
+    assert!(local.is_bt());
+    assert!(matches!(status(&local).await.as_str(), "waiting" | "active"));
+    s.daily_upload_quota = Some(0);
+    apply_settings(&app, &s).await.unwrap();
+    let gid = local.aria_gid.as_deref().unwrap();
+    for _ in 0..20 {
+        if status(&local).await == "paused" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(status(&local).await, "paused");
+    assert_eq!(a.rpc.tell_status(gid).await.unwrap().upload_length, 0);
+    assert!(get_rec(&app, &local.id).await.unwrap().quota_paused);
+    assert_eq!(
+        add(&app, request).await.unwrap_err().code,
+        ErrorCode::DownloadQuotaReached
+    );
+    assert_ne!(status(&http).await, "paused");
     app.set_offline(true).await.unwrap();
     assert!(!a.is_running().await);
     assert_eq!(resume(&app, &active.id).await.unwrap_err().code, ErrorCode::Forbidden);
