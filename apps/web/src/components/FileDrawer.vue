@@ -268,6 +268,7 @@ const statusCls = (s: string) => ({ exact: 'ok', partial: 'warn', mismatch: 'err
         </template>
         <template v-if="stats">
           <b>samtools stats <span class="faint small">{{ dateTime(stats.computed_at, locale) }}</span></b>
+          <span v-if="stats.filter" class="faint small">{{ locale === 'en' ? 'Without duplicate, QC-failed and secondary alignments. See Flagstat for all reads.' : '不含重复、质控失败和次要比对，全部读段见 Flagstat。' }}</span>
           <dl class="kv">
             <template v-for="(v, k) in stats.data" :key="k"><dt>{{ k }}</dt><dd class="num">{{ num(v as number) }}</dd></template>
           </dl>

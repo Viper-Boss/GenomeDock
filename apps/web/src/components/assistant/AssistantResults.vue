@@ -466,7 +466,7 @@ async function save() {
             </button>
           </div>
         </section>
-        <p class="muted">{{ qc.notes[0] }} {{ qc.notes[1] }}</p>
+        <p class="muted">{{ qc.notes.slice(0, 3).join(' ') }}</p>
         <p class="muted">
           {{
             l(

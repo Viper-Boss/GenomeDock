@@ -480,6 +480,48 @@ fn require_format(f: &FileRecord, allowed: &[FileFormat]) -> AppResult<()> {
     }
 }
 
+/// Clean header for a new CRAM. Sequences come from the verified reference the
+/// job is bound to. Any sequence that no longer matches it is refused.
+async fn cram_header(
+    ctx: &Ctx,
+    tools: &genome_tools::samtools::Tools,
+    input: &Path,
+) -> FResult<tempfile::NamedTempFile> {
+    let out = ctx
+        .run_tools(vec![tools.view_header(input)], "reading_header", None, vec![])
+        .await?;
+    let rid = ctx
+        .param_str("reference_id")
+        .ok_or_else(|| AppError::new(ErrorCode::ReferenceMissing))?;
+    let rows = crate::references::contigs(&ctx.app, &rid).await?;
+    // Comments in another encoding must survive unchanged. If the header is not
+    // UTF-8, use one char per byte here and turn them back when writing.
+    let (text, utf8) = match String::from_utf8(out.stdout) {
+        Ok(text) => (text, true),
+        Err(e) => (e.as_bytes().iter().map(|&b| char::from(b)).collect(), false),
+    };
+    let report = genome_core::reference::match_contigs(&genome_core::header::SamHeader::parse(&text).sequences, &rows);
+    if !report.allows_cram_encode() {
+        return Err(AppError::new(ErrorCode::ReferenceMismatch).into());
+    }
+    let md5: HashMap<&str, &str> = report
+        .rows
+        .iter()
+        .filter_map(|r| Some((r.name.as_str(), r.reference_md5.as_deref()?)))
+        .collect();
+    let header = genome_tools::samtools::cram_header(&text, |name| md5.get(name).copied())
+        .ok_or_else(|| AppError::new(ErrorCode::ReferenceMismatch))?;
+    let mut file = tempfile::NamedTempFile::new_in(ctx.app.cfg.private_dir())?;
+    let bytes: Vec<u8> = if utf8 {
+        header.into_bytes()
+    } else {
+        header.chars().map(|c| c as u8).collect()
+    };
+    std::io::Write::write_all(&mut file, &bytes)?;
+    std::io::Write::flush(&mut file)?;
+    Ok(file)
+}
+
 /// Resolve the reference to use and verify it matches the file.
 async fn checked_reference(
     app: &App,
@@ -2174,25 +2216,32 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
         JobKind::CramToBam | JobKind::BamToCram | JobKind::BamToSam | JobKind::SamToBam => {
             let out = output.ok_or_else(|| AppError::internal("output path"))?;
             let part = ctx.part_for(&out);
-            let cmd = match kind {
-                JobKind::CramToBam => tools.cram_to_bam(
+            // Deleted on drop. The header can name the sample, keep it private.
+            let header = if kind == JobKind::BamToCram {
+                Some(cram_header(ctx, &tools, &input).await?)
+            } else {
+                None
+            };
+            let cmds = match (kind, &header) {
+                (JobKind::CramToBam, _) => vec![tools.cram_to_bam(
                     &input,
                     reference
                         .as_deref()
                         .ok_or_else(|| AppError::new(ErrorCode::ReferenceMissing))?,
                     &part,
                     threads,
-                ),
-                JobKind::BamToCram => tools.to_cram(
+                )],
+                (JobKind::BamToCram, Some(header)) => tools.to_cram(
                     &input,
                     reference
                         .as_deref()
                         .ok_or_else(|| AppError::new(ErrorCode::ReferenceMissing))?,
+                    header.path(),
                     &part,
                     threads,
                 ),
-                JobKind::BamToSam => tools.to_sam(&input, reference.as_deref(), &part, threads),
-                _ => tools.sam_to_bam(&input, &part, threads),
+                (JobKind::BamToSam, _) => vec![tools.to_sam(&input, reference.as_deref(), &part, threads)],
+                _ => vec![tools.sam_to_bam(&input, &part, threads)],
             };
             let checkpoint = if ctx.job.params["checkpoint_id"].is_string() {
                 Some(
@@ -2203,12 +2252,13 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
                         reference
                             .as_deref()
                             .ok_or_else(|| AppError::new(ErrorCode::ReferenceMissing))?,
+                        header.as_ref().map(|h| h.path()),
                         &part,
                     )
                     .await?,
                 )
             } else {
-                ctx.run_tools(vec![cmd], "converting", Some(input.clone()), vec![part.clone()])
+                ctx.run_tools(cmds, "converting", Some(input.clone()), vec![part.clone()])
                     .await?;
                 None
             };
@@ -2430,6 +2480,8 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
             }
             let mut v = json!(sn);
             v["depth_bins"] = json!(genome_tools::samtools::depth_bins(&text));
+            // Results without this field counted duplicates in the bins.
+            v["depth_filter"] = json!(genome_tools::samtools::STATS_FILTER);
             let (fid, v2) = (f.id.clone(), json!(sn));
             app.db
                 .call(move |c| {
@@ -2437,7 +2489,10 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
                         c,
                         &fid,
                         "stats",
-                        json!({"computed_at": crate::now(), "tool": "samtools stats", "data": v2}),
+                        json!({
+                            "computed_at": crate::now(), "tool": "samtools stats", "data": v2,
+                            "filter": genome_tools::samtools::STATS_FILTER
+                        }),
                     )
                 })
                 .await?;

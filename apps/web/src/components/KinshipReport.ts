@@ -2,6 +2,7 @@
 import { modelSummary, type Model, type FixedPair } from './KinshipModel'
 import { linkageSummary, type LinkageInput } from './KinshipLinkage'
 import { jointSummary, type JointStudy } from './KinshipJoint'
+import { validCalls, variantOnly, type Calls } from './callNotes'
 type Stats = Record<
   'records' | 'eligible' | 'filtered' | 'missing' | 'low_quality' | 'unsupported' | 'unpaired',
   number
@@ -23,6 +24,7 @@ export interface Comparison {
     mendel_errors: number
     known_ibs0: number
   }[]
+  calls?: Calls[]
   left: Stats
   right: Stats
   comparable: number
@@ -82,13 +84,25 @@ export function summary(
     r.assembly === 'sandbox'
       ? l('合成练习 · 非人类标准参考', 'Synthetic exercise · nonstandard reference')
       : r.assembly
+  const people = [r.left, r.right, ...(r.third ? [r.third] : [])]
+  if (
+    r.calls &&
+    (r.calls.length !== people.length || !r.calls.every((c, i) => validCalls(c, people[i].eligible)))
+  )
+    throw new Error('Invalid call counts')
+  const names = ['A', 'B', 'C']
+  // On a complete marker panel every site was called, so no 0/0 is a finding.
+  const complete = !!r.model && r.model.complete === r.model.expected
+  const limited = people.map((s, i) => !complete && variantOnly(r.calls?.[i], s.eligible))
+  // Zero is a finding only if both files could have shown a mismatch.
+  const opposite = (n: number, other: number) => (n || !(limited[0] || limited[other]) ? fmt(n) : '—')
   const counts = [
     [l('可比位点', 'Comparable sites'), fmt(r.comparable)],
-    [l('不共享 · IBS0', 'None shared · IBS0'), fmt(r.ibs0)],
+    [l('不共享 · IBS0', 'None shared · IBS0'), opposite(r.ibs0, 1)],
     [l('共享一个 · IBS1', 'One shared · IBS1'), fmt(r.ibs1)],
     [l('共享两个 · IBS2', 'Two shared · IBS2'), fmt(r.ibs2)],
   ]
-  const warning = !r.comparable
+  const general = !r.comparable
     ? l(
         '没有可比位点。请检查两份文件的检测范围、质量和过滤条件。',
         'No comparable sites. Check the tested regions, call quality and filters in both files.',
@@ -103,6 +117,22 @@ export function summary(
         : r.represented < r.chromosomes || (!r.model && r.chromosomes < 22)
           ? l('部分常染色体没有可比数据。', 'Some autosomes have no comparable sites.')
           : ''
+  // C has no part in the A/B counts. It is named with the trio check instead.
+  const list = names.filter((_, i) => limited[i])
+  const ab = list.filter((name) => name !== 'C')
+  const warning = [
+    r.comparable && ab.length
+      ? l(
+          ab.join('、') + ' 几乎没有可用的 0/0 记录（须写明 ALT），IBS0 会偏低。“—”表示无法判断。',
+          'Almost no usable 0/0 records (ALT required) in ' +
+            ab.join(', ') +
+            '. IBS0 is understated. A dash means unknown.',
+        )
+      : '',
+    general,
+  ]
+    .filter(Boolean)
+    .join('\n')
   const trio = !!r.third
   if (
     r.trio_comparable > r.comparable ||
@@ -131,7 +161,7 @@ export function summary(
   const trioCounts = [
     [l('三方可比位点', 'Trio sites'), fmt(r.trio_comparable)],
     [l('遗传不一致', 'Mendel errors'), fmt(r.mendel_errors)],
-    [l('A 与 C · IBS0', 'A and C · IBS0'), fmt(r.known_ibs0)],
+    [l('A 与 C · IBS0', 'A and C · IBS0'), opposite(r.known_ibs0, 2)],
   ]
   const cols = [
     l('染色体', 'Chromosome'),
@@ -190,6 +220,14 @@ export function summary(
         ),
     l('方法背景，仅供参考，不代表符合鉴定标准。', 'Method background only. No claim of compliance.') +
       ' ISFG (2007, PMID 19083766) · PLINK 2.0 --mendel / IBS · GB/T 37223-2018',
+    ...(r.calls?.some((c) => c.unfiltered)
+      ? [
+          l(
+            '下列符合条件的记录未做过滤（FILTER 为“.”），只按 GQ 和 DP 筛选：',
+            'Eligible records that were never filtered (FILTER is "."), selected by GQ and DP only: ',
+          ) + r.calls.map((c, i) => names[i] + ' ' + fmt(c.unfiltered)).join(' · '),
+        ]
+      : []),
   ]
   return {
     model,
@@ -201,11 +239,25 @@ export function summary(
       : !r.trio_comparable
         ? l('无三方可比位点，无法检查遗传一致性。', 'No comparable trio sites for an inheritance check.')
         : r.mendel_errors
-          ? l(
-              '存在遗传不一致记录。请复核样本来源、分型和质量。',
-              'Mendel errors observed. Review sample origin, genotyping and quality.',
-            )
-          : '',
+          ? list.length
+            ? l(
+                '存在遗传不一致记录。' + list.join('、') + ' 缺少 0/0 记录，计数偏低。请复核样本来源、分型和质量。',
+                'Mendel errors observed, understated without 0/0 records in ' +
+                  list.join(', ') +
+                  '. Review samples and genotyping.',
+              )
+            : l(
+                '存在遗传不一致记录。请复核样本来源、分型和质量。',
+                'Mendel errors observed. Review sample origin, genotyping and quality.',
+              )
+          : list.length
+            ? l(
+                list.join('、') + ' 缺少 0/0 记录，会漏计遗传不一致，0 不能说明一致。',
+                'Without 0/0 records in ' +
+                  list.join(', ') +
+                  ' Mendel errors are missed. Zero does not show consistency.',
+              )
+            : '',
     notes,
     cols: cols.slice(0, trio ? 6 : 3),
     chromRows: r.per_chromosome.map((row) => {
@@ -215,10 +267,10 @@ export function summary(
       return [
         m[1],
         fmt(row.comparable),
-        row.comparable ? fmt(row.ibs0) : '—',
+        row.comparable ? opposite(row.ibs0, 1) : '—',
         fmt(row.trio_comparable),
         row.trio_comparable ? fmt(row.mendel_errors) : '—',
-        row.trio_comparable ? fmt(row.known_ibs0) : '—',
+        row.trio_comparable ? opposite(row.known_ibs0, 2) : '—',
       ].slice(0, trio ? 6 : 3)
     }),
     title: trio
@@ -248,8 +300,8 @@ export function summary(
       ...(r.third ? [fmt(r.third[key])] : []),
     ]),
     method: l(
-      '按常染色体序列 MD5 校验参考，比较位置、REF 和 ALT 一致的双等位单碱基位点。仅计 PASS、二倍体 GT、GQ ≥ 20、DP ≥ 10。',
-      'Reference checked by autosomal MD5. Counts use biallelic single-base sites with matching position, REF and ALT. Requires PASS, diploid GT, GQ ≥ 20 and DP ≥ 10.',
+      '按常染色体序列 MD5 校验参考，比较位置、REF 和 ALT 一致的双等位单碱基位点。仅计 FILTER 为 PASS 或“.”（未做过滤）的二倍体 GT，要求 GQ ≥ 20、DP ≥ 10。',
+      'Reference checked by autosomal MD5. Counts use biallelic single-base sites with matching position, REF and ALT. Requires FILTER PASS or "." (never filtered), diploid GT, GQ ≥ 20 and DP ≥ 10.',
     ),
 
     limits: l(

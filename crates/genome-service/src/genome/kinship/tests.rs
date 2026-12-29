@@ -80,7 +80,7 @@ fn consent_and_sample_separation() {
 fn quality_and_genotype_gates() {
     let mut stats = Stats::default();
     for row in [
-        "1\tA\tG\t.\t1/1\t30\t20",
+        "1\tA\tG\tLowQual\t1/1\t30\t20",
         "1\tA\tG\tPASS\t1/1\t30\t20\tLowQual",
         "1\tA\tG\tPASS\t0/.\t30\t20",
         "1\tA\tG\tPASS\t1/1\t.\t20",
@@ -103,6 +103,13 @@ fn quality_and_genotype_gates() {
             .dose,
         1
     );
+    assert_eq!(stats.calls(), json!({"reference": 0, "unfiltered": 0}));
+    // "." means that no filter was run. Depth and quality still decide.
+    assert!(genotype("1\tA\tG\t.\t0/0\t30\t20", &mut stats).unwrap().is_some());
+    assert!(genotype("1\tA\tG\t.\t0/1\t30\t9", &mut stats).unwrap().is_none());
+    assert_eq!(stats.calls(), json!({"reference": 1, "unfiltered": 1}));
+    // Checkpoints of chip scans keep their format.
+    assert!(json!(stats).get("reference").is_none() && json!(stats).get("unfiltered").is_none());
 }
 
 #[test]
@@ -227,6 +234,14 @@ async fn offline_synthetic_trio() {
     assert_eq!(report["mendel_errors"], 2);
     assert_eq!(report["known_ibs0"], 1);
     assert_eq!(report["third"]["missing"], 1);
+    assert_eq!(
+        report["calls"],
+        json!([
+            {"reference": 1, "unfiltered": 0},
+            {"reference": 2, "unfiltered": 0},
+            {"reference": 2, "unfiltered": 0}
+        ])
+    );
     assert_eq!(report["left"]["unsupported"], 2);
     assert!(!report.to_string().contains("synthetic"));
     assert!(report.get("model").is_none());

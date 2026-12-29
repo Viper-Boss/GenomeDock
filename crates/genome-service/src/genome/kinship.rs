@@ -161,6 +161,18 @@ struct Stats {
     low_quality: u64,
     unsupported: u64,
     unpaired: u64,
+    // Reported by calls(). Not part of the saved chip checkpoint format.
+    #[serde(skip)]
+    reference: u64,
+    #[serde(skip)]
+    unfiltered: u64,
+}
+impl Stats {
+    // Eligible 0/0 calls, and eligible calls whose FILTER is "." (never
+    // filtered). A file without 0/0 records cannot show opposite homozygotes.
+    fn calls(&self) -> Value {
+        json!({"reference": self.reference, "unfiltered": self.unfiltered})
+    }
 }
 #[derive(Default, Serialize)]
 struct Counts {
@@ -198,7 +210,10 @@ fn genotype(line: &str, stats: &mut Stats) -> AppResult<Option<Call>> {
     if cols.next().is_some() {
         return Err(invalid());
     }
-    if filter != "PASS" || ft.is_some_and(|v| v != "." && v != "PASS") {
+    // VCF 4.x: "." means that no filters were applied, not that one failed.
+    // Many single-sample callers write it. Depth and quality still apply, and
+    // the report states how many of these calls were used.
+    if !matches!(filter, "PASS" | ".") || ft.is_some_and(|v| v != "." && v != "PASS") {
         stats.filtered += 1;
         return Ok(None);
     }
@@ -223,11 +238,14 @@ fn genotype(line: &str, stats: &mut Stats) -> AppResult<Option<Call>> {
         stats.low_quality += 1;
         return Ok(None);
     }
+    let dose = (x - b'0') + (y - b'0');
     stats.eligible += 1;
+    stats.reference += u64::from(dose == 0);
+    stats.unfiltered += u64::from(filter == ".");
     Ok(Some(Call {
         pos,
         bases: [r, a],
-        dose: (x - b'0') + (y - b'0'),
+        dose,
     }))
 }
 
@@ -500,6 +518,7 @@ async fn analyze(
             return Err(invalid());
         }
     }
+    let calls = stats[..ids.len()].iter().map(Stats::calls).collect::<Vec<_>>();
     let [mut left, mut right, mut third] = stats;
     left.unpaired = left.eligible - total.comparable;
     right.unpaired = right.eligible - total.comparable;
@@ -509,6 +528,7 @@ async fn analyze(
         report["model"] = evidence.report(&panel, ids.len() == 3);
     }
     report["assembly"] = json!(assembly);
+    report["calls"] = json!(calls);
     report["left"] = json!(left);
     report["right"] = json!(right);
     report["third"] = json!((ids.len() == 3).then_some(third));

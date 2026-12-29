@@ -344,6 +344,8 @@ impl Report {
         let mut result = json!(self);
         if self.alignment.is_some() {
             result["resumed"] = json!(self.resumed);
+        } else if let Some(wgs) = &self.wgs {
+            result["wgs_calls"] = wgs.calls();
         }
         result["left"] = json!(left.summary);
         result["right"] = json!(right.map(|c| &c.summary));

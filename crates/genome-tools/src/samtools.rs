@@ -71,27 +71,48 @@ impl Tools {
     }
 
     /// CRAM → BAM using a verified external reference.
+    ///
+    /// Conversions use `--no-PG`: the @PG line would otherwise record the full
+    /// command, including local directory names, inside the output file.
     pub fn cram_to_bam(&self, input: &Path, reference: &Path, output: &Path, threads: u32) -> ToolCommand {
         self.sam()
-            .args(["view", "-@", &threads_arg(threads), "-b", "-T"])
+            .args(["view", "--no-PG", "-@", &threads_arg(threads), "-b", "-T"])
             .arg(reference)
             .arg("-o")
             .arg(output)
             .arg(input)
     }
 
-    /// BAM/SAM → CRAM (reference embedded by M5 only, not the sequence).
-    pub fn to_cram(&self, input: &Path, reference: &Path, output: &Path, threads: u32) -> ToolCommand {
-        self.sam()
-            .args(["view", "-@", &threads_arg(threads), "-C", "-T"])
+    /// BAM/SAM → CRAM (reference identified by M5 only, not the sequence).
+    ///
+    /// The encoder always writes the absolute FASTA path to @SQ UR. `header` is
+    /// a file made by [`cram_header`] that replaces it on the fly, so no copy
+    /// with the path ever reaches the disk.
+    pub fn to_cram(
+        &self,
+        input: &Path,
+        reference: &Path,
+        header: &Path,
+        output: &Path,
+        threads: u32,
+    ) -> Vec<ToolCommand> {
+        let encode = self
+            .sam()
+            .args(["view", "--no-PG", "-@", &threads_arg(threads), "-C", "-T"])
             .arg(reference)
-            .arg("-o")
-            .arg(output)
-            .arg(input)
+            .args(["-o", "-"])
+            .arg(input);
+        let clean = self
+            .sam()
+            .args(["reheader", "-P"])
+            .arg(header)
+            .arg("-")
+            .stdout_to(output);
+        vec![encode, clean]
     }
 
     pub fn to_sam(&self, input: &Path, reference: Option<&Path>, output: &Path, threads: u32) -> ToolCommand {
-        let mut c = self.sam().args(["view", "-@", &threads_arg(threads), "-h"]);
+        let mut c = self.sam().args(["view", "--no-PG", "-@", &threads_arg(threads), "-h"]);
         if let Some(r) = reference {
             c = c.arg("-T").arg(r);
         }
@@ -100,7 +121,7 @@ impl Tools {
 
     pub fn sam_to_bam(&self, input: &Path, output: &Path, threads: u32) -> ToolCommand {
         self.sam()
-            .args(["view", "-@", &threads_arg(threads), "-b", "-o"])
+            .args(["view", "--no-PG", "-@", &threads_arg(threads), "-b", "-o"])
             .arg(output)
             .arg(input)
     }
@@ -159,8 +180,13 @@ impl Tools {
         }
     }
 
+    /// Skips the same reads as `samtools coverage`, so the depth distribution
+    /// and the mean depth describe the same data. Totals including duplicates
+    /// come from flagstat.
     pub fn stats(&self, input: &Path, reference: Option<&Path>, threads: u32) -> ToolCommand {
-        let mut c = self.sam().args(["stats", "-@", &threads_arg(threads)]);
+        let mut c = self
+            .sam()
+            .args(["stats", "-@", &threads_arg(threads), "-F", STATS_FILTER]);
         if let Some(r) = reference {
             c = c.arg("--reference").arg(r);
         }
@@ -210,13 +236,67 @@ impl FastqOutputs {
     }
 }
 
-/// Parsed `samtools stats` summary numbers (`SN` section).
+/// Secondary, QC-failed and duplicate reads. Unmapped reads have no depth.
+pub const STATS_FILTER: &str = "0x700";
+
+/// Header for a new CRAM: the source header with the verified M5 of every
+/// sequence and without any @SQ UR. `None` if a sequence is not in the
+/// reference or has another M5.
+pub fn cram_header<'a>(source: &str, md5: impl Fn(&str) -> Option<&'a str>) -> Option<String> {
+    let mut out = String::with_capacity(source.len());
+    for line in source.lines() {
+        if !line.starts_with("@SQ\t") {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        let expected = md5(line.split('\t').find_map(|f| f.strip_prefix("SN:"))?)?;
+        let mut found = false;
+        for (i, field) in line.split('\t').enumerate() {
+            if field.starts_with("UR:") {
+                continue;
+            }
+            if let Some(value) = field.strip_prefix("M5:") {
+                if !value.eq_ignore_ascii_case(expected) {
+                    return None;
+                }
+                found = true;
+            }
+            if i > 0 {
+                out.push('\t');
+            }
+            out.push_str(field);
+        }
+        if !found {
+            out.push_str("\tM5:");
+            out.push_str(expected);
+        }
+        out.push('\n');
+    }
+    Some(out)
+}
+
+/// Parsed `samtools stats` summary numbers (`SN` section). Counters that are
+/// always zero because of [`STATS_FILTER`] are left out: a zero there would
+/// read as "no duplicates". The raw total is left out as well. With a filter
+/// it also counts secondary alignments, so it is not a number of reads.
 pub fn parse_stats_sn(text: &str) -> BTreeMap<String, f64> {
     text.lines()
         .filter_map(|l| l.strip_prefix("SN\t"))
         .filter_map(|l| {
             let mut it = l.split('\t');
             let key = it.next()?.trim_end_matches(':').trim().to_string();
+            if matches!(
+                key.as_str(),
+                "raw total sequences"
+                    | "filtered sequences"
+                    | "reads duplicated"
+                    | "bases duplicated"
+                    | "reads QC failed"
+                    | "non-primary alignments"
+            ) {
+                return None;
+            }
             let val = it.next()?.trim().parse::<f64>().ok()?;
             Some((key, val))
         })
@@ -369,6 +449,7 @@ mod tests {
             args,
             [
                 "view",
+                "--no-PG",
                 "-@",
                 "3",
                 "-b",
@@ -384,6 +465,31 @@ mod tests {
             .envs
             .iter()
             .any(|(k, v)| k == "REF_PATH" && v.to_string_lossy().starts_with("/app/refcache")));
+    }
+
+    #[test]
+    fn cram_header_drops_paths_and_fails_closed() {
+        let source =
+            "@HD\tVN:1.6\n@SQ\tSN:1\tLN:9\tUR:/home/private/g.fa\tAS:x\n@SQ\tSN:2\tLN:9\tM5:BB\n@CO\tUR:kept\n";
+        let md5 = |name: &str| match name {
+            "1" => Some("aa"),
+            "2" => Some("bb"),
+            _ => None,
+        };
+        assert_eq!(
+            cram_header(source, md5).unwrap(),
+            "@HD\tVN:1.6\n@SQ\tSN:1\tLN:9\tAS:x\tM5:aa\n@SQ\tSN:2\tLN:9\tM5:BB\n@CO\tUR:kept\n"
+        );
+        assert!(cram_header("@SQ\tSN:3\tLN:9\n", md5).is_none());
+        assert!(cram_header("@SQ\tSN:2\tLN:9\tM5:cc\n", md5).is_none());
+    }
+
+    #[test]
+    fn stats_skip_the_reads_coverage_skips() {
+        let c = tools().stats(Path::new("/d/s.bam"), None, 1);
+        assert!(c.args.windows(2).any(|w| w[0] == "-F" && w[1] == STATS_FILTER));
+        let sn = parse_stats_sn("SN\traw total sequences:\t12\nSN\treads mapped:\t9\nSN\treads duplicated:\t0\n");
+        assert_eq!(sn.keys().collect::<Vec<_>>(), ["reads mapped"]);
     }
 
     #[test]
@@ -403,8 +509,8 @@ mod tests {
 
     #[test]
     fn parses_stats_and_coverage() {
-        let sn = parse_stats_sn("CHK\tx\nSN\traw total sequences:\t1000\t# c\nSN\treads mapped:\t990\n");
-        assert_eq!(sn["raw total sequences"], 1000.0);
+        let sn = parse_stats_sn("CHK\tx\nSN\tsequences:\t1000\t# c\nSN\treads mapped:\t990\n");
+        assert_eq!(sn["sequences"], 1000.0);
         assert_eq!(sn["reads mapped"], 990.0);
 
         let cov = "#rname\tstartpos\tendpos\tnumreads\tcovbases\tcoverage\tmeandepth\tmeanbaseq\tmeanmapq\n\

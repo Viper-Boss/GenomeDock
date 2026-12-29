@@ -437,6 +437,7 @@ mod tests {
             assert_eq!(&result[key], expected);
         }
         assert_eq!(result["represented"], 1);
+        assert_eq!(result["wgs_calls"], json!({"reference": 1, "unfiltered": 0}));
         assert_eq!(
             result["per_chromosome"],
             json!([

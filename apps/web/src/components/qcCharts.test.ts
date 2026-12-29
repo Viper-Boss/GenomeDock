@@ -55,8 +55,11 @@ it('allows only complete safe samtools COV counts and avoids false zero and full
 })
 
 it('uses only observed positions as the denominator, handles real zeros and hides invalid data', async () => {
-  const w = mount(ObservedDepth, { props: { histogram: [1, 2, 3, 3, 1, 0] }, global: { plugins } })
+  const w = mount(ObservedDepth, { props: { histogram: [1, 2, 3, 3, 1, 0], sameReads: true }, global: { plugins } })
   const status = () => w.get('[role=status]').text()
+  expect(w.get('[data-test=depth-scope]').text()).toContain('same reads as the mean depth')
+  await w.setProps({ sameReads: false })
+  expect(w.get('[data-test=depth-scope]').text()).toContain('may include marked duplicate reads')
   expect(status()).toContain('≥10×')
   expect(status()).toContain('70%')
   await w.findAll('button')[4].trigger('click')

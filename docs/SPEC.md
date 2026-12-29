@@ -306,7 +306,7 @@ GenomeDock/
 samtools view -H input.cram
 samtools quickcheck -v input.cram
 samtools faidx matched_reference.fa
-samtools view -@ 4 -b -T matched_reference.fa -o output.tmp.bam input.cram
+samtools view --no-PG -@ 4 -b -T matched_reference.fa -o output.tmp.bam input.cram
 samtools index output.bam
 samtools collate -u -O input.bam | samtools fastq -1 R1.fastq.gz -2 R2.fastq.gz -0 other.fastq.gz -s singleton.fastq.gz -
 ```

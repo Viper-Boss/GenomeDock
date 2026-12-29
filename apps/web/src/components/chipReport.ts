@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Summary } from './KinshipReport'
 import type { AlignmentFormat } from './kinshipFiles'
+import { validCalls, variantOnly, type Calls } from './callNotes'
 
 export const formats = { wegene: 'WeGene', '23andme': '23andMe', ancestry: 'AncestryDNA' }
 export type Format = keyof typeof formats
@@ -30,6 +31,7 @@ export type ChipResult = Counts & {
   left: ChipStats
   right: ChipStats | null
   wgs: WgsStats | null
+  wgs_calls?: Calls
   alignment?: { format: AlignmentFormat; uncovered: number } | null
   coverage?: ChipCoverageRow[] | null
   resumed?: number
@@ -131,9 +133,14 @@ export function chipSummary(
   check(r.per_chromosome.filter((c) => c.comparable > 0).length === r.represented)
   for (const k of counts) check(r.per_chromosome.reduce((sum, c) => sum + c[k], 0) === r[k])
   checkCoverage(r)
+  if (r.wgs_calls) check(!!r.wgs && !alignment && validCalls(r.wgs_calls, r.wgs.eligible))
+  const limited = !!r.wgs && variantOnly(r.wgs_calls, r.wgs.eligible)
+  const unfiltered = r.wgs_calls?.unfiltered ?? 0
 
   const l = (zh: string, english: string) => en ? english : zh
   const fmt = (n: number) => n.toLocaleString(en ? 'en-US' : 'zh-CN')
+  // Zero is a finding only if the VCF lists reference calls at all.
+  const opposite = (n: number) => (n || !limited ? fmt(n) : '—')
   const b = r.right ?? r.wgs!
   const chipNote = (s: ChipStats) =>
     formats[s.format] + ' · ' + sourceName(s, en) + ' · ' +
@@ -144,26 +151,33 @@ export function chipSummary(
         ' · 仅扫描 A 的实测候选位点。缺失中有 ' + fmt(r.alignment!.uncovered) + ' 个位点未返回记录（含无合格覆盖）。未覆盖不推定为 0/0。',
         ' · Targets are eligible A sites. Missing calls include ' + fmt(r.alignment!.uncovered) + ' sites without a record, including sites without usable coverage. Never assume 0/0 for uncovered sites.',
       )
-    : l('单样本 VCF · PASS、二倍体 GT、GQ ≥ 20、DP ≥ 10。仅记录变异的 VCF 会产生选择偏差。', 'Single-sample VCF · PASS, diploid GT, GQ ≥ 20, DP ≥ 10. Variant-only VCFs bias the comparison.')
+    : l('单样本 VCF · FILTER 为 PASS 或“.”（未做过滤）、二倍体 GT、GQ ≥ 20、DP ≥ 10。仅记录变异的 VCF 会产生选择偏差。', 'Single-sample VCF · FILTER PASS or "." (never filtered), diploid GT, GQ ≥ 20, DP ≥ 10. Variant-only VCFs bias the comparison.') +
+      (unfiltered ? l(' 其中 ' + fmt(unfiltered) + ' 条未做过滤。', ' ' + fmt(unfiltered) + ' records were never filtered.') : '')
   const metrics = [
     [l('可比位点', 'Comparable sites'), fmt(r.comparable)],
-    [l('不共享 · IBS0', 'None shared · IBS0'), fmt(r.ibs0)],
+    [l('不共享 · IBS0', 'None shared · IBS0'), opposite(r.ibs0)],
     [l('共享一个 · IBS1', 'One shared · IBS1'), fmt(r.ibs1)],
     [l('共享两个 · IBS2', 'Two shared · IBS2'), fmt(r.ibs2)],
   ]
+  const general = !r.comparable
+    ? l('没有可比位点。请检查参考版本、分型范围和质量。', 'No comparable sites. Review builds, coverage and quality.')
+    : r.ibs2 === r.comparable
+      ? l('全部可比位点一致。请检查是否重复使用了同一样本，或重合位点过少。', 'All compared calls agree. Check for duplicate samples and limited overlap.')
+      : r.represented < 22
+        ? l('部分常染色体缺少可比位点，证据不足。', 'Some autosomes lack comparable sites. Evidence is insufficient.')
+        : ''
   return {
     title: l('芯片双样本位点比较', 'Two-sample chip comparison'),
     date: date.toISOString().slice(0, 19).replace('T', ' ') + ' UTC',
     assembly: r.assembly,
     scope: l('存在可比位点的常染色体', 'Autosomes with comparable sites') + '  ' + r.represented + ' / 22',
     counts: r.comparable ? metrics : metrics.slice(0, 1),
-    warning: !r.comparable
-      ? l('没有可比位点。请检查参考版本、分型范围和质量。', 'No comparable sites. Review builds, coverage and quality.')
-      : r.ibs2 === r.comparable
-        ? l('全部可比位点一致。请检查是否重复使用了同一样本，或重合位点过少。', 'All compared calls agree. Check for duplicate samples and limited overlap.')
-        : r.represented < 22
-          ? l('部分常染色体缺少可比位点，证据不足。', 'Some autosomes lack comparable sites. Evidence is insufficient.')
-          : '',
+    warning: [
+      r.comparable && limited
+        ? l('B 几乎没有可用的 0/0 记录（须写明 ALT），IBS0 会偏低。“—”表示无法判断。', 'Almost no usable 0/0 records (ALT required) in B. IBS0 is understated. A dash means unknown.')
+        : '',
+      general,
+    ].filter(Boolean).join('\n'),
     labels: [l('质量检查', 'Quality review'), 'A · ' + formats[left.format], 'B · ' + (right ? formats[right.format] : alignment?.toUpperCase() ?? 'WGS')],
     rows: [
       [alignment ? l('芯片记录 / 扫描目标', 'Chip records / targets') : l('读取记录', 'Records read'), fmt(left.records), fmt(b.records)],
@@ -192,7 +206,7 @@ export function chipSummary(
       l('IBS0、IBS1、IBS2 分别统计两份分型共享 0、1、2 个等位基因的位点数，不能折算成亲子概率。', 'IBS0, IBS1 and IBS2 count sites sharing zero, one or two alleles. They cannot be converted into a parentage probability.'),
     ],
     cols: [l('染色体', 'Chromosome'), l('可比位点', 'Compared'), 'IBS0', 'IBS1', 'IBS2'],
-    chromRows: r.per_chromosome.map((c) => [String(c.chrom), ...counts.map((k) => fmt(c[k]))]),
+    chromRows: r.per_chromosome.map((c) => [String(c.chrom), ...counts.map((k) => k === 'ibs0' ? opposite(c[k]) : fmt(c[k]))]),
     model: null, linkage: null, joint: null, trioCounts: [], trioWarning: '',
   }
 }

@@ -5,7 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { bins } from './qcExport'
 import { cutoffs, observedCounts, percentage } from './qcCharts'
 
-const props = defineProps<{ histogram: number[] | null }>()
+const props = defineProps<{ histogram: number[] | null; sameReads: boolean }>()
 const { locale } = useI18n()
 const l = (zh: string, en: string) => locale.value === 'en' ? en : zh
 const num = (n: number) => n.toLocaleString(locale.value)
@@ -43,6 +43,13 @@ const above = computed(() => chart.value?.counts.slice(selected.value).reduce((s
     <p class="muted small">{{ l(
       '点一行，查看达到该档下限的观测位置占比。每条表示该档的碱基数。samtools stats 不计未覆盖的位置。',
       'Select a row to see the share at or above its lower bound. Each bar counts bases in one bin. Uncovered positions are excluded by samtools stats.',
+    ) }}</p>
+    <p v-if="chart" :class="['small', sameReads ? 'muted' : 'notice warn']" data-test="depth-scope">{{ sameReads ? l(
+      '与平均深度使用相同的读段，不含重复、质控失败和次要比对。',
+      'Uses the same reads as the mean depth. Duplicates, QC failures and secondary alignments are excluded.',
+    ) : l(
+      '这份结果来自旧版，分布可能计入了已标记的重复读段，比平均深度偏高。重新运行质控即可统一。',
+      'An older result. This distribution may include marked duplicate reads and read higher than the mean depth. Run QC again to align them.',
     ) }}</p>
   </section>
 </template>
