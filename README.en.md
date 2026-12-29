@@ -65,11 +65,13 @@ Download the package for your platform and its matching `.sha256` file from the 
 <details>
 <summary><b>Build and run with Docker Compose</b></summary>
 
-Replace `/path/to/genomes` in [compose.yaml](packaging/docker/compose.yaml) with a directory on the host. The container sees it as `/genomes`. The example enables anonymous statistics by default. Set `GENOMEDOCK_USAGE_STATS` to `"off"` to opt out. Run this command from the repository root.
+Replace `/path/to/genomes` in [compose.yaml](packaging/docker/compose.yaml) with a directory on the host. The container sees it as `/genomes`. New installations start with anonymous statistics off. You can opt in during first-run setup or in Settings. Run this command from the repository root.
 
 ```bash
 docker compose -f packaging/docker/compose.yaml up -d --build
 ```
+
+To create the first administrator, run `docker compose -f packaging/docker/compose.yaml exec genomedock cat /data/.service/setup-code` on the server and enter the one-time code in the web form. A restart replaces the code. Keep it private. Existing administrators can sign in as usual.
 
 Open `http://<host>:17878` on a trusted network. Consider mounting the originals read-only and providing a separate writable folder for outputs. See [packaging and deployment](docs/PACKAGING.md).
 

@@ -4,13 +4,17 @@
 
 - 格式转换不再向结果文件新增本机路径。BAM / SAM / CRAM 互转不记录命令行（`@PG CL`），新生成的 CRAM 按已验证的 MD5 标识参考，不含参考文件路径（`@SQ UR`）。源文件头里原有的 `@PG` 内容会保留。旧版生成的文件不会自动改写，分享前请用新版从原始文件重新转换。把旧版的结果再转一次，里面已有的路径不会消失。在其他软件里打开新的 CRAM 时，可能需要手动指定参考 FASTA。
 - 亲子比对和芯片比对会识别仅记录变异的 VCF。缺少写明 ALT 的 0/0 记录时提示 IBS0 偏低，IBS0 为 0 则显示为无法判断。
-- 亲子比对接受 FILTER 为 `.`（未做过滤）的记录，仍要求 GQ ≥ 20、DP ≥ 10，并在报告中列出这类记录的数量。明确未通过过滤的记录照旧排除。
+- VCF 亲缘和芯片比对默认只接受 PASS。显式兼容模式可纳入未过滤的 `.`，仍要求 GQ ≥ 20、DP ≥ 10。界面和 PDF 区分候选与实际使用数。计算亲权指数时禁用兼容模式。
+- BAM / CRAM 转换或提取 FASTQ 前强制检查输入。比对格式互转会在发布前额外扫描输入和输出，核对读段数、顺序及 11 个必填字段。大文件转换耗时会增加。
+- NAS 新建管理员需要一次性设置码。支持 HTTPS 安全 Cookie、指定反向代理和网页 CSP。新安装默认关闭匿名统计。更新 Rust 依赖并加入 RustSec 检查。
 - VCF 文件头缺少序列 MD5 时仍会拒绝，但会说明原因，并提示先运行「变异归一化」。
 - 质控报告的深度分布与平均深度改用相同的读段，不计重复、质控失败和次要比对。注明平均深度的分母，另列已覆盖位置的平均深度。旧结果会标明口径不同，重新运行即可更新。测序统计摘要同样不再计入这些读段，总量请看 Flagstat。
 
 - Conversions no longer add local paths to the output. SAM, BAM and CRAM conversions skip the `@PG` command line, and a new CRAM identifies its reference by verified MD5 without `@SQ UR`. Existing `@PG` lines from the source are kept, and files made by older versions are not rewritten. To share such data, convert the original file again. Converting an older result keeps the paths it already has. Other programs may need to be told which reference FASTA to use for a new CRAM.
 - Kinship and chip comparisons detect variant-only VCFs. Without 0/0 records that name an ALT allele the report warns that IBS0 is understated and shows a dash instead of zero.
-- Kinship comparisons accept records whose FILTER is `.` (never filtered) with GQ ≥ 20 and DP ≥ 10, and state how many were used. Records that failed a filter are still excluded.
+- VCF kinship and chip comparisons default to PASS. Explicit compatibility mode accepts unfiltered `.` records with GQ ≥ 20 and DP ≥ 10. Reports and PDFs distinguish candidates from used sites. The parentage index requires strict mode.
+- BAM and CRAM input checks are mandatory before conversion or FASTQ extraction. Alignment conversions scan both files to verify read counts, order and the eleven required fields before publishing. Large jobs take longer.
+- First administrator setup now requires a local code. Added HTTPS cookie and trusted proxy options, a web CSP, opt-in statistics defaults, Rust dependency updates and RustSec checks.
 - A VCF header without sequence MD5s is still refused, with an explanation and a pointer to Normalize variants.
 - The QC depth distribution and mean depth now use the same reads, without duplicates, QC failures and secondary alignments. Reports state the denominator and add the mean over covered positions. Older results are labelled. The stats summary follows the same filter, see Flagstat for totals.
 

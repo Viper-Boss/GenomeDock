@@ -67,11 +67,13 @@
 <details>
 <summary><b>Docker 从源码部署</b></summary>
 
-先把 [compose.yaml](packaging/docker/compose.yaml) 中的 `/path/to/genomes` 改成主机上的实际目录，容器内路径为 `/genomes`。示例默认开启匿名统计，如需关闭，将 `GENOMEDOCK_USAGE_STATS` 设为 `"off"`。在仓库根目录运行以下命令。
+先把 [compose.yaml](packaging/docker/compose.yaml) 中的 `/path/to/genomes` 改成主机上的实际目录，容器内路径为 `/genomes`。新安装默认关闭匿名统计，可在首次向导或设置中主动开启。在仓库根目录运行以下命令。
 
 ```bash
 docker compose -f packaging/docker/compose.yaml up -d --build
 ```
+
+首次创建管理员前，在服务器上运行 `docker compose -f packaging/docker/compose.yaml exec genomedock cat /data/.service/setup-code`，将一次性设置码填入网页。服务重启后请重新读取。已有管理员直接登录。请勿分享设置码或将其写入日志。
 
 在可信局域网内打开 `http://<主机地址>:17878`。为输出单独准备可写目录，原始数据建议只读挂载。详见[打包与部署](docs/PACKAGING.md)。
 
@@ -145,8 +147,8 @@ from source by the public [GitHub Actions workflow](.github/workflows/packages.y
 
 隐私 / Privacy: This program will not transfer any information to other networked systems unless
 specifically requested by the user or the person installing or operating it — **except** the anonymous
-usage statistics described in the [privacy policy](docs/PRIVACY.md), which are shown during installation
-and can be turned off there or at any time in Settings. 见 [隐私政策](docs/PRIVACY.md)。
+usage statistics described in the [privacy policy](docs/PRIVACY.md), which are off on new installations
+and can be enabled during first-run setup or changed at any time in Settings. 见 [隐私政策](docs/PRIVACY.md)。
 
 以 v0.1.7 为例，在下载目录打开 PowerShell，执行以下命令。请将完整结果与同名 `.sha256` 文件比较。若不一致，请停止安装。
 

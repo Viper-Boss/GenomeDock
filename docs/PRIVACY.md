@@ -133,12 +133,11 @@ Desktop preview builds with `offline-first` start offline with usage statistics 
 | 发给谁 | NKN 节点：先用你在“设置 → 隐私与统计”中填写的节点，再用程序自动发现并缓存的节点（向能连上的节点查询其相邻节点，逐个测速后保存在 `nkn_nodes.json`，每天更新一次），最后用内置的公共节点（`mainnet-rpc-node-0001.nkn.org`、`seed.nkn.org`、`mainnet-seed-000x.nkn.org`）。设置环境变量 `GENOMEDOCK_NKN_RPC` 后只连它指定的节点。节点测速只发送“查询最新区块高度”的请求。交易会写入**公开的 NKN 区块链**。 |
 | 不发送什么 | 基因数据、文件名、路径、用户名、设备信息、硬件标识、使用时长或任何功能使用记录。 |
 | 谁能看到 | 任何人都能在 NKN 区块链上看到“某个 NKN 地址订阅了这些主题”。该地址是随机生成的，与你的身份无关。与任何联网请求一样，接收请求的 NKN 节点能看到你的公网 IP 地址。 |
-| 何时开始 | 完成首次启动向导之后（向导中说明并提供开关）。 |
+| 何时开始 | 新安装默认关闭。完成首次使用向导并主动选择参加后才会签到。 |
 
 **如何关闭**（关闭后不再发送交易，也不再读取人数）：
 
-- **安装时**：Windows 安装程序会显示本隐私说明并询问是否参与，选“否”即关闭；
-  飞牛 fnOS 安装向导中关闭“参与匿名使用人数统计”开关；Docker 设置环境变量 `GENOMEDOCK_USAGE_STATS=off`。
+- **安装时**：升级时默认保留原选择。Windows 安装程序询问是否保留设置，选“否”即关闭。飞牛 fnOS 可勾选“关闭已开启的匿名统计”。Docker 可设置 `GENOMEDOCK_USAGE_STATS=off`。
 - **首次启动向导**中关闭开关。
 - 任何时候在 **设置 → 隐私与统计** 中关闭。
 
@@ -180,7 +179,7 @@ Diagnostics are prepared locally from selected fields and saved only after previ
 
 应用数据目录（Windows：`%LOCALAPPDATA%\io.github.viperboss.genomedock\`；fnOS：应用数据目录；Docker：`/data`）
 中保存数据库、设置、下载状态和 NKN 身份文件。卸载时 Windows 与 fnOS 默认保留这些数据（fnOS 卸载向导可选择删除）；
-你可以随时手动删除。NAS 版的管理员密码只保存 Argon2id 哈希，会话令牌只保存 SHA-256。
+你可以随时手动删除。NAS 版的管理员密码只保存 Argon2id 哈希，会话令牌只保存 SHA-256。首次通过网页创建管理员时，设置码临时保存在服务数据目录的 `.service/setup-code`，不会写入应用日志。服务重启会更换设置码，设置成功后删除。
 
 ## 5. 变更与联系
 
@@ -206,8 +205,11 @@ project; the maintainers never receive your data.
   topic names `genomedock.usage.24h|30d|90d`, the subscription duration and a signature, and reads the subscriber
   counts of those topics. The transactions are public on the NKN blockchain. No genome data, file names, paths,
   user names, device information or feature usage are sent; as with any network request, the NKN nodes see your
-  public IP address. Turn it off in the Windows installer (answer "No"), in the fnOS install wizard, with
-  `GENOMEDOCK_USAGE_STATS=off` (Docker), in the first-run wizard, or at any time in Settings → Privacy.
+  public IP address. New installations start with statistics off. Updates preserve the saved choice unless you
+  decline in the installer or set `GENOMEDOCK_USAGE_STATS=off` in Docker. You can opt in during first-run
+  setup or change your choice at any time in Settings → Privacy.
+- **First administrator.** The server keeps a temporary code in `.service/setup-code` in its data directory.
+  A restart replaces it. Setup removes it. The application does not log the code.
 - **Only when you act**: downloads of public reference data from official sources (NCBI, 1000 Genomes/EBI, UCSC)
   or a URL you enter; on-demand downloads of open-source bioinformatics tools and shared runtimes (Temurin JRE 21,
   uv, SeqKit, mosdepth, Picard) from pinned HTTPS releases with mandatory SHA-256 verification

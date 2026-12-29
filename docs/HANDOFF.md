@@ -1,6 +1,6 @@
 # GenomeDock 交接文档 / Handoff
 
-> 更新于 2026-12-29。本文对应版本 **v0.1.7**，发布状态以 [GitHub Releases](https://github.com/Viper-Boss/GenomeDock/releases) 为准。
+> 正式版 **v0.1.7**。当前源码另含 #58 及后续未发布改动。详见[本地验证记录](INCREMENTAL.md)和 [GitHub Releases](https://github.com/Viper-Boss/GenomeDock/releases)。
 > 接手的人（或 AI 助手）请先完整读完本文，再读 [README](../README.md)、[SPEC](SPEC.md)、[SECURITY](SECURITY.md)。
 
 ---
@@ -86,7 +86,7 @@ pnpm -C apps/web install && pnpm -C apps/web typecheck && pnpm -C apps/web test 
 # 本地运行服务端（先构建前端，因为前端是编译进二进制的）
 pnpm -C apps/web build
 cargo run -p genomedock-server -- serve --data-dir ./gd-data --root /path/to/genomes --port 17878
-# 浏览器打开 http://localhost:17878，第一次访问会要求创建管理员账号
+# 浏览器打开 http://localhost:17878，首次创建管理员须使用服务数据目录中的 .service/setup-code
 
 # 前端热更新开发（会把 /api 代理到 17878 端口）
 pnpm -C apps/web dev
@@ -135,10 +135,11 @@ pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build
   - 相关文件：`packaging/signpath/artifact-configuration.xml`、`docs/CODE_SIGNING.md`、`docs/SIGNPATH_APPLICATION.md`（申请步骤和可以直接复制的申请表答案）。
 - 以后想签名：按 `docs/SIGNPATH_APPLICATION.md` 申请，获批后在 GitHub 填上上面两项配置即可，代码不用改。之后每次发版，要在 SignPath 网页上手动批准两个签名请求。
 
-### 5.2 匿名使用人数统计（NKN）默认开启
-- 原理：每个安装在本机生成随机的 NKN 身份，每 24 小时向 NKN 区块链的 3 个主题提交订阅，订阅分别在 2 / 31 / 91 天后过期，据此统计 24 小时 / 30 天 / 90 天内的使用人数。只公开公钥和主题名。
-- **关闭入口一个都不能少**：Windows 安装程序的隐私说明页、飞牛安装向导的开关、Docker 的 `GENOMEDOCK_USAGE_STATS=off`、首次启动向导、设置 → 隐私与统计。
-  - 安装程序选“否”时，会写一个 `usage-stats.off` 标记文件，服务启动时读取它关闭统计。
+### 5.2 匿名使用统计（NKN）默认关闭
+- 新安装和未记录选择的旧安装都保持关闭。仅首次启动向导或「设置 → 隐私与统计」中明确启用才视为同意。升级保留已保存的选择。完全离线会关闭统计，恢复联网后需另行开启。
+- 首次启动只在本机生成随机身份。启用统计并完成向导后，程序约每 24 小时向三个 NKN 主题提交订阅。订阅约在 2 / 31 / 91 天后过期。页面按订阅地址数估算近 24 小时、30 天、90 天的使用情况。公钥和主题名会公开上链，节点可见公网 IP。
+- Windows 安装程序询问是否保留设置，选择“否”会关闭统计。静默安装保留设置。飞牛安装向导可勾选“关闭已开启的匿名统计”。Docker 示例保留原有设置，可主动指定 `GENOMEDOCK_USAGE_STATS=off`。
+  - 主动拒绝时写入 `usage-stats.off`。服务启动时按文件路径和修改时间识别新标记，每个标记只处理一次。缺少标记或设置环境变量为 `on` 都不能授权统计。
 - 签到后程序会轮询 `getsubscription`，确认上链后才刷新人数；5 分钟内没上链就会在一小时内重试。
 - 节点选择顺序：用户在设置里填写的节点 → 环境变量 `GENOMEDOCK_NKN_RPC` → 从邻居节点自动发现并缓存（`nkn_nodes.json`）→ 内置种子节点。
 - 细节见 [NKN_STATS.md](NKN_STATS.md) 和 [PRIVACY.md](PRIVACY.md)。
