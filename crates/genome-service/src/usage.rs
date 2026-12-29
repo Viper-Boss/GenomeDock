@@ -503,7 +503,7 @@ async fn tick(app: &Arc<App>, force_counts: bool) {
     emit_status(app).await;
 }
 
-pub fn spawn_loop(app: &Arc<App>) {
+pub fn spawn_loop(app: &Arc<App>) -> tokio::task::JoinHandle<()> {
     let app = app.clone();
     tokio::spawn(async move {
         // small delay so start-up is not slowed down
@@ -519,5 +519,5 @@ pub fn spawn_loop(app: &Arc<App>) {
                 _ = tokio::time::sleep(Duration::from_secs(3600)) => {}
             }
         }
-    });
+    })
 }

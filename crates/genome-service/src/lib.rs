@@ -77,6 +77,7 @@ pub struct App {
     pub downloads: downloads::DownloadRuntime,
     pub usage: usage::UsageRuntime,
     pub shutdown: CancellationToken,
+    background: tokio::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
     // Drop after the database and all runtime state, including task owners.
     _instance: instance::Instance,
 }
@@ -183,6 +184,7 @@ impl App {
             downloads: downloads::DownloadRuntime::default(),
             usage,
             shutdown: CancellationToken::new(),
+            background: Default::default(),
             _instance: instance,
             db,
             cfg,
@@ -193,15 +195,17 @@ impl App {
             Ok(())
         }).await?;
         jobs::recover(&app).await?;
-        jobs::spawn_monitor_loop(&app);
         if !offline {
             downloads::start(&app).await;
         }
-        downloads::spawn_sampler(&app);
         if let Err(e) = usage::apply_installer_optout(&app).await {
             tracing::warn!(error = %e.message_en, "could not apply the installer statistics choice");
         }
-        usage::spawn_loop(&app);
+        app.background.lock().await.extend([
+            jobs::spawn_monitor_loop(&app),
+            downloads::spawn_sampler(&app),
+            usage::spawn_loop(&app),
+        ]);
         Ok(app)
     }
 
@@ -220,6 +224,26 @@ impl App {
         self.shutdown.cancel();
         self.jobs.cancel_all();
         downloads::stop(self).await;
+        // Cancellation only wakes the loops. An in-flight blocking monitor
+        // sample, for example, still owns the App and its directory lock.
+        // Keep each handle until joined, even if a stop caller is cancelled.
+        let drain = async {
+            let mut tasks = self.background.lock().await;
+            while let Some(task) = tasks.last_mut() {
+                if task.await.is_err() {
+                    tracing::warn!("service background task ended unexpectedly");
+                }
+                tasks.pop();
+            }
+        };
+        // A stalled network operation must not hang desktop exit. The actual
+        // owner keeps the lock until it finishes, even on this timeout.
+        if tokio::time::timeout(std::time::Duration::from_secs(5), drain)
+            .await
+            .is_err()
+        {
+            tracing::warn!("service background tasks still stopping");
+        }
     }
 
     pub async fn tools(&self) -> AppResult<Tools> {

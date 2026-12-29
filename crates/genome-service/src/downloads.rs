@@ -793,7 +793,7 @@ fn map_status(st: &Status) -> String {
     }
 }
 
-pub(crate) fn spawn_sampler(app: &Arc<App>) {
+pub(crate) fn spawn_sampler(app: &Arc<App>) -> tokio::task::JoinHandle<()> {
     let app = app.clone();
     tokio::spawn(async move {
         loop {
@@ -805,7 +805,7 @@ pub(crate) fn spawn_sampler(app: &Arc<App>) {
                 tracing::debug!(error = %e, "download sampler");
             }
         }
-    });
+    })
 }
 
 async fn record_upload(app: &App, rec: &mut DownloadRecord, count: u64) -> AppResult<()> {

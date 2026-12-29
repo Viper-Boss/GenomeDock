@@ -85,8 +85,8 @@ impl Instance {
     pub(super) async fn acquire(cfg: &AppConfig) -> AppResult<Self> {
         // This directory is excluded by PathPolicy in both modes.
         let file = open_lock(&directory(cfg))?;
-        // stop() signals background loops, whose last Arc<App> may not have
-        // dropped yet when the same runtime immediately starts a new service.
+        // A finishing job or another process may still hold the lock.
+        // Never transfer ownership without successfully acquiring it.
         let lock = match file.try_lock() {
             Err(TryLockError::WouldBlock) => {
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
