@@ -109,7 +109,7 @@ BT 仅下载/做种公开资源目录中的文件；每日上传配额达到后�
 
 [RustSec 工作流](../.github/workflows/rustsec.yml) 在每次 PR、推送到 main 和每周定时运行，也可手动触发。它校验 [cargo-audit 0.23.0](https://github.com/rustsec/rustsec/releases/tag/cargo-audit%2Fv0.23.0) 的 Linux 发布包 SHA-256，读取最新公告库，检查根目录 `Cargo.lock` 中的依赖。已知漏洞或 `unsound` 公告会使检查失败。可在本地执行 `cargo audit --file Cargo.lock --deny unsound` 复核。此步骤仅用于开发和 CI，应用运行时无需访问公告库。
 
-本轮更新了内置 SQLite、QUIC、证书验证及根证书、URL 解析、D-Bus、rustix 和 tao 依赖。针对 [RustSec 公告库快照 ee00bf4](https://github.com/RustSec/advisory-db/tree/ee00bf4f125d04e496d730bba9d98594d89493b9) 复查时，仍有五项停止维护提示，涉及 `chrono`、`proc-macro-error`、`zbus_names`、`zvariant` 和 `zvariant_derive`。这些提示保留在审计输出中，需随上游迁移继续评估。锁文件审计无法覆盖本地补丁的实际代码、外部可执行文件或尚未公开的问题。
+本轮更新了内置 SQLite、QUIC、证书验证及根证书、URL 解析、D-Bus、rustix 和 tao 依赖。发布前另将已撤回的 `async-executor`、`field-offset`、`pin-project-lite` 和 `yoke-derive` 更新至兼容补丁。针对 [RustSec 公告库快照 a55cc7f](https://github.com/RustSec/advisory-db/tree/a55cc7fefab101e5223852f9110e3f61692a139b) 复查时，仍有五项停止维护提示，涉及 `chrono`、`proc-macro-error`、`zbus_names`、`zvariant` 和 `zvariant_derive`。这些提示保留在审计输出中，需随上游迁移继续评估。锁文件审计无法覆盖本地补丁的实际代码、外部可执行文件或尚未公开的问题。
 
 ## Linux 桌面依赖
 
