@@ -66,7 +66,7 @@ export default {
   top: {
     search: '搜索文件、任务或功能…', theme: '切换主题', lang: 'English', help: '帮助', logout: '退出登录',
     thisDevice: '本机', usage: '使用人数', usage24h: '24小时', usage30d: '30天', usage90d: '90天',
-    usageOff: '匿名统计未开启', usageTip: '通过 NKN 区块链匿名统计的使用人数（点击查看详情）',
+    usageOff: '匿名统计未开启', usageTip: '按 NKN 订阅地址数估算的使用情况（点击查看详情）',
   },
   palette: { title: '命令面板', placeholder: '输入页面、功能或文件名…', noResult: '没有匹配项' },
   banner: {
@@ -220,8 +220,8 @@ export default {
     disclaimer: '本软件仅用于个人数据管理与格式处理，不提供任何医疗诊断或建议。',
   },
   usage: {
-    title: '匿名使用统计（NKN 区块链）', address: '本机 NKN 地址', desc: '首次启动时在本机随机生成一个 NKN 身份（不含任何个人信息）。开启后，软件每 24 小时签一次到，向 NKN 区块链的 3 个主题提交订阅，分别在 2 天 / 31 天 / 91 天后过期，从而统计 24 小时 / 30 天 / 90 天内的使用人数。可随时关闭。',
-    sends: '会公开的内容：本机 NKN 公钥与主题名。不会发送：基因数据、文件名、路径、硬件信息。', lastSigned: '上次签到', nextSign: '下次签到',
+    title: '匿名使用统计（NKN 区块链）', address: '本机 NKN 地址', desc: '新安装默认关闭统计。首次启动会在本机随机生成 NKN 身份。你主动开启并完成向导后，软件约每 24 小时签到一次。近 24 小时、30 天和 90 天的数字按订阅地址数估算。可随时关闭。',
+    sends: '本机 NKN 公钥和固定主题名会公开上链，接收节点能看到公网 IP。统计不会发送基因数据、文件名、路径或硬件信息。', lastSigned: '上次签到', nextSign: '下次签到',
     counts: '链上统计', updated: '更新时间', enable: '开启匿名统计', disable: '关闭匿名统计', notDecided: '尚未选择', error: '最近错误', refresh: '刷新统计',
     note: '数值来自 NKN 链上订阅数，按 20 秒/区块换算有效期，存在一定误差；任何人都可以向公开主题提交订阅，数值仅供参考。',
     chain: '本机签到', chainPending: '已提交，等待写入区块（约 20 秒一块，最多等 5 分钟）', chainActive: '已上链，约 {days} 天后过期',

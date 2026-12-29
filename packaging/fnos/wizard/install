@@ -40,13 +40,13 @@
     "items": [
       {
         "type": "tips",
-        "helpText": "GenomeDock 默认参与匿名使用人数统计：每 24 小时向 NKN 公共节点发送一次本机随机生成的 NKN 公钥和固定主题名，用于显示最近 24 小时 / 30 天 / 90 天的使用人数。不发送基因数据、文件名或路径（与任何联网请求一样，节点能看到本机的公网 IP）。安装后也可在“设置 → 隐私与统计”中随时关闭。隐私政策：https://github.com/Viper-Boss/GenomeDock/blob/main/docs/PRIVACY.md / By default GenomeDock takes part in anonymous user counting: every 24 h it sends a locally generated NKN public key and fixed topic names to public NKN nodes, to show how many people used it in the last 24 h / 30 d / 90 d. No genome data, file names or paths are sent (as with any network request, the nodes see your public IP). You can turn it off here or later in Settings → Privacy. Privacy policy: https://github.com/Viper-Boss/GenomeDock/blob/main/docs/PRIVACY.md"
+        "helpText": "新安装默认关闭 NKN 统计。可在首次使用向导或设置中自行开启。开启后，本机会使用随机生成的 NKN 身份约每 24 小时签到，按订阅地址数估算近 24 小时、30 天和 90 天的使用情况。公钥和固定主题名会公开上链，接收节点能看到公网 IP。统计不会发送基因数据、文件名或路径。升级时不勾选下方开关将保留原设置。 / NKN statistics are off on new installations. Opt in during first-run setup or in Settings. When enabled, this NAS checks in about once every 24 hours using a random local NKN identity. Public subscription addresses estimate usage over 24 hours, 30 days and 90 days. The public key and topic names are public on the blockchain. Nodes see your public IP. Statistics never send genome data, file names or paths. Leave the switch below off to keep an existing setting. 隐私政策 / Privacy policy https://github.com/Viper-Boss/GenomeDock/blob/main/docs/PRIVACY.md"
       },
       {
         "type": "switch",
-        "field": "wizard_usage_stats",
-        "label": "参与匿名使用人数统计 / Take part in anonymous usage statistics",
-        "initValue": "true"
+        "field": "wizard_disable_usage_stats",
+        "label": "关闭已开启的匿名统计 / Turn off any existing anonymous statistics",
+        "initValue": "false"
       }
     ]
   }

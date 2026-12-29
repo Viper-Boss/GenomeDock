@@ -133,8 +133,7 @@ impl Default for StorageSettings {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UsageStatsSettings {
-    /// None = the user has not changed it: statistics are ON by default
-    /// (disclosed in the first-run wizard and Settings; can be turned off).
+    /// None means no recorded decision. Only an explicit true enables NKN.
     pub enabled: Option<bool>,
     pub last_signed_at: Option<String>,
     pub last_error: Option<String>,
@@ -147,9 +146,9 @@ pub struct UsageStatsSettings {
 }
 
 impl UsageStatsSettings {
-    /// Anonymous statistics are enabled unless the user switched them off.
+    /// Missing settings in new and upgraded databases both require opt-in.
     pub fn is_enabled(&self) -> bool {
-        self.enabled.unwrap_or(true)
+        self.enabled == Some(true)
     }
 }
 
@@ -256,15 +255,16 @@ mod tests {
         let d = DownloadSettings::default();
         assert_eq!(d.daily_upload_quota, Some(10 << 30));
         assert!(!d.enable_dht && !d.prefer_bt);
-        assert!(
-            UsageStatsSettings::default().is_enabled(),
-            "anonymous stats are on by default"
-        );
-        assert!(!UsageStatsSettings {
-            enabled: Some(false),
-            ..Default::default()
+        assert!(!UsageStatsSettings::default().is_enabled());
+        for (saved, enabled) in [
+            ("{}", false),
+            (r#"{"enabled":null}"#, false),
+            (r#"{"enabled":false}"#, false),
+            (r#"{"enabled":true}"#, true),
+        ] {
+            let usage: UsageStatsSettings = serde_json::from_str(saved).unwrap();
+            assert_eq!(usage.is_enabled(), enabled);
         }
-        .is_enabled());
         let p = PerformanceSettings::default();
         assert_eq!(p.cpu_jobs, 1);
         assert!(p.effective_threads(Some(10_000)) >= 1);

@@ -70,7 +70,7 @@ const en: Shape<typeof zh> = {
   top: {
     search: 'Search files, jobs or features…', theme: 'Toggle theme', lang: '中文', help: 'Help', logout: 'Sign out',
     thisDevice: 'This device', usage: 'Users', usage24h: '24 h', usage30d: '30 d', usage90d: '90 d',
-    usageOff: 'Anonymous stats off', usageTip: 'Anonymous user counts from the NKN blockchain (click for details)',
+    usageOff: 'Anonymous stats off', usageTip: 'Estimated usage from NKN subscriptions (click for details)',
   },
   palette: { title: 'Command palette', placeholder: 'Type a page, feature or file name…', noResult: 'No matches' },
   banner: {
@@ -224,8 +224,8 @@ const en: Shape<typeof zh> = {
     disclaimer: 'For personal data management and format processing only. No medical diagnosis or advice.',
   },
   usage: {
-    title: 'Anonymous usage statistics (NKN blockchain)', address: 'This device\'s NKN address', desc: 'On first start a random NKN identity is created locally (no personal data). When enabled, the app checks in every 24 hours by subscribing to 3 topics on the NKN blockchain that expire after 2 / 31 / 91 days, which yields the number of users in the last 24 hours / 30 days / 90 days. You can turn it off at any time.',
-    sends: 'Published: this device\'s NKN public key and the topic names. Never sent: genome data, file names, paths, hardware information.', lastSigned: 'Last check-in', nextSign: 'Next check-in',
+    title: 'Anonymous usage statistics (NKN blockchain)', address: 'This device\'s NKN address', desc: 'Statistics are off for new installations. A random NKN identity is generated locally at first launch. Once you opt in and finish setup, the app checks in about every 24 hours. Subscription addresses estimate usage over 24 hours, 30 days and 90 days. You can turn this off at any time.',
+    sends: 'The public key and fixed topic names appear on the public blockchain. Nodes can see your public IP. Statistics never send genome data, file names, paths or hardware information.', lastSigned: 'Last check-in', nextSign: 'Next check-in',
     counts: 'On-chain counts', updated: 'Updated', enable: 'Turn on', disable: 'Turn off', notDecided: 'Not decided', error: 'Last error', refresh: 'Refresh',
     note: 'Counts come from NKN on-chain subscriptions; expiry is converted at 20 s per block and is approximate. Anyone can subscribe to public topics, so treat the numbers as indicative.',
     chain: 'This device', chainPending: 'Sent, waiting to be written to a block (~20 s per block, up to 5 minutes)', chainActive: 'On chain, expires in about {days} days',

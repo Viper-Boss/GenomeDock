@@ -11,7 +11,8 @@ if [ -n "${wizard_admin_password}" ]; then
 fi
 # Anonymous statistics declined in the wizard: the service reads this marker
 # at start-up and switches statistics off before anything is sent.
-if [ "${wizard_usage_stats}" = "false" ]; then
+# Older wizards used the opposite wording. Neither switch can grant consent.
+if [ "${wizard_disable_usage_stats:-false}" = "true" ] || [ "${wizard_usage_stats:-}" = "false" ]; then
   echo "declined in the fnOS install wizard" > "$DATA_DIR/usage-stats.off"
 fi
 exit 0
