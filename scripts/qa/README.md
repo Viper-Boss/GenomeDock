@@ -1,5 +1,7 @@
 # 本地端到端检查
 
+运行 `node scripts/qa/chip-review.mjs` 可验证两份合成芯片数据的离线预检、目录和授权限制、监护确认、按需查看分型、共有位点统计、PDF、清空和原件 SHA-256。设置 `GD_QA_LARGE_CHIP=1` 可扩至每份 66 万行，A 另加一个合成特征位点。使用下表中的本地工具配置。芯片与 WGS 的入口测试请将 bcftools、samtools 加入 PATH 后执行 `cargo test --locked -p genome-service --lib genome::kinship::chip`。若在本地强制检查 bcftools 可用性，请设置 `CI=true`。
+
 相同配置也可运行 `node scripts/qa/local-tools.mjs`，检查本地目录、参考下载确认和两档诊断 JSON 与预览一致。运行 `node scripts/qa/synthetic-throughput.mjs` 可复查合成 CRAM 的两条转换路径，详见[吞吐基准和限制](SYNTHETIC_THROUGHPUT.md)。不要传入个人数据目录。
 
 配置下表中的服务端、浏览器、Playwright 和 samtools 后运行 `node scripts/qa/library-care.mjs`。使用独立临时目录和合成文件，覆盖体检、按需复算、停止后续、任务履历及翻页。可将 `GD_QA_SHOTS` 指向新的空目录保存中英文截图。

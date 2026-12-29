@@ -477,6 +477,30 @@ Docker 可设置 `GENOMEDOCK_USAGE_STATS=off`；关闭后不再联网签到。�
 
 **示例**　在[合成样本截图](media/incremental/profiles.png)中查找 DEMO1，定位 chr1 的 410–630 区间，再选 SNV，可以看到第 541 位的杂合记录并收藏。示例数据不随安装包分发。
 
+## 微基因与全基因组比对
+
+[选择文件与授权](media/incremental/chip-source.png) · [查看汇总](media/incremental/chip-report.png)（截图使用合成数据和模拟 WGS 响应）
+
+开发版研究预览。两份样本必须来自不同的人，并分别取得知情同意。涉及未成年人时须有合法监护授权并保护其隐私和权益。不能根据结果确认、排除亲子关系或计算亲子概率，正式鉴定请联系有资质的机构。
+
+1. 在「亲子比对 → 微基因 / 其他芯片」选择「芯片 + 全基因组 VCF」。A 选择微基因基础版的原始分型文件。先查检测方对这份导出的说明，确认是 GRCh37 或 GRCh38、参考正链、坐标从 1 开始。没有文件头版本时，页面会注明版本由你指定。版本不明请先向检测方核实，不要改标签。
+2. 没有逐行来源时，只在检测方确认全文件均为实测时勾选「仅含实测」。不能确认也可以预检。含推算标记但无法分离的文件会被拦下。不要拿扩展数据、解读报告、截图或改过表头的文件替代原始数据。参见微基因社区的[历史文件头](https://www.wegene.com/question/1145)和[核心与扩展数据说明](https://www.wegene.com/question/7439)。当前基础版的不同批次尚未用真实样本验证。
+3. 确认授权并预检。核对实测、缺失、重复、推算及来源不明的数量。同坐标重复记录全部排除。另有特征查看授权时，可单独展开 A 的部分分型和文献来源。未覆盖、无法表示的插缺或未通过筛选均不能用于推断个人特征。
+4. B 在「基因组文件」登记未经填充、排序且带索引的单样本 BGZF `.vcf.gz`，在「参考基因组」导入同版本已验证 FASTA 并备好 `.fai`。VCF 需要 GT、整数型 GQ 和 DP，以及与参考对应的常染色体长度与 md5 或 M5。缺少这些信息时请向检测方索取配套文件。30× 是测序深度说明，程序不从文件名推断覆盖度。此入口不从 BAM、CRAM、FASTQ 或 gVCF 生成分型。若另一人也是芯片用户，切换到「芯片 + 芯片」后分别预检。
+5. 确认 B 的授权和来源后开始。仅统计共有常染色体双等位单碱基分型。WGS 要求 PASS、二倍体、GQ ≥ 20、DP ≥ 10，并核对参与比较的参考序列及 REF。未记录的位置保持未知。仅记录变异的 VCF 会偏向变异位点，不能把共享比例解读为亲缘程度。IBS0、IBS1、IBS2 分别表示两份分型共享 0、1、2 个等位基因。若全相同，优先检查是否重复选样。
+6. 页面可展开各染色体统计。PDF 只含汇总，保存后请妥善保管。切换文件、撤销授权或清空后需要重新确认相关输入。单次处理最长 10 分钟，失败或超时不返回部分报告。
+
+合成输入示例，列间为制表符。支持 UTF-8 的 `.txt`、`.tsv`、对应 gzip 或只含一个根目录文本文件的普通未加密 ZIP。压缩前后均不超过 160 MiB，最多 150 万行。23andMe 同样使用四列，AncestryDNA 将最后一列拆成 `allele1` 和 `allele2`。可选末列 `source`、`imputed` 或 `is_imputed` 用于筛选逐行来源。
+
+```tsv
+# GRCh37 plus strand
+# rsid	chromosome	position	genotype
+rs1	1	101	AC
+rs2	2	202	--
+```
+
+**English.** Use a verified forward-strand, one-based raw genotype table. Confirm the assembly and direct-call provenance separately. Mixed exports need per-row labels. For B, use a second chip or a sorted, indexed single-sample BGZF VCF with PASS diploid calls, GQ ≥ 20, DP ≥ 10 and matching contig lengths and sequence digests. Missing calls stay unknown. Variant-only VCFs bias the observed overlap. Confirm independent consent and any required guardian authorization. The optional marker view requires separate permission. Neither the shared-allele counts nor the local PDF establish or exclude parentage.
+
 ## 亲子比对与本地 PDF
 
 本功能用于查看已获授权样本的位点共享和遗传一致性。不能确认或排除生物学亲子关系，不出具司法鉴定意见。不要秘密采样。涉及未成年人时，须具备合法授权，尊重其意愿、隐私与最佳利益。身份或授权存疑请停止。需要正式结论应联系有资质的鉴定机构。

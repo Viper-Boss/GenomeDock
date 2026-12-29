@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Added local review of WeGene Basic-style raw genotype tables, 23andMe and AncestryDNA. Compare confirmed direct chip calls with an indexed single-sample WGS VCF or another chip on the same assembly. Includes quality exclusions, chromosome summaries, an opt-in marker viewer and a local summary PDF. Research preview with synthetic fixtures only. No parentage decision or probability.
+
 ## 0.1.6 — 2026-12-29
 
 - 修复服务停止后立即重启偶尔误报数据目录仍在使用的问题。仍在运行的实例继续独占目录。

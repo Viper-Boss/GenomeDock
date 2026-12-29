@@ -1,8 +1,9 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { computed, ref, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount, onDeactivated, watch, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Download, ShieldCheck, Play, Eraser, UsersRound } from 'lucide-vue-next'
+import { Download, ShieldCheck, Play, Eraser, UsersRound, Cpu, FileText } from 'lucide-vue-next'
+import ChipKinship from '../components/ChipKinship.vue'
 import { api, ApiError } from '../api/client'
 import type { FileRecord, ReferenceRecord } from '../api/types'
 import { summary, type Comparison } from '../components/KinshipReport'
@@ -14,9 +15,12 @@ import FrequencyLibrary from '../components/FrequencyLibrary.vue'
 import { sharesChromosome, type Panel, type FixedPair } from '../components/KinshipModel'
 
 const { locale } = useI18n()
+const chipMode = ref(false)
+const chip = ref<InstanceType<typeof ChipKinship>>()
 const l = (zh: string, en: string) => (locale.value === 'en' ? en : zh)
 const choices = ref<{ id: string; name: string }[]>([])
 const references = ref<{ id: string; name: string }[]>([])
+const listError = ref('')
 const selected = ref(['', '', '']),
   reference = ref('')
 const consent = ref([false, false, false]),
@@ -136,12 +140,15 @@ function revoke() {
   invalidate()
 }
 function clear() {
+  chip.value?.clear()
   selected.value = ['', '', '']
   modelEnabled.value = false
   selectPanel()
   reference.value = ''
   revoke()
 }
+watch(chipMode, clear, { flush: 'sync' })
+onDeactivated(clear)
 watch(
   modelEnabled,
   () => {
@@ -171,6 +178,7 @@ watch(
 async function load() {
   if (loading.value) return
   clear()
+  listError.value = ''
   loading.value = true
   try {
     const files = []
@@ -189,7 +197,9 @@ async function load() {
     references.value = refs.filter((r) => r.validation_status === 'verified').map(({ id, name }) => ({ id, name }))
     choices.value = files
   } catch {
-    failure.value = l(
+    references.value = []
+    choices.value = []
+    listError.value = l(
       '未能读取文件和参考列表，请检查本地服务。',
       'Unable to list inputs. Check the local service.',
     )
@@ -327,7 +337,13 @@ async function download() {
           <UsersRound :size="23" /> {{ l('亲子关系研究', 'Parent–child research') }}
           <span class="tag">{{ l('研究预览', 'Research preview') }}</span>
         </h1>
-        <p>
+        <p v-if="chipMode">
+          {{ l(
+            '先检查微基因等芯片原始文件，再与另一人的全基因组 VCF 或芯片数据核对。无法确认或排除亲子关系。',
+            'Review a raw chip file, then compare it with a second chip or whole-genome VCF. Cannot establish or exclude parentage.',
+          ) }}
+        </p>
+        <p v-else>
           {{
             l(
               '选择两人比较共有位点，或加入第三人检查遗传一致性。无法确认或排除亲子关系。',
@@ -337,10 +353,19 @@ async function download() {
         </p>
       </div>
       <span class="spacer" />
-      <button id="kin-clear" class="btn" :disabled="loading" @click="clear">
-        <Eraser :size="15" />{{ busy ? l('取消并清空', 'Cancel and clear') : l('清空本页', 'Clear session') }}
+      <button id="kin-clear" class="btn" :disabled="loading && !chipMode" @click="clear">
+        <Eraser :size="15" />{{ busy || chip?.busy ? l('取消并清空', 'Cancel and clear') : l('清空本页', 'Clear session') }}
       </button>
     </header>
+    <div class="kin-modes" role="group" :aria-label="l('选择数据来源，切换会清空本页', 'Data source. Switching clears this session.')">
+      <button id="kin-mode-vcf" class="btn" :aria-pressed="!chipMode" @click="chipMode = false">
+        <FileText :size="17" />{{ l('VCF 双人或三人', 'Two or three VCFs') }}
+      </button>
+      <button id="kin-mode-chip" class="btn" :aria-pressed="chipMode" @click="chipMode = true">
+        <Cpu :size="17" />{{ l('微基因 / 其他芯片', 'WeGene / other chips') }}
+      </button>
+      <small class="muted">{{ l('切换模式会清空本页', 'Switching clears this session') }}</small>
+    </div>
     <div class="notice">
       <ShieldCheck :size="18" />{{
         l(
@@ -349,6 +374,9 @@ async function download() {
         )
       }}
     </div>
+    <ChipKinship v-if="chipMode" ref="chip" :choices="choices" :references="references" :loading="loading"
+      :list-error="listError" @reload="load" />
+    <template v-else>
     <div class="steps">
       <section class="stack card">
         <h2 class="row">
@@ -582,7 +610,7 @@ async function download() {
         }}</small>
       </section>
     </div>
-    <div class="notice warn" role="alert" v-if="failure">{{ failure }}</div>
+    <div class="notice warn" role="alert" v-if="listError || failure">{{ listError || failure }}</div>
     <article v-if="report" id="kin-report" tabindex="-1" class="card stack" aria-labelledby="kin-title">
       <header class="row wrap">
         <h2 id="kin-title">{{ report.title }}</h2>
@@ -752,10 +780,28 @@ async function download() {
       <div>{{ report.method }}</div>
       <div class="muted" v-for="note in report.notes" :key="note">{{ note }}</div>
     </article>
+    </template>
   </div>
 </template>
 
 <style scoped>
+.kin-modes {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.kin-modes .btn[aria-pressed="true"] {
+  color: var(--primary);
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+.kin-modes .btn {
+  min-height: 40px;
+  white-space: normal;
+  height: auto;
+  max-width: 100%;
+}
 .steps,
 .counts {
   display: grid;

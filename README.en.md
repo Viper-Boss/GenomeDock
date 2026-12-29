@@ -96,6 +96,10 @@ Open `http://<host>:17878` on a trusted network. Consider mounting the originals
 
 </details>
 
+### WeGene and 30× WGS comparison (development preview)
+
+Open the kinship workspace and select **WeGene / other chips**. Review direct calls from a WeGene Basic-style export, confirm the build and forward strand, then select another person's indexed single-sample WGS VCF and a verified reference, or a second chip. Inspect shared sites by chromosome, review exclusions and export a local summary PDF without individual genotypes. Tested on synthetic fixtures only. These counts cannot establish or exclude parentage. [Requirements and example](docs/USER_GUIDE.md#微基因与全基因组比对)
+
 ## AI autopilot
 
 The manual workspace opens by default. Select **AI autopilot** in the top bar to switch to chat. Try this request.

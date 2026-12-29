@@ -531,6 +531,34 @@ pub async fn kinship(
     let data = genome_service::genome::kinship::compare(&s.app, q).await?;
     Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(data)).into_response())
 }
+use genome_service::genome::kinship::chip;
+
+fn chip_reply(result: genome_core::AppResult<Value>) -> Response {
+    let mut response = match result {
+        Ok(data) => Json(data).into_response(),
+        Err(mut e) => {
+            e.detail = None;
+            e.job_id = None;
+            ApiError::from(e).into_response()
+        }
+    };
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("private, no-store"),
+    );
+    response
+}
+
+pub async fn chip_preview(State(s): State<ApiState>, PrivateJson(q): PrivateJson<chip::Preview>) -> Response {
+    chip_reply(chip::preview(&s.app, q).await)
+}
+pub async fn chip_compare(State(s): State<ApiState>, PrivateJson(q): PrivateJson<chip::Pair>) -> Response {
+    chip_reply(chip::compare(&s.app, q).await)
+}
+pub async fn chip_markers(State(s): State<ApiState>, PrivateJson(q): PrivateJson<chip::Markers>) -> Response {
+    chip_reply(chip::markers(&s.app, q).await)
+}
+
 pub async fn gene_detail(
     State(s): State<ApiState>,
     PrivateJson(q): PrivateJson<genome_service::genome::explore::Gene>,

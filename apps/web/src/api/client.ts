@@ -186,6 +186,10 @@ export async function request<T>(method: string, path: string, body?: unknown, s
   const epoch = sessionEpoch
   const login = method === 'POST' && (path === '/api/v1/auth/login' || path === '/api/v1/auth/setup')
   const privatePlan = method === 'POST' && path === '/api/v1/assistant/plan'
+  const privateBody = privatePlan || (method === 'POST' && (
+    path === '/api/v1/kinship' || path.startsWith('/api/v1/kinship/chip/') ||
+    path === '/api/v1/fs/browse' || path === '/api/v1/fs/discover'
+  ))
   await init()
   checkSession(epoch, login)
   let res: Response
@@ -206,9 +210,9 @@ export async function request<T>(method: string, path: string, body?: unknown, s
       headers: headers(body !== undefined),
       body: body === undefined ? undefined : JSON.stringify(body),
       credentials: 'same-origin',
-      // A 307/308 at the NAS proxy must never forward or replay the user's
-      // API key. The service separately blocks redirects to model providers.
-      ...(privatePlan ? { redirect: 'error', cache: 'no-store', referrer: '', referrerPolicy: 'no-referrer' } : {}),
+      // A proxy redirect must not replay API keys, family comparisons or
+      // local paths, including while browsing for a file on a NAS.
+      ...(privateBody ? { redirect: 'error', cache: 'no-store', referrer: '', referrerPolicy: 'no-referrer' } : {}),
     })
     checkSession(epoch, login)
     if (res.status === 401 && !path.startsWith('/api/v1/auth/')) unauthorized()

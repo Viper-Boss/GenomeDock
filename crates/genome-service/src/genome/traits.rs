@@ -241,8 +241,8 @@ fn view(engine: &Path, path: &Path, region: &str) -> ToolCommand {
         .arg(path)
 }
 
-pub(super) async fn inspect(app: &App, src: &Source, topic: &str, predict: bool) -> AppResult<Value> {
-    let sites: &[Site] = match topic {
+fn catalog(topic: &str) -> AppResult<&'static [Site]> {
+    Ok(match topic {
         "blood" => &BLOOD_SITES,
         "hair" => &HAIR_SITES,
         "eyes" => &EYE_SITES,
@@ -253,7 +253,46 @@ pub(super) async fn inspect(app: &App, src: &Source, topic: &str, predict: bool)
         "skin" => &additional::SKIN,
         "alcohol" => &additional::ALCOHOL,
         _ => return Err(AppError::invalid("请选择支持的特征", "Choose a supported trait")),
-    };
+    })
+}
+
+// The chip carries no per-call depth, quality, phasing or verified REF.
+// Expose observations only, never pass these through a VCF prediction model.
+pub(super) fn chip_markers(assembly: &str, calls: &std::collections::HashMap<(u8, u64), [u8; 2]>) -> Value {
+    let mut rows = Vec::new();
+    for topic in [
+        "eyes", "hair", "texture", "earwax", "blood", "skin", "lactose", "alcohol", "height",
+    ] {
+        let Ok(sites) = catalog(topic) else { continue };
+        for s in sites {
+            let pos = s.pos[usize::from(assembly == "GRCh38")];
+            let call = s.chr.parse::<u8>().ok().and_then(|chr| calls.get(&(chr, pos)));
+            let (status, genotype) = match call {
+                _ if s.reference.len() != 1 || s.alt.len() != 1 => ("unsupported", None),
+                None => ("unknown", None),
+                Some(pair)
+                    if pair
+                        .iter()
+                        .all(|b| *b == s.reference.as_bytes()[0] || *b == s.alt.as_bytes()[0]) =>
+                {
+                    (
+                        "observed",
+                        Some(format!("{}/{}", char::from(pair[0]), char::from(pair[1]))),
+                    )
+                }
+                Some(_) => ("mismatch", None),
+            };
+            rows.push(
+                json!({"topic":topic,"rs":s.rs,"gene":s.gene,"status":status,"genotype":genotype,
+                "zh":s.zh,"en":s.en,"source":s.source}),
+            );
+        }
+    }
+    Value::Array(rows)
+}
+
+pub(super) async fn inspect(app: &App, src: &Source, topic: &str, predict: bool) -> AppResult<Value> {
+    let sites = catalog(topic)?;
     let sites = if !predict && matches!(topic, "eyes" | "hair") {
         &sites[..2]
     } else {

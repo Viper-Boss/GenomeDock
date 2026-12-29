@@ -20,6 +20,9 @@ use tokio::{
     process::{Child, ChildStdout, Command},
 };
 
+pub mod chip;
+mod chip_input;
+mod chip_wgs;
 mod joint;
 mod linkage;
 mod model;

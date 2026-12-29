@@ -64,7 +64,12 @@ export async function pdf(r: Summary) {
     text(r.title, 40, 93, 22, ink, 515, true)
     text(r.assembly + '    /    ' + r.scope, 40, 117, 11, muted)
   }
-  const pages = r.joint?.sensitivity ? 4 : r.linkage || r.joint ? 3 : 2
+  // An aggregate-only chip report has no chromosome table or model.
+  const singlePage = !r.model && !r.linkage && !r.joint && !r.cols.length && !r.chromRows.length
+  const pages = singlePage ? 1 : r.joint?.sensitivity ? 4 : r.linkage || r.joint ? 3 : 2
+  async function save() {
+    return new Blob([new Uint8Array(await doc.save())], { type: 'application/pdf' })
+  }
   async function finish(page: number) {
     rect(40, 791, 515, 1, pale)
     text('GenomeDock   /   IBS   ·   ' + page + ' / ' + pages, 40, 812, 9, muted)
@@ -98,8 +103,9 @@ export async function pdf(r: Summary) {
     )
     rect(40, top + 25 + i * 26, 515, 1, pale)
   })
-  paragraphs([r.limits, r.method, ...r.notes.slice(0, 3)], top + 230)
+  paragraphs([r.limits, r.method, ...(singlePage ? r.notes : r.notes.slice(0, 3))], top + 230)
   await finish(1)
+  if (singlePage) return save()
   start()
   let y = 136
   // A chromosome may have just one marker. Omit chromosome rows for
@@ -177,5 +183,5 @@ export async function pdf(r: Summary) {
     paragraphs([...sensitivity.notes, r.limits], 570)
     await finish(4)
   }
-  return new Blob([new Uint8Array(await doc.save())], { type: 'application/pdf' })
+  return save()
 }
