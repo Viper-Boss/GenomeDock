@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import fontkit from '@pdf-lib/fontkit'
 import { expect, it } from 'vitest'
 import { report, html } from './qcExport'
 import { summarize } from './genomeSummary'
+import fontUrl from '../assets/qc-font.ttf?inline'
 import type { Job } from '../api/types'
 
 function sample() {
@@ -42,7 +44,7 @@ it('states the depth basis and never presents older bins as duplicate-free', () 
   const jobs = sample()
   // 32 × 100 bases over 80 covered positions, next to 8× over all 400.
   expect(summarize(jobs)).toMatchObject({ depth: 8, covered_depth: 40, same_reads: false })
-  expect(report(summarize(jobs)!, true).notes.join()).toContain('older result includes duplicates')
+  expect(report(summarize(jobs)!, true).notes.join()).toContain('older result may include duplicates')
   jobs[2].result.depth_filter = '0x700'
   const s = summarize(jobs)!
   expect(s.same_reads).toBe(true)
@@ -51,6 +53,16 @@ it('states the depth basis and never presents older bins as duplicate-free', () 
   expect(notes).toContain('covered positions: 40×')
   jobs[3].result.rows[0].cov_bases = jobs[3].result.rows[0].mean_depth = 0
   expect(summarize(jobs)).toMatchObject({ depth: 0, covered_depth: null })
+})
+it('uses only characters that the embedded PDF font can draw', () => {
+  const font = fontkit.create(Uint8Array.from(atob(fontUrl.split(',')[1]), (c) => c.charCodeAt(0)))
+  const jobs = sample()
+  jobs[3].result.rows = Array.from({ length: 201 }, (_, i) => ({ name: 'c' + i, end: 9, mean_depth: 1, cov_bases: 9 }))
+  for (const filter of [undefined, '0x700']) {
+    jobs[2].result.depth_filter = filter
+    const text = JSON.stringify(report(summarize(jobs)!, false))
+    expect([...text].filter((c) => !font.hasGlyphForCodePoint(c.codePointAt(0)!))).toEqual([])
+  }
 })
 it('does not fabricate ratios or claim that duplicates are absent', () => {
   const jobs = sample()

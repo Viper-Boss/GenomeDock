@@ -123,7 +123,7 @@ function saveFile(blob: Blob, format: string) {
           '平均深度除以参考全长，包括 N 区、未覆盖位置，以及女性样本的 Y 染色体，因此会低于常说的“30×”。只算已覆盖位置时为 ',
           'Mean depth is divided by the full reference length, including N runs, uncovered positions and chromosome Y in female samples, so it reads lower than a nominal 30×. Over covered positions only: ',
         )
-      }}{{ num(summary.covered_depth) }}×
+      }}{{ summary.covered_depth === null ? '—' : num(summary.covered_depth) + '×' }}
     </div>
     <div class="small notice" v-if="summary.duplicate_percent === 0 || summary.duplicate_percent === null">
       {{
@@ -184,8 +184,8 @@ function saveFile(blob: Blob, format: string) {
       >samtools {{ summary.samtools ?? '—' }} ·
       {{
         l(
-          '各工具过滤规则有差异。结构检查不保证文件完整，平均深度不代表每个位点都可靠。',
-          'Filters vary by command. Quickcheck cannot prove integrity. Mean depth cannot establish reliability at each site.',
+          '比对率和重复标记率来自 Flagstat，包含全部主读段。平均读长和碱基质量不计重复读段（旧版结果除外）。结构检查不保证文件完整，平均深度不代表每个位点都可靠。',
+          'Mapping and duplicate rates come from Flagstat and include all primary reads. Mean length and base quality exclude duplicates, except in older results. Quickcheck cannot prove integrity. Mean depth cannot establish reliability at each site.',
         )
       }}</small
     >

@@ -48,8 +48,8 @@ const above = computed(() => chart.value?.counts.slice(selected.value).reduce((s
       '与平均深度使用相同的读段，不含重复、质控失败和次要比对。',
       'Uses the same reads as the mean depth. Duplicates, QC failures and secondary alignments are excluded.',
     ) : l(
-      '这份结果来自旧版，分布计入了重复读段，会比平均深度偏高。重新运行质控即可统一。',
-      'An older result. This distribution includes duplicate reads, so it reads higher than the mean depth. Run QC again to align them.',
+      '这份结果来自旧版，分布可能计入了已标记的重复读段，比平均深度偏高。重新运行质控即可统一。',
+      'An older result. This distribution may include marked duplicate reads and read higher than the mean depth. Run QC again to align them.',
     ) }}</p>
   </section>
 </template>

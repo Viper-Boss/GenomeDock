@@ -278,7 +278,8 @@ pub fn cram_header<'a>(source: &str, md5: impl Fn(&str) -> Option<&'a str>) -> O
 
 /// Parsed `samtools stats` summary numbers (`SN` section). Counters that are
 /// always zero because of [`STATS_FILTER`] are left out: a zero there would
-/// read as "no duplicates".
+/// read as "no duplicates". The raw total is left out as well. With a filter
+/// it also counts secondary alignments, so it is not a number of reads.
 pub fn parse_stats_sn(text: &str) -> BTreeMap<String, f64> {
     text.lines()
         .filter_map(|l| l.strip_prefix("SN\t"))
@@ -287,7 +288,12 @@ pub fn parse_stats_sn(text: &str) -> BTreeMap<String, f64> {
             let key = it.next()?.trim_end_matches(':').trim().to_string();
             if matches!(
                 key.as_str(),
-                "reads duplicated" | "bases duplicated" | "reads QC failed" | "non-primary alignments"
+                "raw total sequences"
+                    | "filtered sequences"
+                    | "reads duplicated"
+                    | "bases duplicated"
+                    | "reads QC failed"
+                    | "non-primary alignments"
             ) {
                 return None;
             }
@@ -482,7 +488,7 @@ mod tests {
     fn stats_skip_the_reads_coverage_skips() {
         let c = tools().stats(Path::new("/d/s.bam"), None, 1);
         assert!(c.args.windows(2).any(|w| w[0] == "-F" && w[1] == STATS_FILTER));
-        let sn = parse_stats_sn("SN\treads mapped:\t9\nSN\treads duplicated:\t0\n");
+        let sn = parse_stats_sn("SN\traw total sequences:\t12\nSN\treads mapped:\t9\nSN\treads duplicated:\t0\n");
         assert_eq!(sn.keys().collect::<Vec<_>>(), ["reads mapped"]);
     }
 
@@ -503,8 +509,8 @@ mod tests {
 
     #[test]
     fn parses_stats_and_coverage() {
-        let sn = parse_stats_sn("CHK\tx\nSN\traw total sequences:\t1000\t# c\nSN\treads mapped:\t990\n");
-        assert_eq!(sn["raw total sequences"], 1000.0);
+        let sn = parse_stats_sn("CHK\tx\nSN\tsequences:\t1000\t# c\nSN\treads mapped:\t990\n");
+        assert_eq!(sn["sequences"], 1000.0);
         assert_eq!(sn["reads mapped"], 990.0);
 
         let cov = "#rname\tstartpos\tendpos\tnumreads\tcovbases\tcoverage\tmeandepth\tmeanbaseq\tmeanmapq\n\

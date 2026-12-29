@@ -59,7 +59,7 @@ it('uses only observed positions as the denominator, handles real zeros and hide
   const status = () => w.get('[role=status]').text()
   expect(w.get('[data-test=depth-scope]').text()).toContain('same reads as the mean depth')
   await w.setProps({ sameReads: false })
-  expect(w.get('[data-test=depth-scope]').text()).toContain('includes duplicate reads')
+  expect(w.get('[data-test=depth-scope]').text()).toContain('may include marked duplicate reads')
   expect(status()).toContain('≥10×')
   expect(status()).toContain('70%')
   await w.findAll('button')[4].trigger('click')

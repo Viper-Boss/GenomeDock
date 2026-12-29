@@ -3,6 +3,8 @@ import type { summarize } from './genomeSummary'
 type Summary = NonNullable<ReturnType<typeof summarize>>
 export const bins = ['1–4', '5–9', '10–19', '20–29', '30–49', '≥50']
 // Only controlled labels and formatted numeric fields cross the export boundary.
+// The PDF embeds a small font subset. New Chinese wording must only use
+// characters it contains, otherwise they are drawn as blanks (see the test).
 export function report(s: Summary, en: boolean) {
   const l = (a: string, b: string) => (en ? b : a)
   const num = (v: number | null, suffix = '') =>
@@ -42,19 +44,19 @@ export function report(s: Summary, en: boolean) {
     notes: [
       s.same_reads
         ? l(
-            '分布按碱基数统计，不含未覆盖位点。与平均深度一样不计重复读段。',
+            '分布不计未覆盖位点。读段过滤规则同平均深度，均不计重复。',
             'Counts exclude uncovered bases and, like the mean depth, duplicate reads.',
           )
         : l(
-            '分布按碱基数统计，不含未覆盖位点。旧版结果计入了重复读段，比平均深度偏高。',
-            'Counts exclude uncovered bases. This older result includes duplicates, unlike the mean depth.',
+            '分布不计未覆盖位点，可能含重复读段，不能对比平均深度。',
+            'Counts exclude uncovered bases. This older result may include duplicates, unlike the mean depth.',
           ),
       l(
         '结构检查不能保证文件完整，平均深度不能说明每个位点都可靠。',
         'Quickcheck cannot prove integrity. Mean depth cannot establish reliability at each site.',
       ),
       l(
-        '平均深度除以参考全长（含 N 区和未覆盖位置）。只算已覆盖位置时为 ',
+        '平均深度按参考全长计，含 N 段，含未覆盖位点。仅计已覆盖位点: ',
         'Mean depth is divided by the full reference length, N runs included. Over covered positions: ',
       ) + num(s.covered_depth, '×'),
       l(

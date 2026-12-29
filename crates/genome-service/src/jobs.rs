@@ -494,8 +494,12 @@ async fn cram_header(
         .param_str("reference_id")
         .ok_or_else(|| AppError::new(ErrorCode::ReferenceMissing))?;
     let rows = crate::references::contigs(&ctx.app, &rid).await?;
-    // One char per byte: comments in another encoding must survive unchanged.
-    let text: String = out.stdout.iter().map(|&b| char::from(b)).collect();
+    // Comments in another encoding must survive unchanged. If the header is not
+    // UTF-8, use one char per byte here and turn them back when writing.
+    let (text, utf8) = match String::from_utf8(out.stdout) {
+        Ok(text) => (text, true),
+        Err(e) => (e.as_bytes().iter().map(|&b| char::from(b)).collect(), false),
+    };
     let report = genome_core::reference::match_contigs(&genome_core::header::SamHeader::parse(&text).sequences, &rows);
     if !report.allows_cram_encode() {
         return Err(AppError::new(ErrorCode::ReferenceMismatch).into());
@@ -508,7 +512,11 @@ async fn cram_header(
     let header = genome_tools::samtools::cram_header(&text, |name| md5.get(name).copied())
         .ok_or_else(|| AppError::new(ErrorCode::ReferenceMismatch))?;
     let mut file = tempfile::NamedTempFile::new_in(ctx.app.cfg.private_dir())?;
-    let bytes: Vec<u8> = header.chars().map(|c| c as u8).collect();
+    let bytes: Vec<u8> = if utf8 {
+        header.into_bytes()
+    } else {
+        header.chars().map(|c| c as u8).collect()
+    };
     std::io::Write::write_all(&mut file, &bytes)?;
     std::io::Write::flush(&mut file)?;
     Ok(file)
