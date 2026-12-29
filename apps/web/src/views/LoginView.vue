@@ -16,6 +16,7 @@ const app = useApp()
 const username = ref('admin')
 const password = ref('')
 const password2 = ref('')
+const setupCode = ref('')
 const error = ref('')
 const busy = ref(false)
 const setup = computed(() => app.auth?.setup_required)
@@ -40,6 +41,7 @@ async function submit() {
   try {
     const result = await api.post<{ ok: boolean }>(setup.value ? '/api/v1/auth/setup' : '/api/v1/auth/login', {
       username: username.value.trim(), password: password.value,
+      ...(setup.value ? { setup_code: setupCode.value.trim() } : {}),
     })
     if (!result?.ok) {
       error.value = t('auth.loginFailed')
@@ -51,6 +53,7 @@ async function submit() {
       return
     }
     markLoggedIn()
+    setupCode.value = ''
     router.replace('/')
   } catch (e) {
     error.value = errorText(e, locale.value)
@@ -68,6 +71,12 @@ async function submit() {
         <span class="spacer" /><button type="button" class="btn ghost icon-only" :aria-label="t('top.lang')" @click="app.toggleLang()" ><Languages :size="18" /></button></div>
       <h2>{{ setup ? t('auth.setup') : t('auth.login') }}</h2>
       <p v-if="setup" class="muted small" style="margin: 0">{{ t('auth.setupDesc') }}</p>
+      <div v-if="setup" class="field">
+        <label for="setup-code">{{ locale === 'en' ? 'One-time setup code' : '一次性设置码' }}</label>
+        <input id="setup-code" class="input" type="password" autocomplete="one-time-code" required v-model="setupCode" aria-describedby="code-help" />
+        <small id="code-help" class="muted">{{ locale === 'en' ? 'Read .service/setup-code in the server data directory. For Docker use the command below. Restarting the server rotates the code.' : '在服务端数据目录读取 .service/setup-code。Docker 用户可执行下方命令。服务重启后请重新读取。' }}</small>
+        <code style="overflow-wrap:anywhere">docker compose exec genomedock cat /data/.service/setup-code</code>
+      </div>
       <div class="field"><label for="username">{{ t('auth.username') }}</label><input id="username" v-model="username" class="input" autocomplete="username" required /></div>
       <div class="field"><label for="password">{{ t('auth.password') }}</label><input id="password" v-model="password" type="password" class="input" :autocomplete="setup ? 'new-password' : 'current-password'" required /></div>
       <div v-if="setup" class="field"><label for="password2">{{ t('auth.password2') }}</label><input id="password2" v-model="password2" type="password" class="input" autocomplete="new-password" required /></div>

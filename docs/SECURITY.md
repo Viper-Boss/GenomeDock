@@ -50,9 +50,11 @@
 - NAS 登出成功后，网页以同源 `BroadcastChannel` 发送固定退出信号，不传凭据、路径或用户信息，不写入持久存储。收到信号的页面清空工作区、停止事件流和待处理请求，忽略旧响应，需主动重新认证。刷新与新开页面仍由当前 Cookie 决定。未收到通知时依赖服务端会话校验和 HTTP 401，不能保证其他标签立即清空。已提交的服务端任务不随标签退出而自动取消。
 
 - 桌面版：API 仅监听 `127.0.0.1`，随机 256 位 Bearer 令牌只注入到自己的 WebView；CORS 只允许 Tauri 源。
-- NAS/Docker：首次访问创建管理员（或在 fnOS 安装向导中设置）；Argon2id 哈希；Session 令牌只存 SHA-256；
+- NAS/Docker：首次创建管理员须持有服务器本机一次性设置码（或已在 fnOS 安装向导中设置账号）；Argon2id 哈希；Session 令牌只存 SHA-256；
   Cookie `HttpOnly; SameSite=Strict`；所有非 GET 请求需要 `X-GenomeDock: 1` 头并校验 Origin；
   登录失败每 IP 10 分钟 5 次限制；修改密码使所有会话失效；可查看/注销会话。
+- `.service/setup-code` 位于服务数据目录，Unix 文件权限为 `0600`。未配置管理员时重启会换码，设置成功后删除。不要把 `.service` 挂载到对外共享目录。网页响应带 CSP，脚本仅限同源。
+- HTTPS 终止代理后可设 `GENOMEDOCK_SECURE_COOKIE=true`，此时只通过 HTTPS 使用会话。默认按直连 IP 限制登录。只有能保证代理覆盖客户端提交的 `X-Real-IP` 并禁止绕过代理时，才将 `GENOMEDOCK_TRUSTED_PROXY` 设为该直连代理的单个 IP。缺失、重复或无效的地址按直连 IP 处理。
 - 暴露到公网时请在前面放 HTTPS 反向代理（Caddy/Nginx/fnOS 反代），不要直接端口映射。
 
 ## 对话模式
@@ -102,6 +104,12 @@ BT 仅下载/做种公开资源目录中的文件；每日上传配额达到后�
 ## 个人预测
 
 预测请求必须沿用档案授权和本次研究同意。预测开关单独选择，界面切换样本或主题时重置。避免收集 API 请求、结果或含真实个人信息的截图。模型计算无外部接口，汇总参考表不含个人序列。
+
+## Rust 依赖审计
+
+[RustSec 工作流](../.github/workflows/rustsec.yml) 在每次 PR、推送到 main 和每周定时运行，也可手动触发。它校验 [cargo-audit 0.23.0](https://github.com/rustsec/rustsec/releases/tag/cargo-audit%2Fv0.23.0) 的 Linux 发布包 SHA-256，读取最新公告库，检查根目录 `Cargo.lock` 中的依赖。已知漏洞或 `unsound` 公告会使检查失败。可在本地执行 `cargo audit --file Cargo.lock --deny unsound` 复核。此步骤仅用于开发和 CI，应用运行时无需访问公告库。
+
+本轮更新了内置 SQLite、QUIC、证书验证及根证书、URL 解析、D-Bus、rustix 和 tao 依赖。发布前另将已撤回的 `async-executor`、`field-offset`、`pin-project-lite` 和 `yoke-derive` 更新至兼容补丁。针对 [RustSec 公告库快照 a55cc7f](https://github.com/RustSec/advisory-db/tree/a55cc7fefab101e5223852f9110e3f61692a139b) 复查时，仍有五项停止维护提示，涉及 `chrono`、`proc-macro-error`、`zbus_names`、`zvariant` 和 `zvariant_derive`。这些提示保留在审计输出中，需随上游迁移继续评估。锁文件审计无法覆盖本地补丁的实际代码、外部可执行文件或尚未公开的问题。
 
 ## Linux 桌面依赖
 

@@ -22,8 +22,12 @@ vi.mock('../stores/app', () => ({
 }))
 vi.mock('../api/client', () => ({ api: mocks, ApiError: class extends Error {} }))
 const stats = { records: 7, eligible: 4, unsupported: 0, filtered: 1, low_quality: 1, missing: 1, unpaired: 1 }
+const accepted = { reference: 2, unfiltered: 0, unfiltered_candidates: 0 }
+const strict = { mode: 'strict', pair_candidates: 0, pair_used: 0, trio_candidates: 0, trio_used: 0 } as const
 const pairs = { comparable: 3, ibs0: 1, ibs1: 1, ibs2: 1, trio_comparable: 0, mendel_errors: 0, known_ibs0: 0 }
 const pair = {
+  filter: strict,
+  calls: [accepted, accepted],
   assembly: 'sandbox',
   chromosomes: 1,
   represented: 1,
@@ -37,6 +41,7 @@ const pair = {
 const counts = { ...pairs, trio_comparable: 2, mendel_errors: 1, known_ibs0: 1 }
 const trio = {
   ...pair,
+  calls: [accepted, accepted, accepted],
   ...counts,
   third: { ...stats, unpaired: 2 },
   per_chromosome: [{ chrom: 'chr1', ...counts }],
@@ -288,6 +293,7 @@ it('requires consent for all three people and lawful guardian authorization, the
     '/api/v1/kinship',
     {
       left_id: 'a',
+      allow_unfiltered: false,
       right_id: 'b',
       third_id: 'c',
       reference_id: 'ref',
@@ -307,6 +313,50 @@ it('requires consent for all three people and lawful guardian authorization, the
   expect(el('report')).toBeNull()
   expect(el('consent-a').checked).toBe(false)
   expect(el('run').disabled).toBe(true)
+})
+it('uses compatibility only by explicit choice, resets on sample change and excludes models', async () => {
+  expect(el('unfiltered').checked).toBe(false)
+  const dot = { ...accepted, unfiltered: 1, unfiltered_candidates: 1 }
+  mocks.post.mockResolvedValueOnce({
+    ...pair, calls: [dot, dot],
+    filter: { ...strict, mode: 'compatibility', pair_candidates: 1, pair_used: 1 },
+  })
+  await click('unfiltered')
+  expect(el('model').disabled).toBe(true)
+  await click('consent-a', 'consent-b', 'adult', 'purpose', 'run')
+  await vi.waitFor(() => expect(el('report')).toBeTruthy())
+  expect(mocks.post.mock.calls[0][1]).toMatchObject({ allow_unfiltered: true })
+  expect(el('report').textContent).toContain('1 / 3 (33.3%)')
+  change('third', 'c')
+  await nextTick()
+  expect(el('unfiltered').checked).toBe(false)
+  expect(el('report')).toBeNull()
+  mocks.post.mockResolvedValueOnce([])
+  await click('model')
+  expect(el('unfiltered').disabled).toBe(true)
+})
+it('rejects a legacy comparison without the requested filtering policy', async () => {
+  mocks.post.mockResolvedValueOnce({ ...pair, filter: undefined })
+  await click('consent-a', 'consent-b', 'adult', 'purpose', 'run')
+  await vi.waitFor(() => expect(host.textContent).toMatch(/无法核实 VCF 过滤策略|Could not verify VCF filtering/))
+  expect(el('report')).toBeNull()
+})
+it('uses the pair and trio denominators separately and fails closed on impossible summaries', () => {
+  const dot = { ...accepted, unfiltered: 1, unfiltered_candidates: 1 }
+  const filter = { mode: 'compatibility' as const, pair_candidates: 1, pair_used: 1, trio_candidates: 2, trio_used: 2 }
+  const data = { ...trio, calls: [dot, dot, dot], filter }
+  const date = new Date(0)
+  const report = summary(data, true, date, undefined, undefined, undefined, true)
+  expect(report.filtering?.lines.join(' ')).toContain('A 1 · B 1 · C 1')
+  expect(report.filtering?.lines[1]).toContain('1 / 3 (33.3%)')
+  expect(report.filtering?.lines[2]).toContain('2 / 2 (100%)')
+  expect(() => summary(data, true, date)).toThrow()
+  expect(() => summary({ ...data, filter: { ...filter, trio_used: 1 } }, true, date, undefined, undefined, undefined, true)).toThrow()
+  expect(() => summary({ ...panelData, filter: { ...strict, mode: 'compatibility' } }, true, date, undefined, undefined, undefined, true)).toThrow()
+  const excluded = summary({ ...trio, calls: [accepted, accepted, { ...accepted, unfiltered_candidates: 1 }],
+    filter: { ...strict, trio_candidates: 1 } }, true, date)
+  expect(excluded.filtering?.lines[2]).toContain('1 · Used 0 / 2 (0%)')
+  expect(excluded.filtering?.hint).toContain('compatibility mode')
 })
 it('drops stale pair results after clearing while pending and prevents duplicate submissions', async () => {
   let resolve!: (value: unknown) => void
@@ -344,6 +394,7 @@ it('warns on empty or identical samples, omits unobserved sharing metrics, and r
     date,
   )
   expect(none.counts).toHaveLength(1)
+  expect(none.filtering.lines[1]).toContain('0 / 0 (—)')
   expect(none.warning).toContain('No comparable')
   expect(
     summary(
@@ -359,8 +410,8 @@ it('warns on empty or identical samples, omits unobserved sharing metrics, and r
 
 it('marks IBS0 as unknown when a file lists only variants, and keeps observed mismatches', () => {
   const date = new Date(0)
-  const all = { reference: 4, unfiltered: 0 }
-  const none = { reference: 0, unfiltered: 4 }
+  const all = { ...accepted, reference: 4 }
+  const none = { ...accepted, reference: 0, unfiltered_candidates: 1 }
   const zero = { ibs0: 0, ibs1: 1, ibs2: 2 }
   const same = { ...pair, ...zero, per_chromosome: [{ ...pair.per_chromosome[0], ...zero }] }
   expect(summary(same, true, date).counts[1][1]).toBe('0')
@@ -369,7 +420,7 @@ it('marks IBS0 as unknown when a file lists only variants, and keeps observed mi
   expect(limited.counts[1][1]).toBe('—')
   expect(limited.chromRows[0][2]).toBe('—')
   expect(limited.warning).toContain('Almost no usable 0/0 records (ALT required) in A. ')
-  expect(limited.notes.join()).toContain('A 4 · B 0')
+  expect(limited.filtering?.lines.join()).toContain('A 1 · B 0')
   expect(summary({ ...pair, calls: [none, none] }, true, date).counts[1][1]).toBe('1')
   // C only affects the A/C column and the inheritance check.
   const clean = { trio_comparable: 2, mendel_errors: 0, known_ibs0: 0 }
@@ -391,14 +442,14 @@ it('marks IBS0 as unknown when a file lists only variants, and keeps observed mi
   const errors = summary({ ...trio, calls: [none, all, none] }, true, date).trioWarning
   expect(errors).toContain('Mendel errors observed, understated without 0/0 records in A, C')
   // Every marker of the panel was called, so having no 0/0 is a finding.
-  const eligible = [panelData.left, panelData.right].map((x) => ({ reference: 0, unfiltered: x.eligible }))
+  const eligible = [panelData.left, panelData.right].map(() => ({ ...accepted, reference: 0 }))
   const full = summary({ ...panelData, calls: eligible }, true, date)
   expect(full.warning).not.toContain('0/0')
   expect(full.counts[1][1]).not.toBe('—')
   const partial = { ...model, complete: 1, status: 'missing' as const, rows: [], log10_cpi: null }
   expect(summary({ ...panelData, model: partial, calls: eligible }, true, date).warning).toContain('usable 0/0')
   expect(() => summary({ ...pair, calls: [all] }, true, date)).toThrow()
-  expect(() => summary({ ...pair, calls: [all, { reference: 5, unfiltered: 0 }] }, true, date)).toThrow()
+  expect(() => summary({ ...pair, calls: [all, { ...accepted, reference: 5 }] }, true, date)).toThrow()
 })
 it('renders two PDF pages for a full 22-autosome trio without exposing private identifiers', async () => {
   const fake = {
@@ -419,8 +470,9 @@ it('renders two PDF pages for a full 22-autosome trio without exposing private i
     )
   try {
     for (const english of [true, false])
-      for (const mode of ['single', 'multi', 'none', 'gd110', 'linkage', 'joint', 'sparse']) {
-        const enabled = mode !== 'none'
+      for (const mode of ['single', 'multi', 'none', 'gd110', 'linkage', 'joint', 'sparse', 'compatibility']) {
+        const compatible = mode === 'compatibility'
+        const enabled = mode !== 'none' && !compatible
         fake.fillText.mockClear()
         const data = summary(
           mode === 'sparse'
@@ -437,6 +489,10 @@ it('renders two PDF pages for a full 22-autosome trio without exposing private i
                       ? panelData
                       : {
                           ...trio,
+                          ...(compatible ? {
+                            filter: { mode: 'compatibility' as const, pair_candidates: 1, pair_used: 1, trio_candidates: 1, trio_used: 1 },
+                            calls: [{ ...accepted, unfiltered: 1, unfiltered_candidates: 1 }, accepted, accepted],
+                          } : {}),
                           chromosomes: 22,
                           per_chromosome: [
                             ...trio.per_chromosome,
@@ -459,6 +515,7 @@ it('renders two PDF pages for a full 22-autosome trio without exposing private i
               : undefined,
           mode === 'linkage' ? ldInput : undefined,
           mode === 'sparse' ? sparseStudy : mode === 'joint' ? jointStudy : undefined,
+          compatible,
         )
         const blob = await pdf(data)
         const doc = await PDFDocument.load(
@@ -475,6 +532,13 @@ it('renders two PDF pages for a full 22-autosome trio without exposing private i
         expect(fake.fillText.mock.calls.map((c) => c[0]).join('')).not.toContain('private-')
         expect(fake.fillText.mock.calls.some((c) => c[0].includes('ISFG'))).toBe(true)
         const page = fake.fillText.mock.calls.map((c) => c[0]).join(' ')
+        expect(page).toContain(compatible ? 'FILTER=.' : 'FILTER=PASS')
+        if (compatible) {
+          expect(page).toContain('1 / 3 (33.3%)')
+          expect(page).toContain('1 / 2 (50%)')
+        }
+        expect(page).toContain('A + B · ')
+        if (!enabled) expect(page).toContain('A + B + C · ')
         expect(page.includes('Panel SHA-256')).toBe(enabled)
         if (enabled) {
           if (mode === 'sparse') {

@@ -9,23 +9,21 @@
 ; the installer and GenomeDock.exe carry the same version metadata.
 VIAddVersionKey "CompanyName" "Viper-Boss"
 
-; Anonymous usage statistics are on by default. The privacy policy summary is
-; shown during installation and the user can decline. "No" writes
-; $INSTDIR\usage-stats.off; the app reads it at start-up and switches the
-; statistics off before anything is sent (it can be re-enabled in Settings).
-; Silent installs (/S) keep the default; a later "No" is honoured again.
+; Statistics remain off until explicitly enabled in the app.
+; On upgrades, keep the existing setting unless the user asks to turn it off.
+; A new usage-stats.off marker is honored once at startup.
+; Silent installations never change the existing preference.
+; The first-run wizard and Settings are the only opt-in controls.
 !macro NSIS_HOOK_POSTINSTALL
+  IfSilent gd_stats_done 0
   ${If} $LANGUAGE == 2052
-    MessageBox MB_YESNO|MB_ICONQUESTION "隐私说明：匿名使用人数统计$\r$\n$\r$\nGenomeDock 默认参与匿名使用人数统计，用于在界面右上角显示最近 24 小时 / 30 天 / 90 天有多少人使用过本软件：$\r$\n$\r$\n  • 首次启动时在本机生成一个随机 NKN 地址；$\r$\n  • 完成首次启动向导后，每 24 小时向 NKN 公共节点发送一次该地址的公钥和固定主题名；$\r$\n  • 不发送基因数据、文件名、路径、账号或设备信息（与任何联网请求一样，节点能看到你的公网 IP）；$\r$\n  • 随时可在“设置 → 隐私与统计”中关闭。$\r$\n$\r$\n你的基因数据只在本机处理，不会上传。完整隐私政策：$\r$\nhttps://github.com/Viper-Boss/GenomeDock/blob/main/docs/PRIVACY.md$\r$\n$\r$\n是否参与匿名使用人数统计？（选“否”则关闭统计）" /SD IDYES IDYES gd_stats_yes
+    MessageBox MB_YESNO|MB_ICONQUESTION "匿名使用统计（NKN）$\r$\n$\r$\n新安装默认关闭。你可以在首次启动向导或“设置 → 隐私与统计”中自行开启或关闭。$\r$\n$\r$\n开启后，程序会用本机随机生成的 NKN 身份约每 24 小时签到，按公开订阅地址数估算近 24 小时、30 天和 90 天的使用情况。公钥和固定主题名会公开上链，接收节点能看到公网 IP。统计不会发送基因数据、文件名或路径。$\r$\n$\r$\n隐私政策 https://github.com/Viper-Boss/GenomeDock/blob/main/docs/PRIVACY.md$\r$\n$\r$\n是否保留原有统计设置？选“否”可关闭已开启的统计。新安装无论选择哪项都不会自动开启。" /SD IDYES IDYES gd_stats_done
   ${Else}
-    MessageBox MB_YESNO|MB_ICONQUESTION "Privacy notice: anonymous usage statistics$\r$\n$\r$\nBy default GenomeDock takes part in anonymous user counting, used to show in the top-right corner how many people used it in the last 24 hours / 30 days / 90 days:$\r$\n$\r$\n  • a random NKN address is generated on this computer at first start;$\r$\n  • after the first-run wizard, its public key and fixed topic names are sent to public NKN nodes once every 24 hours;$\r$\n  • no genome data, file names, paths, account or device information is sent (as with any network request, the nodes see your public IP);$\r$\n  • you can turn it off at any time in Settings → Privacy.$\r$\n$\r$\nYour genome data is processed only on this computer and never uploaded. Full privacy policy:$\r$\nhttps://github.com/Viper-Boss/GenomeDock/blob/main/docs/PRIVACY.md$\r$\n$\r$\nTake part in the anonymous usage statistics? (No = turn them off)" /SD IDYES IDYES gd_stats_yes
+    MessageBox MB_YESNO|MB_ICONQUESTION "Anonymous usage statistics (NKN)$\r$\n$\r$\nStatistics are off on new installations. You can opt in during first-run setup or change your choice in Settings → Privacy.$\r$\n$\r$\nWhen enabled, GenomeDock checks in about once every 24 hours using a random local NKN identity. Public subscription addresses estimate usage over 24 hours, 30 days and 90 days. The public key and fixed topic names appear on the public blockchain. Nodes see your public IP. Statistics never send genome data, file names or paths.$\r$\n$\r$\nPrivacy policy https://github.com/Viper-Boss/GenomeDock/blob/main/docs/PRIVACY.md$\r$\n$\r$\nKeep your existing statistics setting? Choose No to turn it off. Neither choice enables statistics on a new installation." /SD IDYES IDYES gd_stats_done
   ${EndIf}
   FileOpen $0 "$INSTDIR\usage-stats.off" w
   FileWrite $0 "declined in the Windows installer$\r$\n"
   FileClose $0
-  Goto gd_stats_done
-  gd_stats_yes:
-    Delete "$INSTDIR\usage-stats.off"
   gd_stats_done:
 !macroend
 

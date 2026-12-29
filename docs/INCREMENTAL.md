@@ -1,5 +1,18 @@
 # 增量开发验证记录
 
+## v0.1.8 转换完整性、VCF 过滤与首次设置
+
+基于 `0064825`。前后端须配套升级。以下结果来自 Windows x64 本地工作区，测试使用合成样本及公开参考片段。
+
+| 场景 | 本地结果 | 验证边界 |
+| --- | --- | --- |
+| 转换 | 使用 samtools 将 BAM 截断在完整 BGZF 块之后。关闭输出快速检查时，转 CRAM、转 SAM、提取 FASTQ 均失败，未发布文件，原件未改写。正常 CRAM → BAM、BAM → SAM → BAM 及分段恢复均核对 1,201 条记录 | 只比较 11 个必填字段和顺序，解码警告也会阻止提交。提取 FASTQ 只做输入检查和原件变更检查。不能证明上游原件完整 |
+| 亲缘研究预览 | 验证双人、三人、芯片与 VCF 比对的默认 PASS 策略及显式兼容模式。亲权指数拒绝兼容模式。检查中文及英文网页、PDF，窄屏至 320 像素 | 不补齐缺失的 0/0。仅变异记录的 1% 提醒阈值尚无真实队列校准。ALT 为点的参考型仍不支持 |
+| 服务端与隐私 | HTTP 测试覆盖设置码、CSRF、CSP 和重复设置。单元测试覆盖换码、安全 Cookie、指定代理与重复头。Chromium 验证创建账号、跨标签退出与重新登录、离线 BAM/CRAM、芯片互比和 PDF。新安装 NKN 默认关闭 | 未验证真实反向代理、fnOS、Docker 部署或安装包升级 |
+| 工程检查 | Rust 默认工作区 396 项通过，格式和 Clippy 检查通过。Web 1,163 项通过，类型和生产构建通过。Windows Tauri 编译检查通过。RustSec 快照 `a55cc7f` 无已知漏洞或已撤回版本，保留 5 项停止维护提示 | 未运行 GitHub Actions。未验证真实 30×、Windows 安装包、Linux 桌面及 fastp 实际执行 |
+
+复核可运行 `cargo test --locked`、`pnpm -C apps/web test` 和 `cargo audit --file Cargo.lock --deny unsound`。浏览器测试入口为 `scripts/qa/session-close.mjs`、`chip-alignment.mjs` 和 `chip-review.mjs`，需先构建网页和服务器并配置本地工具。
+
 ## v0.1.7 大文件进度和芯片覆盖率
 
 | 场景 | Windows x64 已验证 | 验证边界 |

@@ -24,12 +24,15 @@ pub const SESSION_COOKIE: &str = "gd_session";
 pub const SESSION_DAYS: i64 = 7;
 pub const CSRF_HEADER: &str = "x-genomedock";
 
-#[derive(Debug, Clone)]
+mod server;
+pub use server::ServerPolicy;
+
+#[derive(Clone)]
 pub enum AuthMode {
     /// Desktop: fixed bearer token.
     Token(String),
     /// Server: admin login with session cookies.
-    Session,
+    Session(std::sync::Arc<ServerPolicy>),
 }
 
 pub fn random_token() -> String {

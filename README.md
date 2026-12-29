@@ -19,7 +19,7 @@
 
 <p align="center">
   <b>简体中文</b> · <a href="README.en.md">English</a><br>
-  <a href="https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.7">下载 v0.1.7</a> · <a href="#下载安装">安装指南</a> · <a href="docs/USER_GUIDE.md">用户手册</a> · <a href="docs/media/genomedock-film.mp4">观看 66 秒短片</a>
+  <a href="https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.8">下载 v0.1.8</a> · <a href="#下载安装">安装指南</a> · <a href="docs/USER_GUIDE.md">用户手册</a> · <a href="docs/media/genomedock-film.mp4">观看 66 秒短片</a>
 </p>
 
 拿到测序机构交付的一大批文件，先做哪一步？用 **GenomeDock** 在电脑或 NAS 上核对文件、找到对应的参考基因组，再看实际覆盖度和感兴趣的区间。日常操作都可以在图形界面完成，原件留在你指定的位置。
@@ -42,6 +42,10 @@
 
 [批量核对并打包](docs/USER_GUIDE.md#批量核对并打包) · [归档与参考压缩](docs/USER_GUIDE.md#测序归档与参考压缩) · [换机复查](docs/USER_GUIDE.md#换机或重装后用清单复查) · [核对解包文件](docs/USER_GUIDE.md#核对解包文件)
 
+> **v0.1.8 更新亮点**
+>
+> 转换前检查 BAM 和 CRAM 文件完整性，转换后核对读段数、顺序及必填字段。亲缘比对默认只使用通过过滤的 VCF 记录。首次通过网页创建管理员需要服务器本地设置码。详见[更新日志](CHANGELOG.md)。
+
 > **v0.1.7 更新亮点**
 >
 > [芯片与全基因组比对](docs/USER_GUIDE.md#微基因与全基因组比对)支持微基因等格式的实测数据，可直接对照 BAM、CRAM、VCF 或另一份芯片。读段扫描时可查看进度，双方授权后可保存断点。结果页显示候选位点可比率，支持本地导出 PDF。仅供研究，无法确认或排除亲子关系。
@@ -56,22 +60,24 @@
 
 ## 下载安装
 
-在 [v0.1.7 发布页](https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.7) 下载对应安装包和同名 `.sha256` 文件。**升级前请等任务完成，退出旧程序或停止服务。** 同一个应用数据目录只运行一个服务。
+在 [v0.1.8 发布页](https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.8) 下载对应安装包和同名 `.sha256` 文件。**升级前请等任务完成，退出旧程序或停止服务。** 同一个应用数据目录只运行一个服务。
 
 | 平台 | 下载文件 | 使用方法 |
 | --- | --- | --- |
-| Windows 10 / 11 x64 | `GenomeDock_0.1.7_x64-setup.exe` | [核对校验值](#code-signing)后安装。已内置 samtools、BCFtools、bgzip、tabix、Minimap2 和 aria2，无需 WSL。 |
-| 飞牛 fnOS x86 | `genomedock_0.1.7_x86.fpk` | 在「应用中心 → 手动安装」上传，设置管理员账号并授权数据目录。 |
-| 飞牛 fnOS ARM64 | `genomedock_0.1.7_arm.fpk` | 安装步骤同上。通过桌面图标或 `http://<NAS地址>:17878` 访问。 |
+| Windows 10 / 11 x64 | `GenomeDock_0.1.8_x64-setup.exe` | [核对校验值](#code-signing)后安装。已内置 samtools、BCFtools、bgzip、tabix、Minimap2 和 aria2，无需 WSL。 |
+| 飞牛 fnOS x86 | `genomedock_0.1.8_x86.fpk` | 在「应用中心 → 手动安装」上传，设置管理员账号并授权数据目录。 |
+| 飞牛 fnOS ARM64 | `genomedock_0.1.8_arm.fpk` | 安装步骤同上。通过桌面图标或 `http://<NAS地址>:17878` 访问。 |
 
 <details>
 <summary><b>Docker 从源码部署</b></summary>
 
-先把 [compose.yaml](packaging/docker/compose.yaml) 中的 `/path/to/genomes` 改成主机上的实际目录，容器内路径为 `/genomes`。示例默认开启匿名统计，如需关闭，将 `GENOMEDOCK_USAGE_STATS` 设为 `"off"`。在仓库根目录运行以下命令。
+先把 [compose.yaml](packaging/docker/compose.yaml) 中的 `/path/to/genomes` 改成主机上的实际目录，容器内路径为 `/genomes`。新安装默认关闭匿名统计，可在首次向导或设置中主动开启。在仓库根目录运行以下命令。
 
 ```bash
 docker compose -f packaging/docker/compose.yaml up -d --build
 ```
+
+首次创建管理员前，在服务器上运行 `docker compose -f packaging/docker/compose.yaml exec genomedock cat /data/.service/setup-code`，将一次性设置码填入网页。服务重启后请重新读取。已有管理员直接登录。请勿分享设置码或将其写入日志。
 
 在可信局域网内打开 `http://<主机地址>:17878`。为输出单独准备可写目录，原始数据建议只读挂载。详见[打包与部署](docs/PACKAGING.md)。
 
@@ -145,13 +151,13 @@ from source by the public [GitHub Actions workflow](.github/workflows/packages.y
 
 隐私 / Privacy: This program will not transfer any information to other networked systems unless
 specifically requested by the user or the person installing or operating it — **except** the anonymous
-usage statistics described in the [privacy policy](docs/PRIVACY.md), which are shown during installation
-and can be turned off there or at any time in Settings. 见 [隐私政策](docs/PRIVACY.md)。
+usage statistics described in the [privacy policy](docs/PRIVACY.md), which are off on new installations
+and can be enabled during first-run setup or changed at any time in Settings. 见 [隐私政策](docs/PRIVACY.md)。
 
-以 v0.1.7 为例，在下载目录打开 PowerShell，执行以下命令。请将完整结果与同名 `.sha256` 文件比较。若不一致，请停止安装。
+以 v0.1.8 为例，在下载目录打开 PowerShell，执行以下命令。请将完整结果与同名 `.sha256` 文件比较。若不一致，请停止安装。
 
 ```powershell
-Get-FileHash .\GenomeDock_0.1.7_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\GenomeDock_0.1.8_x64-setup.exe -Algorithm SHA256
 ```
 
 ## 从源码构建

@@ -146,9 +146,21 @@ pub(super) async fn verify_ref(
     Ok(())
 }
 
-fn compare_call(report: &mut Report, chr: u8, pair: [u8; 2], call: Call) {
+fn compare_call(
+    report: &mut Report,
+    chr: u8,
+    pair: [u8; 2],
+    candidate: Candidate,
+    allow_unfiltered: bool,
+    dots: &mut FilterCounts,
+) {
     // Never reverse-complement a failing observation to rescue a match.
-    if pair.iter().any(|b| !call.bases.contains(b)) {
+    let compatible = pair.iter().all(|b| candidate.call.bases.contains(b));
+    dots.pair += u64::from(compatible && candidate.unfiltered);
+    let Some(call) = candidate.accepted(allow_unfiltered) else {
+        return;
+    };
+    if !compatible {
         report.incompatible += 1;
         return;
     }
@@ -162,7 +174,13 @@ fn compare_call(report: &mut Report, chr: u8, pair: [u8; 2], call: Call) {
     report.record(chr, pair, alleles);
 }
 
-pub(super) async fn scan_wgs(app: &App, id: &str, reference_id: &str, chip: &Chip) -> AppResult<Report> {
+pub(super) async fn scan_wgs(
+    app: &App,
+    id: &str,
+    reference_id: &str,
+    chip: &Chip,
+    allow_unfiltered: bool,
+) -> AppResult<Report> {
     let reference = references::get(app, reference_id).await?;
     if reference.validation_status != ValidationStatus::Verified {
         return Err(mismatch());
@@ -187,14 +205,16 @@ pub(super) async fn scan_wgs(app: &App, id: &str, reference_id: &str, chip: &Chi
     let mut reference_file = File::open(&fasta).await.map_err(|_| mismatch())?;
     let mut stats = Stats::default();
     let mut report = Report::default();
+    let mut dots = FilterCounts::default();
     for chr in &names {
         let n = autosome(&chr.name).ok_or_else(mismatch)?;
         let mut stream = Stream::start(&engine, &path, chr, &chr.name)?;
         let mut shared = Vec::new();
-        while let Some(call) = stream.next(&mut stats).await? {
+        while let Some(candidate) = stream.next(&mut stats, allow_unfiltered).await? {
+            let call = candidate.call;
             if let Some(&pair) = chip.calls.get(&(n, call.pos)) {
                 shared.push((call.pos, call.bases[0]));
-                compare_call(&mut report, n, pair, call);
+                compare_call(&mut report, n, pair, candidate, allow_unfiltered, &mut dots);
             }
         }
         if !stream.child.wait().await.map_err(|_| invalid())?.success()
@@ -226,6 +246,7 @@ pub(super) async fn scan_wgs(app: &App, id: &str, reference_id: &str, chip: &Chi
     }
     stats.unpaired = stats.eligible - report.comparable;
     report.wgs = Some(stats);
+    report.filter = Some(dots.summary(allow_unfiltered));
     Ok(report)
 }
 
@@ -355,6 +376,18 @@ mod tests {
         ] {
             body.push_str(&format!("1\t{pos}\t.\tA\tC\t60\tPASS\t.\tGT:GQ:DP\t{gt}\n"));
         }
+        // One shared dot, one VCF-only dot, one incompatible call, one
+        // low-quality call and a duplicate position with two dot records.
+        for (pos, gt) in [
+            (11, "0/0:40:25"),
+            (12, "1/1:40:25"),
+            (13, "0/1:40:25"),
+            (14, "0/1:19:25"),
+            (15, "0/0:40:25"),
+            (15, "1/1:40:25"),
+        ] {
+            body.push_str(&format!("1\t{pos}\t.\tA\tC\t60\t.\t.\tGT:GQ:DP\t{gt}\n"));
+        }
         let input = dir.join("demo.vcf");
         let out = dir.join("demo.vcf.gz");
         fs::write(&input, body).unwrap();
@@ -376,7 +409,7 @@ mod tests {
         let id = files::register(&app, &out.to_string_lossy(), false).await.unwrap().id;
         let original = Sha256::digest(fs::read(&out).unwrap());
         let mut text = String::from("# rsid\tchromosome\tposition\tgenotype\n");
-        // The last chip position is absent in the VCF. Position 9 is VCF-only.
+        // Chip position 10 is absent in the VCF. Positions 9 and 12 are VCF-only.
         for (pos, gt) in [
             (1, "AA"),
             (2, "AC"),
@@ -387,12 +420,16 @@ mod tests {
             (7, "AC"),
             (8, "AA"),
             (10, "AA"),
+            (11, "AA"),
+            (13, "AG"),
+            (14, "AA"),
+            (15, "AC"),
         ] {
             text.push_str(&format!("rs{pos}\t1\t{pos}\t{gt}\n"));
         }
         let mut chip =
             chip_input::parse(text.as_bytes(), "wegene", "sandbox", true, &CancellationToken::new()).unwrap();
-        let result = scan_wgs(&app, &id, &reference.id, &chip).await.unwrap();
+        let result = scan_wgs(&app, &id, &reference.id, &chip, false).await.unwrap();
         let value = serde_json::to_value(result).unwrap();
         assert_eq!(value["comparable"], 3);
         for k in ["ibs0", "ibs1", "ibs2", "incompatible"] {
@@ -401,7 +438,7 @@ mod tests {
         assert_eq!(
             value["wgs"],
             json!({
-                "records":10,"eligible":5,"unsupported":2,"missing":1,"low_quality":2,"filtered":0,"unpaired":2
+                "records":16,"eligible":5,"unsupported":4,"missing":1,"low_quality":3,"filtered":3,"unpaired":2
             })
         );
         assert!(!value.to_string().contains("synthetic_private_id"));
@@ -423,21 +460,45 @@ mod tests {
         .unwrap();
         assert_eq!(preview["assembly"], "sandbox");
         left["token"] = preview["token"].clone();
-        let result = chip::compare(
-            &app,
-            serde_json::from_value(json!({
-                "left":left, "vcf_id":id, "reference_id":reference.id, "consent_left":true,
-                "consent_right":true, "minor":"none", "distinct":true, "research_only":true
-            }))
-            .unwrap(),
-        )
-        .await
-        .unwrap();
+        let mut request = json!({
+            "left":left, "vcf_id":id, "reference_id":reference.id, "consent_left":true,
+            "consent_right":true, "minor":"none", "distinct":true, "research_only":true
+        });
+        let result = chip::compare(&app, serde_json::from_value(request.clone()).unwrap())
+            .await
+            .unwrap();
         for (key, expected) in value.as_object().unwrap() {
             assert_eq!(&result[key], expected);
         }
         assert_eq!(result["represented"], 1);
-        assert_eq!(result["wgs_calls"], json!({"reference": 1, "unfiltered": 0}));
+        assert_eq!(
+            result["wgs_calls"],
+            json!({"reference": 1, "unfiltered": 0, "unfiltered_candidates":3})
+        );
+        assert_eq!(
+            result["filter"],
+            json!({
+                "mode":"strict","pair_candidates":1,"pair_used":0,"trio_candidates":0,"trio_used":0
+            })
+        );
+        request["allow_unfiltered"] = json!(true);
+        let compat = chip::compare(&app, serde_json::from_value(request).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            compat["filter"],
+            json!({
+                "mode":"compatibility","pair_candidates":1,"pair_used":1,"trio_candidates":0,"trio_used":0
+            })
+        );
+        assert_eq!(
+            compat["wgs_calls"],
+            json!({"reference":2,"unfiltered":3,"unfiltered_candidates":3})
+        );
+        assert_eq!(compat["comparable"], 4);
+        assert_eq!(compat["incompatible"], 2);
+        assert_eq!(compat["wgs"]["eligible"], 8);
+        assert_eq!(compat["wgs"]["unpaired"], 4);
         assert_eq!(
             result["per_chromosome"],
             json!([
@@ -450,7 +511,9 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
         assert_eq!(original, Sha256::digest(fs::read(&out).unwrap()));
         chip.summary.assembly = "GRCh38".into();
-        assert!(matches!(scan_wgs(&app,&id,&reference.id,&chip).await, Err(e) if e.code==ErrorCode::ReferenceMismatch));
+        assert!(
+            matches!(scan_wgs(&app,&id,&reference.id,&chip,false).await, Err(e) if e.code==ErrorCode::ReferenceMismatch)
+        );
         assert!(app.offline());
         app.stop().await;
     }

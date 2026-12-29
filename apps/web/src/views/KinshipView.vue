@@ -4,6 +4,8 @@ import { computed, ref, onMounted, onBeforeUnmount, onDeactivated, watch, nextTi
 import { useI18n } from 'vue-i18n'
 import { Download, ShieldCheck, Play, Eraser, UsersRound, Cpu, FileText } from 'lucide-vue-next'
 import ChipKinship from '../components/ChipKinship.vue'
+import VcfFilter from '../components/VcfFilter.vue'
+import { FilterMismatch } from '../components/callNotes'
 import { api, ApiError } from '../api/client'
 import { registered, verifiedReferences } from '../components/kinshipFiles'
 import { summary, type Comparison } from '../components/KinshipReport'
@@ -28,6 +30,7 @@ const consent = ref([false, false, false]),
   guardian = ref(false),
   purpose = ref(false)
 const modelEnabled = ref(false)
+const allowUnfiltered = ref(false)
 const panel = ref<Panel>()
 const fixed = ref<FixedPair>()
 const linked = ref(false),
@@ -98,12 +101,14 @@ const report = computed(
       result.value.fixed,
       result.value.linkage,
       result.value.joint,
+      allowUnfiltered.value,
     ),
 )
 const ready = computed(
   () =>
     !!(
       selected.value[0] &&
+      !(modelEnabled.value && allowUnfiltered.value) &&
       selected.value[1] &&
       reference.value &&
       new Set(selected.value).size === 3 &&
@@ -148,6 +153,8 @@ function clear() {
   revoke()
 }
 watch(chipMode, clear, { flush: 'sync' })
+watch([selected, reference, modelEnabled], () => { allowUnfiltered.value = false }, { deep: true, flush: 'sync' })
+watch(allowUnfiltered, revoke, { flush: 'sync' })
 onDeactivated(clear)
 watch(
   modelEnabled,
@@ -218,6 +225,7 @@ async function run() {
         right_id,
         reference_id: reference.value,
         consent_left: consent.value[0],
+        allow_unfiltered: allowUnfiltered.value,
         consent_right: consent.value[1],
         ...(third_id ? { third_id, consent_third: consent.value[2] } : {}),
         minor: minor.value === 'none' ? 'none' : 'authorized',
@@ -270,14 +278,16 @@ async function run() {
           )))
     )
       throw new Error()
-    summary(data, false, date, fixed.value, linkage.value, joint.value)
+    summary(data, false, date, fixed.value, linkage.value, joint.value, allowUnfiltered.value)
     result.value = { data, date, fixed: fixed.value, linkage: linkage.value, joint: joint.value }
     await nextTick()
     if (ticket === generation) document.getElementById('kin-report')?.focus()
   } catch (e) {
     if (ticket === generation)
       failure.value =
-        e instanceof ApiError
+        e instanceof FilterMismatch
+          ? l('无法核实 VCF 过滤策略，请检查本地服务版本后重试。', 'Could not verify VCF filtering. Check the local service version and retry.')
+          : e instanceof ApiError
           ? l(e.body.message_zh, e.body.message_en)
           : l(
               '无法验证比较结果。请检查样本和参考后重试。',
@@ -425,8 +435,10 @@ async function download() {
               'Use indexed single-sample .vcf.gz files with distinct sample IDs. Requires GT, GQ, DP and autosome lengths and MD5s for GRCh37 / 38.',
             )
           }}</small>
+          <VcfFilter id="kin-unfiltered" v-model="allowUnfiltered" :panel="modelEnabled"
+            :disabled="busy || saving || !selected[0] || !selected[1] || !reference" />
           <label class="check"
-            ><input type="checkbox" id="kin-model" v-model="modelEnabled" :disabled="busy || saving" />
+            ><input type="checkbox" id="kin-model" v-model="modelEnabled" :disabled="busy || saving || allowUnfiltered" />
             {{ l('选用人群频率库，研究亲权指数', 'Explore parentage indices with a population panel') }}
           </label>
           <template v-if="modelEnabled">
@@ -617,6 +629,7 @@ async function download() {
         )
       }}</small>
       <div class="notice warn">{{ report.limits }}</div>
+      <VcfFilter v-if="report.filtering" :summary="report.filtering" />
       <section v-if="report.model" class="model-card stack" id="kin-index">
         <h3>{{ report.model.title }}</h3>
         <strong>{{ report.model.notes[0] }}</strong>

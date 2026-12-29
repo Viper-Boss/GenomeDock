@@ -5,7 +5,7 @@
 //! service layer; no business rules live here.
 
 use crate::auth::{self, AuthMode};
-use crate::{client_ip, session_token, ApiError, ApiResult, ApiState};
+use crate::{session_token, ApiError, ApiResult, ApiState};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::{header, HeaderMap};
@@ -101,7 +101,7 @@ pub async fn auth_status(State(s): State<ApiState>, req: Request) -> ApiResult<V
         AuthMode::Token(_) => Ok(Json(
             json!({"mode": "desktop", "setup_required": false, "authenticated": true}),
         )),
-        AuthMode::Session => {
+        AuthMode::Session(_) => {
             let setup_required = !s.app.db.call(|c| genome_storage::auth::admin_exists(c)).await?;
             let authenticated = match session_token(&req) {
                 Some(t) => {
@@ -129,6 +129,8 @@ pub async fn auth_status(State(s): State<ApiState>, req: Request) -> ApiResult<V
 pub struct Credentials {
     username: String,
     password: String,
+    #[serde(default)]
+    setup_code: String,
 }
 
 async fn start_session(s: &ApiState, headers: &HeaderMap) -> Result<Response, ApiError> {
@@ -143,7 +145,7 @@ async fn start_session(s: &ApiState, headers: &HeaderMap) -> Result<Response, Ap
         .db
         .call(move |c| genome_storage::auth::create_session(c, &h, &expires, ua.as_deref()))
         .await?;
-    let cookie = auth::session_cookie(&token, auth::SESSION_DAYS * 86400);
+    let cookie = s.auth.cookie(&token, auth::SESSION_DAYS * 86400);
     Ok(([(header::SET_COOKIE, cookie)], Json(json!({"ok": true}))).into_response())
 }
 
@@ -152,9 +154,13 @@ pub async fn auth_setup(
     headers: HeaderMap,
     PrivateJson(c): PrivateJson<Credentials>,
 ) -> Result<Response, ApiError> {
-    if !matches!(s.auth, AuthMode::Session) {
+    let AuthMode::Session(policy) = &s.auth else {
+        return Err(AppError::new(ErrorCode::Conflict).into());
+    };
+    if s.app.db.call(|db| genome_storage::auth::admin_exists(db)).await? {
         return Err(AppError::new(ErrorCode::Conflict).into());
     }
+    policy.check_code(&c.setup_code)?;
     auth::validate_username(&c.username)?;
     let hash = auth::hash_password(&c.password)?;
     let created = s
@@ -173,6 +179,7 @@ pub async fn auth_setup(
             .with_messages("管理员账号已存在", "An admin account already exists")
             .into());
     }
+    policy.finish_setup();
     start_session(&s, &headers).await
 }
 
@@ -182,10 +189,10 @@ pub async fn auth_login(
     headers: HeaderMap,
     PrivateJson(c): PrivateJson<Credentials>,
 ) -> Result<Response, ApiError> {
-    if !matches!(s.auth, AuthMode::Session) {
+    let AuthMode::Session(policy) = &s.auth else {
         return Err(AppError::new(ErrorCode::Conflict).into());
-    }
-    let ip = client_ip(&ci);
+    };
+    let ip = policy.client_ip(ci.0.ip(), &headers);
 
     s.limiter.check(ip)?;
     let admin = s.app.db.call(|c| genome_storage::auth::admin(c)).await?;
@@ -210,11 +217,7 @@ pub async fn auth_logout(State(s): State<ApiState>, req: Request) -> Result<Resp
             .call(move |c| genome_storage::auth::delete_session(c, &h))
             .await?;
     }
-    Ok((
-        [(header::SET_COOKIE, auth::session_cookie("", 0))],
-        Json(json!({"ok": true})),
-    )
-        .into_response())
+    Ok(([(header::SET_COOKIE, s.auth.cookie("", 0))], Json(json!({"ok": true}))).into_response())
 }
 
 #[derive(Deserialize)]
@@ -1186,7 +1189,7 @@ fn event_stream(
 pub async fn events(State(s): State<ApiState>, req: Request) -> Result<Response, ApiError> {
     let session = match &s.auth {
         AuthMode::Token(_) => None,
-        AuthMode::Session => {
+        AuthMode::Session(_) => {
             let token = session_token(&req).ok_or_else(|| AppError::new(ErrorCode::Unauthorized))?;
             Some((s.app.db.clone(), auth::token_hash(&token)))
         }

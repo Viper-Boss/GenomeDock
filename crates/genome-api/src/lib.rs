@@ -9,7 +9,7 @@ pub mod auth;
 mod handlers;
 
 use crate::auth::{AuthMode, LoginLimiter, CSRF_HEADER, SESSION_COOKIE};
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::{Request, State};
 use axum::http::{header, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -109,7 +109,7 @@ async fn guard(State(s): State<ApiState>, req: Request, next: Next) -> Response 
             return ApiError(AppError::new(ErrorCode::Forbidden).with_detail("missing X-GenomeDock header"))
                 .into_response();
         }
-        if matches!(s.auth, AuthMode::Session) {
+        if matches!(s.auth, AuthMode::Session(_)) {
             if let (Some(origin), Some(host)) = (req.headers().get(header::ORIGIN), req.headers().get(header::HOST)) {
                 let o = origin.to_str().unwrap_or("");
                 let h = host.to_str().unwrap_or("-");
@@ -134,7 +134,7 @@ async fn guard(State(s): State<ApiState>, req: Request, next: Next) -> Response 
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
             .is_some_and(|v| auth::ct_eq(v, t)),
-        AuthMode::Session => match session_token(&req) {
+        AuthMode::Session(_) => match session_token(&req) {
             Some(tok) => {
                 let h = auth::token_hash(&tok);
                 s.app
@@ -168,6 +168,10 @@ async fn security_headers(req: Request, next: Next) -> Response {
     // retain their own cache policy. This also covers auth failures and SSE.
     if api {
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    } else {
+        h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
+            "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; frame-src 'self' blob:; connect-src 'self'"
+        ));
     }
     h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
     h.insert("x-frame-options", HeaderValue::from_static("DENY"));
@@ -338,8 +342,4 @@ pub async fn serve(
 ) -> std::io::Result<()> {
     let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, app).with_graceful_shutdown(shutdown).await
-}
-
-pub(crate) fn client_ip(ci: &ConnectInfo<SocketAddr>) -> std::net::IpAddr {
-    ci.0.ip()
 }

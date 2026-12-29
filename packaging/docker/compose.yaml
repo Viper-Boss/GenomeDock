@@ -7,10 +7,12 @@ services:
       dockerfile: packaging/docker/Dockerfile
     image: genomedock:local
     restart: unless-stopped
-    environment:
-      # Anonymous usage statistics (NKN, on by default; see docs/PRIVACY.md).
-      # Set to "off" to decline them for this installation.
-      GENOMEDOCK_USAGE_STATS: "on"
+    # 新安装默认关闭 NKN 统计。仅在首次向导或设置中主动开启。
+    # New installs start with NKN statistics off. Opt in during setup or in Settings.
+    # 如需明确拒绝统计，取消下面两行注释。保留注释不会改变已有设置。
+    # Uncomment both lines to record a refusal. Leave commented to preserve an existing choice.
+    # environment:
+    #   GENOMEDOCK_USAGE_STATS: "off"
     ports:
       - "17878:17878"          # web UI (LAN) — put HTTPS in front for remote access
       - "6881-6889:6881-6889"  # BitTorrent (public reference data only)

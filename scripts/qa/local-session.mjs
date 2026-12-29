@@ -87,7 +87,7 @@ export async function connect(
   step,
   language = 'en',
   password = randomBytes(24).toString('hex'),
-  { firstRun = false } = {},
+  { firstRun = false, setupInBrowser = false } = {},
 ) {
   step('server start')
   // Avoid holding a Windows build artifact open. Unix temp volumes may be noexec.
@@ -151,7 +151,27 @@ export async function connect(
     throw new Error('task timeout')
   }
   step('offline setup')
-  await api('/auth/setup', { username: 'admin', password })
+  const setup_code = readFileSync(join(root, '.service', 'setup-code'), 'utf8').trim()
+  if (setupInBrowser) {
+    const page = await ctx.newPage()
+    const response = await page.goto(base + '/', { waitUntil: 'domcontentloaded' })
+    assert(response.headers()['content-security-policy']?.includes("script-src 'self'"))
+    await page.locator('#password').fill(password)
+    await page.locator('#password2').fill(password)
+    const submit = async (code) => {
+      await page.locator('#setup-code').fill(code)
+      const result = page.waitForResponse((r) => r.url() === base + '/api/v1/auth/setup')
+      await page.locator('form .btn.primary').click()
+      return (await result).status()
+    }
+    assert.equal(await submit('incorrect'), 403)
+    assert.equal(await submit(setup_code), 200)
+    await page.locator('#setup-code').waitFor({ state: 'detached' })
+    assert.equal((await api('/auth/status')).authenticated, true)
+    await page.close()
+  } else {
+    await api('/auth/setup', { username: 'admin', password, setup_code })
+  }
   if (firstRun) await api('/settings/general', { theme: 'light', language }, 'PUT')
   else await api('/onboarding', { usage_stats_enabled: false, theme: 'light', language })
   await api('/settings/offline', { enabled: true }, 'PUT')

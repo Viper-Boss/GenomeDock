@@ -186,7 +186,7 @@ export async function request<T>(method: string, path: string, body?: unknown, s
   const epoch = sessionEpoch
   const login = method === 'POST' && (path === '/api/v1/auth/login' || path === '/api/v1/auth/setup')
   const privatePlan = method === 'POST' && path === '/api/v1/assistant/plan'
-  const privateBody = privatePlan || (method === 'POST' && (
+  const privateBody = login || privatePlan || (method === 'POST' && (
     path === '/api/v1/kinship' || path.startsWith('/api/v1/kinship/chip/') ||
     path === '/api/v1/fs/browse' || path === '/api/v1/fs/discover'
   ))

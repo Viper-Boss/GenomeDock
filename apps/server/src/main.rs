@@ -60,6 +60,12 @@ struct ServeArgs {
     /// (same as answering "no" in an installer; can be re-enabled in the UI)
     #[arg(long, env = "GENOMEDOCK_USAGE_STATS")]
     usage_stats: Option<String>,
+    /// Require HTTPS for session cookies when served behind TLS termination.
+    #[arg(long, env = "GENOMEDOCK_SECURE_COOKIE", default_value_t = false)]
+    secure_cookie: bool,
+    /// Exact reverse proxy peer allowed to overwrite X-Real-IP for login limits.
+    #[arg(long, env = "GENOMEDOCK_TRUSTED_PROXY")]
+    trusted_proxy: Option<std::net::IpAddr>,
 }
 
 #[derive(Subcommand)]
@@ -140,6 +146,11 @@ async fn serve(a: ServeArgs) -> Result<(), Box<dyn std::error::Error>> {
     let app: Arc<App> = App::start(cfg).await?;
     let addr: SocketAddr = format!("{}:{}", a.bind, a.port).parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    let setup = !app.db.call(|db| genome_storage::auth::admin_exists(db)).await?;
+    let policy = genome_api::auth::ServerPolicy::new(&app.cfg.data_dir, setup, a.secure_cookie, a.trusted_proxy)?;
+    if setup {
+        tracing::info!("Admin setup requires the local code in the data directory under .service/setup-code");
+    }
     tracing::info!(
         "GenomeDock {} listening on http://{}",
         genome_core::VERSION,
@@ -147,7 +158,7 @@ async fn serve(a: ServeArgs) -> Result<(), Box<dyn std::error::Error>> {
     );
     let state = ApiState {
         app: app.clone(),
-        auth: AuthMode::Session,
+        auth: AuthMode::Session(Arc::new(policy)),
         limiter: Default::default(),
     };
     let shutdown = async {

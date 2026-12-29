@@ -103,14 +103,23 @@ export async function pdf(r: Summary) {
     if (r.trioWarning) text(r.trioWarning, 40, 337, 11, '#904200')
   }
   const top = r.trioCounts.length ? 355 : 245
-  rect(40, top, 515, 26, pale)
+  const rowHeight = r.filtering ? 22 : 26
+  rect(40, top, 515, rowHeight, pale)
   ;[r.labels, ...r.rows].forEach((row, i) => {
     row.forEach((v, j) =>
-      text(v, [50, 265, 362, 459][j], top + 17 + i * 26, 11, i ? ink : accent, j ? 87 : 209, !i),
+      text(v, [50, 265, 362, 459][j], top + 15 + i * rowHeight, 11, i ? ink : accent, j ? 87 : 209, !i),
     )
-    rect(40, top + 25 + i * 26, 515, 1, pale)
+    rect(40, top + rowHeight - 1 + i * rowHeight, 515, 1, pale)
   })
-  paragraphs([r.limits, r.method, ...(singlePage ? r.notes : r.notes.slice(0, 3))], top + 230)
+  let next = top + rowHeight * (1 + r.rows.length) + 22
+  if (r.filtering) {
+    const lines = [r.filtering.title, ...r.filtering.lines, r.filtering.hint].filter(Boolean)
+    rect(40, next - 13, 515, lines.length * 13 + 5, pale)
+    lines.forEach((line, i) => text(line, 48, next + 13 * i, 10, i ? ink : accent, 499, !i))
+    next += lines.length * 13 + 15
+  }
+  const firstPageNotes = r.trioCounts.length ? 1 : 3
+  paragraphs([r.limits, r.method, ...(singlePage ? r.notes : r.notes.slice(0, firstPageNotes))], next)
   await finish(1)
   if (singlePage) return save()
   start()
@@ -141,11 +150,11 @@ export async function pdf(r: Summary) {
     text('Panel SHA-256   ' + m.sha256, 40, top, 10, muted)
     if (m.subsetSha) text('GD22 SHA-256   ' + m.subsetSha, 40, top + 19, 10, muted)
     paragraphs(
-      [...m.notes, ...r.notes.slice(3).filter((note) => note !== m.notes[5])],
+      [...m.notes, ...r.notes.slice(firstPageNotes).filter((note) => note !== m.notes[5])],
       top + (m.subsetSha ? 55 : 36),
     )
   } else {
-    paragraphs(r.notes.slice(3), y + 24)
+    paragraphs(r.notes.slice(firstPageNotes), y + 24)
   }
   await finish(2)
   const extra = r.linkage ?? r.joint

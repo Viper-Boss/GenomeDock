@@ -16,7 +16,7 @@ const password = () => randomBytes(24).toString('hex')
 async function main() {
   const session = workspace()
   const secret = password()
-  const { ctx, api, base, externalRequests } = await connect(session, {}, step, 'en', secret)
+  const { ctx, api, base, externalRequests } = await connect(session, {}, step, 'en', secret, { setupInBrowser: true })
   const first = await ctx.newPage()
   const second = await ctx.newPage()
   // The first tab must still exercise actual SSE expiry without a channel.

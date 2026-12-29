@@ -34,11 +34,14 @@ const sample: Preview = {
 }
 const chip = { format: 'wegene', assembly: 'GRCh37', measured: false, path: '/fixture/private.txt', forward: true } as const
 const counts = { comparable: 3, ibs0: 0, ibs1: 2, ibs2: 1 }
-const result: ChipResult = {
+const base: ChipResult = {
   assembly: 'GRCh37', left: sample, right: null, incompatible: 1,
   wgs: { records: 7, eligible: 4, missing: 0, low_quality: 1, filtered: 1, unsupported: 1, unpaired: 1 },
   ...counts, represented: 1, per_chromosome: [{ chrom: 7, ...counts }],
 }
+const strict = { mode: 'strict', pair_candidates: 0, pair_used: 0, trio_candidates: 0, trio_used: 0 } as const
+const accepted = { reference: 2, unfiltered: 0, unfiltered_candidates: 0 }
+const result: ChipResult = { ...base, filter: strict, wgs_calls: accepted }
 const show = () => mount(ChipKinship, { props, global: options })
 let w: ReturnType<typeof show>
 async function click(...ids: string[]) {
@@ -88,6 +91,7 @@ it('reviews just the chip with authorization, sends only approved inputs, and dr
   await click('chip-run')
   expect(mocks.post).toHaveBeenLastCalledWith('/api/v1/kinship/chip/compare', {
     left: { ...chip, token: sample.token }, vcf_id: 'wgs', reference_id: 'ref',
+    allow_unfiltered: false,
     consent_left: true, consent_right: true, distinct: true, minor: 'authorized', research_only: true,
   }, expect.any(AbortSignal))
   expect(w.get('#chip-report').text()).toContain('IBS1')
@@ -98,6 +102,33 @@ it('reviews just the chip with authorization, sends only approved inputs, and dr
   expect(disabled('chip-preview')).toBe(true)
   expect((w.get('#chip-consent-a').element as HTMLInputElement).checked).toBe(false)
   expect((w.get('#chip-a-forward').element as HTMLInputElement).checked).toBe(false)
+})
+it('displays the strict exclusion count and PDF share, then clears compatibility on chip change', async () => {
+  await setup()
+  await allow()
+  await wgs()
+  await click('chip-preview')
+  expect((w.get('#chip-unfiltered').element as HTMLInputElement).checked).toBe(false)
+  mocks.post.mockResolvedValueOnce({ ...result, filter: { ...strict, pair_candidates: 1 },
+    wgs_calls: { ...accepted, unfiltered_candidates: 1 } })
+  await click('chip-run')
+  expect(w.get('#chip-report').text()).toMatch(/已排除 FILTER=\.|FILTER=\. records excluded/)
+  expect(w.get('#chip-report').text()).toContain('0 / 3 (0%)')
+  await w.get('#chip-unfiltered').setValue(true)
+  expect(w.find('#chip-report').exists()).toBe(false)
+  expect(disabled('chip-run')).toBe(true)
+  await wgs()
+  mocks.post.mockResolvedValueOnce({ ...result, filter: { ...strict, mode: 'compatibility', pair_candidates: 1, pair_used: 1 },
+    wgs_calls: { ...accepted, unfiltered: 1, unfiltered_candidates: 1 } })
+  await click('chip-run')
+  expect(mocks.post.mock.calls[2][1]).toMatchObject({ allow_unfiltered: true })
+  expect(w.get('#chip-report').text()).toContain('1 / 3 (33.3%)')
+  mocks.pdf.mockRejectedValueOnce(new Error('no canvas'))
+  await click('chip-pdf')
+  await vi.waitFor(() => expect(mocks.pdf).toHaveBeenCalledTimes(1))
+  expect(mocks.pdf.mock.calls[0][0].filtering.lines[1]).toContain('1 / 3 (33.3%)')
+  await click('chip-a-pick', 'other')
+  expect((w.get('#chip-unfiltered').element as HTMLInputElement).checked).toBe(false)
 })
 it('requires explicit direct-source selection and blocks unconfirmed or inseparable calls', async () => {
   await setup()
@@ -137,7 +168,7 @@ it('rejects repeat files and mismatched builds, and uses only two approved chips
   await w.get('#chip-b-measured').setValue(true)
   await allow()
   const right = { ...sample, source: 'declared', format: 'ancestry', token: 'private-second-token', imputed: 0, unconfirmed: 0, eligible: 9 }
-  mocks.post.mockResolvedValueOnce(sample).mockResolvedValueOnce(right).mockResolvedValueOnce({ ...result, right, wgs: null })
+  mocks.post.mockResolvedValueOnce(sample).mockResolvedValueOnce(right).mockResolvedValueOnce({ ...base, right, wgs: null })
   expect(disabled('chip-preview')).toBe(true)
   await w.get('#chip-consent-b').setValue(true)
   await click('chip-preview')
@@ -187,14 +218,14 @@ it('never presents a missing IBS0 in a variant-only VCF as zero', () => {
   const none = { ibs0: 0, ibs1: result.ibs1, ibs2: result.ibs2 + result.ibs0 }
   const r: ChipResult = { ...result, ...none, per_chromosome: [{ ...row, ...none }, ...result.per_chromosome.slice(1)] }
   expect(summary(r).counts[1][1]).toBe('0')
-  const limited = summary({ ...r, wgs_calls: { reference: 0, unfiltered: 4 } })
+  const limited = summary({ ...r, wgs_calls: { ...accepted, reference: 0, unfiltered_candidates: 1 } })
   expect(limited.counts[1][1]).toBe('—')
   expect(limited.warning).toContain('Almost no usable 0/0 records (ALT required) in B')
-  expect(limited.notes.join()).toContain('4 records were never filtered')
-  const complete = summary({ ...r, wgs_calls: { reference: 2, unfiltered: 0 } })
+  expect(limited.filtering?.lines.join()).toContain('B 1')
+  const complete = summary({ ...r, wgs_calls: accepted })
   expect(complete.counts[1][1]).toBe('0')
   expect(complete.warning).not.toContain('0/0')
-  expect(() => summary({ ...r, wgs_calls: { reference: 5, unfiltered: 0 } })).toThrow()
+  expect(() => summary({ ...r, wgs_calls: { ...accepted, reference: 5 } })).toThrow()
 })
 it('does not imply normal results with no overlap or accept inconsistent counts', () => {
   const summary = (r: ChipResult) => chipSummary(r, sample, undefined, true, new Date(0))
@@ -214,7 +245,7 @@ it('does not imply normal results with no overlap or accept inconsistent counts'
   expect(() => summary({ ...result, per_chromosome: [{ ...counts, chrom: 1, ibs1: -1 }] })).toThrow()
 })
 function aligned(format: 'bam' | 'cram'): ChipResult {
-  return { ...result, alignment: { format, uncovered: 1 },
+  return { ...base, alignment: { format, uncovered: 1 },
     wgs: { records: 6, eligible: 4, missing: 1, filtered: 0, unsupported: 0, low_quality: 1, unpaired: 1 } }
 }
 async function chooseReads(format: 'bam' | 'cram') {

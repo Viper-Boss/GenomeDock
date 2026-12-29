@@ -4,13 +4,10 @@
 //! Anonymous user counting on the NKN blockchain (see `genome-nkn`).
 //!
 //! * The NKN identity is generated locally on first start (no network).
-//! * Statistics are ON by default. The first-run wizard explains them and
-//!   offers a switch; nothing is sent before the wizard is completed or
-//!   after the user turns them off (Settings → Privacy). A check-in is
-//!   signed at most once per 24 h.
-//! * The installers (Windows setup, fnOS wizard, Docker env) also ask; a
-//!   "no" there leaves a marker file that switches statistics off before
-//!   anything is sent (see [`apply_installer_optout`]).
+//! * Statistics are off until the user opts in during first-run setup or
+//!   in Settings → Privacy. Check-ins start after setup is complete.
+//! * Windows and fnOS installers and the Docker environment can record a
+//!   refusal. An absent marker never implies consent.
 //! * Counts are read from the chain and cached. After a check-in the app
 //!   waits until the subscription is written to a block (~20 s per block)
 //!   and only then re-reads the counts; a check-in that does not reach the
@@ -83,7 +80,7 @@ pub struct UsageStatus {
     pub decided: bool,
     pub address: String,
     pub public_key: String,
-    /// Effective setting (on unless the user switched it off)
+    /// Effective setting, including the offline override.
     pub enabled: Option<bool>,
     pub last_signed_at: Option<String>,
     pub next_sign_at: Option<String>,
@@ -169,6 +166,8 @@ fn parse_time(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
 
 pub async fn status(app: &App) -> AppResult<UsageStatus> {
     let s: UsageStatsSettings = app.get_setting(KEY_USAGE_STATS).await?;
+    let offline = app.offline();
+    let enabled = !offline && s.is_enabled();
     let u = &app.usage;
     let next = s
         .last_signed_at
@@ -183,10 +182,10 @@ pub async fn status(app: &App) -> AppResult<UsageStatus> {
     Ok(UsageStatus {
         address: u.identity.address(),
         public_key: u.identity.public_key_hex(),
-        offline: app.offline(),
+        offline,
         decided: s.enabled.is_some(),
-        enabled: Some(!app.offline() && s.is_enabled()),
-        next_sign_at: if s.is_enabled() { next } else { None },
+        enabled: Some(enabled),
+        next_sign_at: if enabled { next } else { None },
         last_signed_at: s.last_signed_at,
         last_error: s.last_error,
         counts: c.counts.as_ref().map(|c| c.0.clone()),
@@ -288,7 +287,7 @@ pub async fn set_nodes(app: &Arc<App>, nodes: &[String]) -> AppResult<UsageStatu
     let mut s: UsageStatsSettings = app.get_setting(KEY_USAGE_STATS).await?;
     s.rpc_nodes = list;
     app.usage.apply_nodes(&s.rpc_nodes);
-    let enabled = s.enabled == Some(true);
+    let enabled = s.is_enabled();
     app.put_setting(KEY_USAGE_STATS, s).await?;
     if enabled {
         refresh_chain(app, true).await;
@@ -339,7 +338,7 @@ async fn refresh_chain(app: &App, force: bool) {
 pub async fn refresh(app: &Arc<App>) -> AppResult<UsageStatus> {
     let _permit = app.online().await?;
     let s: UsageStatsSettings = app.get_setting(KEY_USAGE_STATS).await?;
-    if s.enabled == Some(true) {
+    if s.is_enabled() {
         app.usage.apply_nodes(&s.rpc_nodes);
         refresh_chain(app, true).await;
         emit_status(app).await;
@@ -357,7 +356,7 @@ pub async fn discover(app: &App, force: bool) -> AppResult<UsageStatus> {
 async fn discover_inner(app: &App, force: bool) -> AppResult<UsageStatus> {
     let u = &app.usage;
     let s: UsageStatsSettings = app.get_setting(KEY_USAGE_STATS).await?;
-    if s.enabled != Some(true) || !u.env_nodes.is_empty() {
+    if !s.is_enabled() || !u.env_nodes.is_empty() {
         return status(app).await;
     }
     let due = {
@@ -422,7 +421,7 @@ fn spawn_confirm(app: &Arc<App>, height_before: Option<u64>) {
             if !app
                 .get_setting::<UsageStatsSettings>(KEY_USAGE_STATS)
                 .await
-                .is_ok_and(|s| s.enabled == Some(true))
+                .is_ok_and(|s| s.is_enabled())
             {
                 break;
             }
@@ -460,11 +459,10 @@ async fn tick(app: &Arc<App>, force_counts: bool) {
     let Ok(mut s) = app.get_setting::<UsageStatsSettings>(KEY_USAGE_STATS).await else {
         return;
     };
-    if s.enabled != Some(true) {
+    if !s.is_enabled() {
         return;
     }
-    // The first check-in happens only after the first-run wizard, where the
-    // statistics (on by default) are explained and can be switched off.
+    // Opting in does not bypass completion of the first-run wizard.
     let onboarded = app
         .get_setting::<crate::settings::OnboardingState>(crate::settings::KEY_ONBOARDING)
         .await

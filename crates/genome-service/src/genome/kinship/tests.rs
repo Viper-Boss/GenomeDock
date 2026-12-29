@@ -60,6 +60,9 @@ fn consent_and_sample_separation() {
     assert!(!check(&q));
     q["confirm_model"] = json!(true);
     assert!(check(&q));
+    q["allow_unfiltered"] = json!(true);
+    assert!(!check(&q));
+    q["allow_unfiltered"] = json!(false);
     q["panel_id"] = Value::Null;
     assert!(!check(&q));
     q["confirm_model"] = json!(false);
@@ -90,26 +93,60 @@ fn quality_and_genotype_gates() {
         "1\tA\tG\tPASS\t1\t30\t20",
         "1\tA\tAG\tPASS\t1/1\t30\t20",
     ] {
-        assert!(genotype(row, &mut stats).unwrap().is_none())
+        assert!(genotype(row, &mut stats, false).unwrap().is_none())
     }
     assert_eq!(
         (stats.filtered, stats.missing, stats.low_quality, stats.unsupported),
         (2, 2, 2, 3)
     );
     assert_eq!(
-        genotype("1\tA\tG\tPASS\t1|0\t20\t10", &mut stats)
+        genotype("1\tA\tG\tPASS\t1|0\t20\t10", &mut stats, false)
             .unwrap()
             .unwrap()
+            .call
             .dose,
         1
     );
-    assert_eq!(stats.calls(), json!({"reference": 0, "unfiltered": 0}));
-    // "." means that no filter was run. Depth and quality still decide.
-    assert!(genotype("1\tA\tG\t.\t0/0\t30\t20", &mut stats).unwrap().is_some());
-    assert!(genotype("1\tA\tG\t.\t0/1\t30\t9", &mut stats).unwrap().is_none());
-    assert_eq!(stats.calls(), json!({"reference": 1, "unfiltered": 1}));
+    assert_eq!(
+        stats.calls(),
+        json!({"reference": 0, "unfiltered": 0, "unfiltered_candidates":0})
+    );
+    for allowed in [false, true] {
+        let mut stats = Stats::default();
+        let dot = genotype("1\tA\tG\t.\t0/0\t30\t20\tPASS", &mut stats, allowed)
+            .unwrap()
+            .unwrap();
+        assert_eq!(dot.accepted(allowed).is_some(), allowed);
+        for row in [
+            "2\tA\tG\t.\t0/1\t30\t9",
+            "3\tA\tG\t.\t1/1\t19\t20",
+            "4\tA\tG\t.\t0/1\t30\t20\tLowQual",
+            "5\tA\tG\tLowQual\t1/1\t30\t20\t.",
+            "6\tA\tG\t.\t./.\t30\t20",
+            "7\tA\tG,C\t.\t0/1\t30\t20",
+        ] {
+            assert!(genotype(row, &mut stats, allowed).unwrap().is_none());
+        }
+        let n = u64::from(allowed);
+        assert_eq!(
+            stats.calls(),
+            json!({"reference":n,"unfiltered":n,"unfiltered_candidates":1})
+        );
+        assert_eq!(
+            (
+                stats.eligible,
+                stats.filtered,
+                stats.low_quality,
+                stats.unsupported,
+                stats.missing
+            ),
+            (n, 3 - n, 2, 1, 1)
+        );
+    }
     // Checkpoints of chip scans keep their format.
-    assert!(json!(stats).get("reference").is_none() && json!(stats).get("unfiltered").is_none());
+    for key in ["reference", "unfiltered", "unfiltered_candidates"] {
+        assert!(json!(stats).get(key).is_none());
+    }
 }
 
 #[test]
@@ -202,6 +239,20 @@ async fn offline_synthetic_trio() {
             body.push_str(&format!("chr1\t5\t.\tA\t{base}\t60\tPASS\t.\tGT:GQ:DP\t1/1:40:25\n"));
         }
         body.push_str("chr1\t7\t.\tA\tT\t60\tPASS\t.\tGT:GQ:DP\t1/1:5:15\n");
+        // 8: three dots, one shared site. 9: only the third sample has a dot.
+        // 10: pair only (different ALT in third). 11: low depth. 12: mismatch.
+        for (pos, filters, bases, depth) in [
+            (8, [".", ".", "."], ["T", "T", "T"], 25),
+            (9, ["PASS", "PASS", "."], ["T", "T", "T"], 25),
+            (10, [".", "PASS", "PASS"], ["T", "T", "G"], 25),
+            (11, [".", ".", "."], ["T", "T", "T"], 9),
+            (12, [".", ".", "PASS"], ["T", "C", "T"], 25),
+        ] {
+            body.push_str(&format!(
+                "chr1\t{pos}\t.\tA\t{}\t60\t{}\t.\tGT:GQ:DP\t0/1:40:{depth}\n",
+                bases[i], filters[i]
+            ));
+        }
         let gt = ["0/1", "1/1", "0/0"][i];
         body.push_str(&format!("chr2\t1\t.\tC\tG\t60\tPASS\t.\tGT:GQ:DP\t{gt}:40:25\n"));
         fs::write(&input, body).unwrap();
@@ -228,7 +279,7 @@ async fn offline_synthetic_trio() {
         "consent_left":true,"consent_right":true,"consent_third":true,"minor":"none","research_only":true});
     let report = compare(&app, serde_json::from_value(q.clone()).unwrap()).await.unwrap();
     assert_eq!(report["assembly"], "sandbox");
-    assert_eq!(report["comparable"], 5);
+    assert_eq!(report["comparable"], 6);
     assert_eq!(report["per_chromosome"][0]["ibs0"], 2);
     assert_eq!(report["trio_comparable"], 4);
     assert_eq!(report["mendel_errors"], 2);
@@ -237,14 +288,51 @@ async fn offline_synthetic_trio() {
     assert_eq!(
         report["calls"],
         json!([
-            {"reference": 1, "unfiltered": 0},
-            {"reference": 2, "unfiltered": 0},
-            {"reference": 2, "unfiltered": 0}
+            {"reference": 1, "unfiltered": 0, "unfiltered_candidates":3},
+            {"reference": 2, "unfiltered": 0, "unfiltered_candidates":2},
+            {"reference": 2, "unfiltered": 0, "unfiltered_candidates":2}
         ])
     );
     assert_eq!(report["left"]["unsupported"], 2);
     assert!(!report.to_string().contains("synthetic"));
     assert!(report.get("model").is_none());
+    assert_eq!(
+        report["filter"],
+        json!({
+            "mode":"strict","pair_candidates":2,"trio_candidates":2,"pair_used":0,"trio_used":0
+        })
+    );
+    let mut compatibility = q.clone();
+    compatibility["allow_unfiltered"] = json!(true);
+    let compat = compare(&app, serde_json::from_value(compatibility.clone()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        compat["filter"],
+        json!({
+            "mode":"compatibility","pair_candidates":2,"trio_candidates":2,"pair_used":2,"trio_used":2
+        })
+    );
+    assert_eq!(compat["comparable"], 8);
+    assert_eq!(compat["trio_comparable"], 6);
+    assert_eq!(compat["calls"][0]["unfiltered"], 3);
+    assert_eq!(
+        compat["left"]["eligible"],
+        report["left"]["eligible"].as_u64().unwrap() + 3
+    );
+    assert_eq!(compat["left"]["filtered"], 0);
+    assert_eq!(report["left"]["filtered"], 3);
+    compatibility["third_id"] = Value::Null;
+    let duo = compare(&app, serde_json::from_value(compatibility).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(duo["comparable"], 8);
+    assert_eq!(
+        duo["filter"],
+        json!({
+            "mode":"compatibility","pair_candidates":2,"trio_candidates":0,"pair_used":2,"trio_used":0
+        })
+    );
     // Fixed two-site synthetic panel, AC/AN = 1/4. The full VCF contains
     // incompatible records outside the panel. Neither numerator nor
     // denominator is allowed to use or choose those unselected positions.
@@ -260,6 +348,8 @@ async fn offline_synthetic_trio() {
         (5, "T", "missing"),
         (6, "T", "missing"),
         (7, "T", "missing"),
+        (8, "T", "missing"),
+        (9, "T", "missing"),
     ] {
         panel["markers"][0]["pos"] = json!(pos);
         panel["markers"][0]["alt"] = json!(alt);
@@ -303,6 +393,7 @@ async fn offline_synthetic_trio() {
                     &mut stats,
                     Some(&map),
                     &mut evidence,
+                    false,
                 )
                 .await
                 .unwrap();
@@ -328,10 +419,27 @@ async fn offline_synthetic_trio() {
         let mut model = q.clone();
         model["panel_id"] = registered["id"].clone();
         model["confirm_model"] = json!(true);
+        if pos == 8 {
+            let mut rejected = model.clone();
+            rejected["allow_unfiltered"] = json!(true);
+            assert_eq!(
+                compare(&app, serde_json::from_value(rejected).unwrap())
+                    .await
+                    .unwrap_err()
+                    .code,
+                ErrorCode::Forbidden
+            );
+        }
         let report = compare(&app, serde_json::from_value(model.clone()).unwrap())
             .await
             .unwrap();
         let result = &report["model"];
+        if matches!(pos, 8 | 9) {
+            assert_eq!(report["trio_comparable"], 1);
+            assert_eq!(report["filter"]["trio_candidates"], 1);
+            assert_eq!(report["filter"]["trio_used"], 0);
+            assert_eq!(report["filter"]["pair_used"], 0);
+        }
         assert_eq!(result["multiple_per_chromosome"], false);
         assert_eq!(result["status"], status);
         if status == "ok" {

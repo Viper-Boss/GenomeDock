@@ -17,7 +17,7 @@ Open-source, privacy-first personal genome toolkit
 
 <p align="center">
   <a href="README.md">简体中文</a> · <b>English</b><br>
-  <a href="https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.7">Download v0.1.7</a> · <a href="#installation">Install</a> · <a href="docs/USER_GUIDE.md">User guide (中文)</a> · <a href="docs/media/genomedock-film.mp4">Watch the 66-second film</a>
+  <a href="https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.8">Download v0.1.8</a> · <a href="#installation">Install</a> · <a href="docs/USER_GUIDE.md">User guide (中文)</a> · <a href="docs/media/genomedock-film.mp4">Watch the 66-second film</a>
 </p>
 
 Just received your sequencing files? Use **GenomeDock** to check the delivery, find the matching reference genome and see how much of your genome the reads cover. The graphical workspace runs on your computer or NAS and leaves the original files where you put them.
@@ -40,6 +40,10 @@ Just received your sequencing files? Use **GenomeDock** to check the delivery, f
 
 [Batch verification](docs/USER_GUIDE.md#批量核对并打包) · [Archive options](docs/USER_GUIDE.md#测序归档与参考压缩) · [Check a backup on another device](docs/USER_GUIDE.md#换机或重装后用清单复查) · [Check extracted files](docs/USER_GUIDE.md#核对解包文件)
 
+> **New in v0.1.8**
+>
+> Alignment conversions check BAM and CRAM inputs and verify record counts, order and required fields before saving. VCF kinship comparisons default to PASS. Creating the first administrator through the web UI requires a local setup code. See the [changelog](CHANGELOG.md).
+
 > **New in v0.1.7**
 >
 > [Compare direct chip calls](docs/USER_GUIDE.md#微基因与全基因组比对) with a BAM, CRAM, VCF or second chip. Track read scans and resume with both participants’ consent. Review target coverage and export a local PDF. This research preview cannot establish or exclude parentage.
@@ -54,22 +58,24 @@ Just received your sequencing files? Use **GenomeDock** to check the delivery, f
 
 ## Installation
 
-Download the package for your platform and its matching `.sha256` file from the [v0.1.7 release](https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.7). **Before upgrading, let active jobs finish and close the old app or stop its service.** Run only one service per application data directory.
+Download the package for your platform and its matching `.sha256` file from the [v0.1.8 release](https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.8). **Before upgrading, let active jobs finish and close the old app or stop its service.** Run only one service per application data directory.
 
 | Platform | Package | Setup |
 | --- | --- | --- |
-| Windows 10 / 11 x64 | `GenomeDock_0.1.7_x64-setup.exe` | [Check the download](#code-signing) and run the installer. It includes samtools, BCFtools, bgzip, tabix, Minimap2 and aria2. No WSL required. |
-| fnOS x86 | `genomedock_0.1.7_x86.fpk` | Use manual installation in App Center. Create an administrator account and grant access to the data folder. |
-| fnOS ARM64 | `genomedock_0.1.7_arm.fpk` | Follow the same steps. Open the desktop shortcut or visit `http://<NAS-address>:17878`. |
+| Windows 10 / 11 x64 | `GenomeDock_0.1.8_x64-setup.exe` | [Check the download](#code-signing) and run the installer. It includes samtools, BCFtools, bgzip, tabix, Minimap2 and aria2. No WSL required. |
+| fnOS x86 | `genomedock_0.1.8_x86.fpk` | Use manual installation in App Center. Create an administrator account and grant access to the data folder. |
+| fnOS ARM64 | `genomedock_0.1.8_arm.fpk` | Follow the same steps. Open the desktop shortcut or visit `http://<NAS-address>:17878`. |
 
 <details>
 <summary><b>Build and run with Docker Compose</b></summary>
 
-Replace `/path/to/genomes` in [compose.yaml](packaging/docker/compose.yaml) with a directory on the host. The container sees it as `/genomes`. The example enables anonymous statistics by default. Set `GENOMEDOCK_USAGE_STATS` to `"off"` to opt out. Run this command from the repository root.
+Replace `/path/to/genomes` in [compose.yaml](packaging/docker/compose.yaml) with a directory on the host. The container sees it as `/genomes`. New installations start with anonymous statistics off. You can opt in during first-run setup or in Settings. Run this command from the repository root.
 
 ```bash
 docker compose -f packaging/docker/compose.yaml up -d --build
 ```
+
+To create the first administrator, run `docker compose -f packaging/docker/compose.yaml exec genomedock cat /data/.service/setup-code` on the server and enter the one-time code in the web form. A restart replaces the code. Keep it private. Existing administrators can sign in as usual.
 
 Open `http://<host>:17878` on a trusted network. Consider mounting the originals read-only and providing a separate writable folder for outputs. See [packaging and deployment](docs/PACKAGING.md).
 
@@ -132,7 +138,7 @@ For optional suggestions, [configure your own API](docs/USER_GUIDE.md#设置自�
 The Windows installer is **unsigned**. Download it from the release page. In PowerShell, run the following command in the download folder and compare the entire hash with the matching `.sha256` file. If they differ, stop and check the download.
 
 ```powershell
-Get-FileHash .\GenomeDock_0.1.7_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\GenomeDock_0.1.8_x64-setup.exe -Algorithm SHA256
 ```
 
 Windows SmartScreen may display a warning. If you trust the source and have verified the file, choose **More info → Run anyway**. The public [GitHub Actions workflow](.github/workflows/packages.yml) builds the packages from source.
