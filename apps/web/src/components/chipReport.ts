@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Summary } from './KinshipReport'
 import type { AlignmentFormat } from './kinshipFiles'
-import { validCalls, variantOnly, type Calls } from './callNotes'
+import { filterSummary, variantOnly, type Calls, type FilterCounts } from './callNotes'
 
 export const formats = { wegene: 'WeGene', '23andme': '23andMe', ancestry: 'AncestryDNA' }
 export type Format = keyof typeof formats
@@ -32,6 +32,7 @@ export type ChipResult = Counts & {
   right: ChipStats | null
   wgs: WgsStats | null
   wgs_calls?: Calls
+  filter?: FilterCounts
   alignment?: { format: AlignmentFormat; uncovered: number } | null
   coverage?: ChipCoverageRow[] | null
   resumed?: number
@@ -102,6 +103,7 @@ function checkCoverage(r: ChipResult) {
 // labels reach the shared PDF renderer. No tokens, paths, sample or marker IDs.
 export function chipSummary(
   r: ChipResult, left: Preview, right: Preview | undefined, en: boolean, date: Date, alignment?: AlignmentFormat,
+  allowUnfiltered = false,
 ): Summary {
   check(r.assembly === left.assembly && ['GRCh37', 'GRCh38'].includes(r.assembly))
   match(r.left, left)
@@ -133,9 +135,12 @@ export function chipSummary(
   check(r.per_chromosome.filter((c) => c.comparable > 0).length === r.represented)
   for (const k of counts) check(r.per_chromosome.reduce((sum, c) => sum + c[k], 0) === r[k])
   checkCoverage(r)
-  if (r.wgs_calls) check(!!r.wgs && !alignment && validCalls(r.wgs_calls, r.wgs.eligible))
+  if (alignment || right) check(!allowUnfiltered && r.filter == null && r.wgs_calls == null)
+  if (r.filter) check(overlap + r.filter.pair_candidates - r.filter.pair_used <= left.eligible)
+  const filtering = r.wgs && !alignment
+    ? filterSummary(r.filter, [r.wgs], r.wgs_calls ? [r.wgs_calls] : undefined, r.comparable, 0, allowUnfiltered, false, en)
+    : null
   const limited = !!r.wgs && variantOnly(r.wgs_calls, r.wgs.eligible)
-  const unfiltered = r.wgs_calls?.unfiltered ?? 0
 
   const l = (zh: string, english: string) => en ? english : zh
   const fmt = (n: number) => n.toLocaleString(en ? 'en-US' : 'zh-CN')
@@ -151,8 +156,7 @@ export function chipSummary(
         ' · 仅扫描 A 的实测候选位点。缺失中有 ' + fmt(r.alignment!.uncovered) + ' 个位点未返回记录（含无合格覆盖）。未覆盖不推定为 0/0。',
         ' · Targets are eligible A sites. Missing calls include ' + fmt(r.alignment!.uncovered) + ' sites without a record, including sites without usable coverage. Never assume 0/0 for uncovered sites.',
       )
-    : l('单样本 VCF · FILTER 为 PASS 或“.”（未做过滤）、二倍体 GT、GQ ≥ 20、DP ≥ 10。仅记录变异的 VCF 会产生选择偏差。', 'Single-sample VCF · FILTER PASS or "." (never filtered), diploid GT, GQ ≥ 20, DP ≥ 10. Variant-only VCFs bias the comparison.') +
-      (unfiltered ? l(' 其中 ' + fmt(unfiltered) + ' 条未做过滤。', ' ' + fmt(unfiltered) + ' records were never filtered.') : '')
+    : l('单样本 VCF · 二倍体 GT、GQ ≥ 20、DP ≥ 10。仅记录变异的 VCF 会产生选择偏差。', 'Single-sample VCF · Diploid GT, GQ ≥ 20, DP ≥ 10. Variant-only VCFs bias the comparison.')
   const metrics = [
     [l('可比位点', 'Comparable sites'), fmt(r.comparable)],
     [l('不共享 · IBS0', 'None shared · IBS0'), opposite(r.ibs0)],
@@ -167,6 +171,7 @@ export function chipSummary(
         ? l('部分常染色体缺少可比位点，证据不足。', 'Some autosomes lack comparable sites. Evidence is insufficient.')
         : ''
   return {
+    filtering,
     title: l('芯片双样本位点比较', 'Two-sample chip comparison'),
     date: date.toISOString().slice(0, 19).replace('T', ' ') + ' UTC',
     assembly: r.assembly,

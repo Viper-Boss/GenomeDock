@@ -51,6 +51,8 @@ pub struct Request {
     consent_third: bool,
     minor: Minor,
     research_only: bool,
+    #[serde(default)]
+    allow_unfiltered: bool,
     panel_id: Option<String>,
     #[serde(default)]
     confirm_model: bool,
@@ -81,6 +83,7 @@ impl Request {
         if !self.consent_left
             || !self.consent_right
             || !self.research_only
+            || (self.allow_unfiltered && self.panel_id.is_some())
             || self.panel_id.is_some() != self.confirm_model
             || self.linkage.is_some() != self.confirm_linkage
             || self.joint.is_some() != self.confirm_joint
@@ -166,12 +169,33 @@ struct Stats {
     reference: u64,
     #[serde(skip)]
     unfiltered: u64,
+    #[serde(skip)]
+    unfiltered_candidates: u64,
 }
 impl Stats {
-    // Eligible 0/0 calls, and eligible calls whose FILTER is "." (never
-    // filtered). A file without 0/0 records cannot show opposite homozygotes.
+    // Per-file counts, before intersecting coordinates. Candidates passed
+    // every other gate, even when strict mode counted them as filtered.
     fn calls(&self) -> Value {
-        json!({"reference": self.reference, "unfiltered": self.unfiltered})
+        json!({"reference": self.reference, "unfiltered": self.unfiltered,
+            "unfiltered_candidates": self.unfiltered_candidates})
+    }
+}
+
+#[derive(Default)]
+struct FilterCounts {
+    pair: u64,
+    trio: u64,
+}
+impl FilterCounts {
+    // Each candidate is one shared coordinate, even when multiple files
+    // supplied a dot. Pair and trio denominators overlap and are not additive.
+    fn summary(&self, allow_unfiltered: bool) -> Value {
+        json!({
+            "mode": if allow_unfiltered { "compatibility" } else { "strict" },
+            "pair_candidates": self.pair, "trio_candidates": self.trio,
+            "pair_used": if allow_unfiltered { self.pair } else { 0 },
+            "trio_used": if allow_unfiltered { self.trio } else { 0 }
+        })
     }
 }
 #[derive(Default, Serialize)]
@@ -183,6 +207,8 @@ struct Counts {
     trio_comparable: u64,
     mendel_errors: u64,
     known_ibs0: u64,
+    #[serde(skip)]
+    dots: FilterCounts,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -190,6 +216,19 @@ struct Call {
     pos: u64,
     bases: [u8; 2],
     dose: u8,
+}
+
+// Keep FILTER provenance until after the merge. Strict mode still needs to
+// count otherwise comparable sites, without letting them reach any model.
+#[derive(Clone, Copy)]
+struct Candidate {
+    call: Call,
+    unfiltered: bool,
+}
+impl Candidate {
+    fn accepted(self, allow_unfiltered: bool) -> Option<Call> {
+        (!self.unfiltered || allow_unfiltered).then_some(self.call)
+    }
 }
 
 fn base(s: &str) -> Option<u8> {
@@ -201,7 +240,7 @@ fn base(s: &str) -> Option<u8> {
 
 // Count one reason per excluded record. A position represented by multiple
 // records is excluded wholesale, even if one of them passes the other gates.
-fn genotype(line: &str, stats: &mut Stats) -> AppResult<Option<Call>> {
+fn genotype(line: &str, stats: &mut Stats, allow_unfiltered: bool) -> AppResult<Option<Candidate>> {
     let mut cols = line.split('\t');
     let mut next = || cols.next().ok_or_else(invalid);
     let pos = next()?.parse().map_err(|_| invalid())?;
@@ -210,9 +249,8 @@ fn genotype(line: &str, stats: &mut Stats) -> AppResult<Option<Call>> {
     if cols.next().is_some() {
         return Err(invalid());
     }
-    // VCF 4.x: "." means that no filters were applied, not that one failed.
-    // Many single-sample callers write it. Depth and quality still apply, and
-    // the report states how many of these calls were used.
+    // An absent FORMAT/FT is common. An explicit sample-level failure or
+    // named FILTER failure is always excluded, including in compatibility mode.
     if !matches!(filter, "PASS" | ".") || ft.is_some_and(|v| v != "." && v != "PASS") {
         stats.filtered += 1;
         return Ok(None);
@@ -239,14 +277,23 @@ fn genotype(line: &str, stats: &mut Stats) -> AppResult<Option<Call>> {
         return Ok(None);
     }
     let dose = (x - b'0') + (y - b'0');
-    stats.eligible += 1;
-    stats.reference += u64::from(dose == 0);
-    stats.unfiltered += u64::from(filter == ".");
-    Ok(Some(Call {
-        pos,
-        bases: [r, a],
-        dose,
-    }))
+    let candidate = Candidate {
+        call: Call {
+            pos,
+            bases: [r, a],
+            dose,
+        },
+        unfiltered: filter == ".",
+    };
+    stats.unfiltered_candidates += u64::from(candidate.unfiltered);
+    if candidate.accepted(allow_unfiltered).is_some() {
+        stats.eligible += 1;
+        stats.reference += u64::from(dose == 0);
+        stats.unfiltered += u64::from(candidate.unfiltered);
+    } else {
+        stats.filtered += 1;
+    }
+    Ok(Some(candidate))
 }
 
 // Diploid biallelic subset of the PLINK 2 Mendel table:
@@ -260,6 +307,27 @@ fn mendel_error(child: u8, first: u8, second: u8) -> bool {
 }
 
 impl Counts {
+    fn observe(&mut self, rows: [Option<Candidate>; 3], allow_unfiltered: bool) {
+        let [Some(child), Some(first), second] = rows else {
+            return;
+        };
+        if child.call.bases != first.call.bases {
+            return;
+        }
+        let pair_dot = child.unfiltered || first.unfiltered;
+        self.dots.pair += u64::from(pair_dot);
+        if let Some(other) = second.filter(|c| c.call.bases == child.call.bases) {
+            self.dots.trio += u64::from(pair_dot || other.unfiltered);
+        }
+        if !pair_dot || allow_unfiltered {
+            self.record(
+                child.call,
+                first.call,
+                second.and_then(|s| s.accepted(allow_unfiltered)),
+            );
+        }
+    }
+
     fn record(&mut self, child: Call, first: Call, second: Option<Call>) {
         if child.bases != first.bases {
             return;
@@ -354,7 +422,7 @@ impl Stream {
         self.last = pos;
         Ok(Some(pos))
     }
-    async fn next(&mut self, stats: &mut Stats) -> AppResult<Option<Call>> {
+    async fn next(&mut self, stats: &mut Stats, allow_unfiltered: bool) -> AppResult<Option<Candidate>> {
         if self.next_row.is_empty() && self.read().await?.is_none() {
             return Ok(None);
         }
@@ -368,7 +436,7 @@ impl Stream {
             stats.records += count;
             if count > 1 {
                 stats.unsupported += count
-            } else if let Some(call) = genotype(self.row.trim_end_matches(['\r', '\n']), stats)? {
+            } else if let Some(call) = genotype(self.row.trim_end_matches(['\r', '\n']), stats, allow_unfiltered)? {
                 return Ok(Some(call));
             }
             if self.next_row.is_empty() {
@@ -387,10 +455,12 @@ async fn scan(
     stats: &mut [Stats; 3],
     markers: Option<&BTreeMap<u64, &frequencies::Marker>>,
     evidence: &mut model::Evidence,
+    allow_unfiltered: bool,
 ) -> AppResult<Counts> {
     // Query all preselected positions for this chromosome in one call.
     // A missing panel slice must never fall back to a whole-chromosome scan.
     let region = match markers {
+        Some(_) if allow_unfiltered => return Err(AppError::new(ErrorCode::Forbidden)),
         Some(map) if map.is_empty() => return Err(mismatch()),
         Some(map) => map
             .values()
@@ -403,27 +473,24 @@ async fn scan(
         .iter()
         .map(|p| Stream::start(engine, p, chr, &region))
         .collect::<AppResult<Vec<_>>>()?;
-    let mut rows: [Option<Call>; 3] = [None; 3];
+    let mut rows: [Option<Candidate>; 3] = [None; 3];
     for (i, s) in streams.iter_mut().enumerate() {
-        rows[i] = s.next(&mut stats[i]).await?
+        rows[i] = s.next(&mut stats[i], allow_unfiltered).await?
     }
     let mut out = Counts::default();
-    while let Some(pos) = rows.iter().flatten().map(|s| s.pos).min() {
+    while let Some(pos) = rows.iter().flatten().map(|s| s.call.pos).min() {
+        let current = rows.map(|row| row.filter(|c| c.call.pos == pos));
         if let Some(map) = markers {
             let marker = map.get(&pos).ok_or_else(invalid)?;
             // Another stream may already be at the next marker. Its call is
             // missing here, not a REF/ALT disagreement at this position.
-            let current = rows.map(|row| row.filter(|call| call.pos == pos));
-            evidence.observe(marker, &chr.name, &current[..paths.len()]);
+            let strict = current.map(|row| row.and_then(|c| c.accepted(false)));
+            evidence.observe(marker, &chr.name, &strict[..paths.len()]);
         }
-        if let (Some(child), Some(first)) = (rows[0], rows[1]) {
-            if child.pos == pos && first.pos == pos {
-                out.record(child, first, rows[2]);
-            }
-        }
+        out.observe(current, allow_unfiltered);
         for (i, s) in streams.iter_mut().enumerate() {
-            if rows[i].is_some_and(|s| s.pos == pos) {
-                rows[i] = s.next(&mut stats[i]).await?;
+            if current[i].is_some() {
+                rows[i] = s.next(&mut stats[i], allow_unfiltered).await?;
             }
         }
     }
@@ -444,6 +511,7 @@ async fn analyze(
     panel_id: Option<&str>,
     linkage: Option<&linkage::Input>,
     joint: Option<&joint::Input>,
+    allow_unfiltered: bool,
 ) -> AppResult<Value> {
     let reference = references::get(app, reference_id).await?;
     if reference.validation_status != ValidationStatus::Verified {
@@ -499,7 +567,16 @@ async fn analyze(
                 .map(|m| (m.pos, m))
                 .collect::<BTreeMap<_, _>>()
         });
-        let count = scan(&engine, &paths, chr, &mut stats, markers.as_ref(), &mut evidence).await?;
+        let count = scan(
+            &engine,
+            &paths,
+            chr,
+            &mut stats,
+            markers.as_ref(),
+            &mut evidence,
+            allow_unfiltered,
+        )
+        .await?;
         let mut value = json!(count);
         value["chrom"] = json!(chr.name);
         per_chromosome.push(value);
@@ -511,6 +588,8 @@ async fn analyze(
         total.trio_comparable += count.trio_comparable;
         total.mendel_errors += count.mendel_errors;
         total.known_ibs0 += count.known_ibs0;
+        total.dots.pair += count.dots.pair;
+        total.dots.trio += count.dots.trio;
     }
     for (i, id) in ids.iter().enumerate() {
         let (_, path, bytes) = vcf_source(app, id).await?;
@@ -529,6 +608,7 @@ async fn analyze(
     }
     report["assembly"] = json!(assembly);
     report["calls"] = json!(calls);
+    report["filter"] = total.dots.summary(allow_unfiltered);
     report["left"] = json!(left);
     report["right"] = json!(right);
     report["third"] = json!((ids.len() == 3).then_some(third));
@@ -549,6 +629,7 @@ pub async fn compare(app: &App, req: Request) -> AppResult<Value> {
         req.panel_id.as_deref(),
         req.linkage.as_ref(),
         req.joint.as_ref(),
+        req.allow_unfiltered,
     );
     tokio::select! {
         _ = app.shutdown.cancelled() => Err(AppError::new(ErrorCode::JobInterrupted)),

@@ -2,7 +2,7 @@
 import { modelSummary, type Model, type FixedPair } from './KinshipModel'
 import { linkageSummary, type LinkageInput } from './KinshipLinkage'
 import { jointSummary, type JointStudy } from './KinshipJoint'
-import { validCalls, variantOnly, type Calls } from './callNotes'
+import { filterSummary, variantOnly, type Calls, type FilterCounts } from './callNotes'
 type Stats = Record<
   'records' | 'eligible' | 'filtered' | 'missing' | 'low_quality' | 'unsupported' | 'unpaired',
   number
@@ -24,7 +24,8 @@ export interface Comparison {
     mendel_errors: number
     known_ibs0: number
   }[]
-  calls?: Calls[]
+  calls: Calls[]
+  filter: FilterCounts
   left: Stats
   right: Stats
   comparable: number
@@ -42,6 +43,7 @@ export function summary(
   pair?: FixedPair,
   linkage?: LinkageInput,
   joint?: JointStudy,
+  allowUnfiltered = false,
 ) {
   if ((linkage && joint) || (r.model?.linkage !== undefined && r.model?.joint !== undefined))
     throw new Error('Choose a single linkage study')
@@ -85,11 +87,7 @@ export function summary(
       ? l('合成练习 · 非人类标准参考', 'Synthetic exercise · nonstandard reference')
       : r.assembly
   const people = [r.left, r.right, ...(r.third ? [r.third] : [])]
-  if (
-    r.calls &&
-    (r.calls.length !== people.length || !r.calls.every((c, i) => validCalls(c, people[i].eligible)))
-  )
-    throw new Error('Invalid call counts')
+  const filtering = filterSummary(r.filter, people, r.calls, r.comparable, r.trio_comparable, allowUnfiltered, !!r.model, en)
   const names = ['A', 'B', 'C']
   // On a complete marker panel every site was called, so no 0/0 is a finding.
   const complete = !!r.model && r.model.complete === r.model.expected
@@ -220,16 +218,9 @@ export function summary(
         ),
     l('方法背景，仅供参考，不代表符合鉴定标准。', 'Method background only. No claim of compliance.') +
       ' ISFG (2007, PMID 19083766) · PLINK 2.0 --mendel / IBS · GB/T 37223-2018',
-    ...(r.calls?.some((c) => c.unfiltered)
-      ? [
-          l(
-            '下列符合条件的记录未做过滤（FILTER 为“.”），只按 GQ 和 DP 筛选：',
-            'Eligible records that were never filtered (FILTER is "."), selected by GQ and DP only: ',
-          ) + r.calls.map((c, i) => names[i] + ' ' + fmt(c.unfiltered)).join(' · '),
-        ]
-      : []),
   ]
   return {
+    filtering,
     model,
     joint: jointSummary(r.model?.joint, joint, pair, !!model?.subsetSha, en),
     linkage: linkageSummary(r.model?.linkage, linkage, pair, !!model?.subsetSha, en),
@@ -300,8 +291,8 @@ export function summary(
       ...(r.third ? [fmt(r.third[key])] : []),
     ]),
     method: l(
-      '按常染色体序列 MD5 校验参考，比较位置、REF 和 ALT 一致的双等位单碱基位点。仅计 FILTER 为 PASS 或“.”（未做过滤）的二倍体 GT，要求 GQ ≥ 20、DP ≥ 10。',
-      'Reference checked by autosomal MD5. Counts use biallelic single-base sites with matching position, REF and ALT. Requires FILTER PASS or "." (never filtered), diploid GT, GQ ≥ 20 and DP ≥ 10.',
+      '按常染色体序列 MD5 校验参考，比较位置、REF 和 ALT 一致的双等位单碱基位点。要求二倍体 GT、GQ ≥ 20、DP ≥ 10。任一方未过滤的位点按各组分别去重。',
+      'Autosomal MD5s verified. Matching biallelic SNVs require diploid GT, GQ ≥ 20 and DP ≥ 10. Sites unfiltered in any input are counted once per comparison.',
     ),
 
     limits: l(
@@ -310,4 +301,5 @@ export function summary(
     ),
   }
 }
-export type Summary = ReturnType<typeof summary>
+type VcfSummary = ReturnType<typeof summary>
+export type Summary = Omit<VcfSummary, 'filtering'> & { filtering: VcfSummary['filtering'] | null }

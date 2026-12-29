@@ -6,6 +6,8 @@ import { Download, FolderOpen, ScanLine, Play, Pause, Trash2, X, ShieldCheck, Re
 import { api, ApiError } from '../api/client'
 import PathPicker from './PathPicker.vue'
 import ChipMarkers from './ChipMarkers.vue'
+import VcfFilter from './VcfFilter.vue'
+import { FilterMismatch } from './callNotes'
 import ChipCoverage from './ChipCoverage.vue'
 import ChipScanProgress from './ChipScanProgress.vue'
 import { useChipScan, type Paused } from './useChipScan'
@@ -34,6 +36,7 @@ const referencesForMode = computed(() => fromReads.value ? readRefs.value : prop
 const sources = ref([emptyChip(), emptyChip()])
 const chips = computed(() => bothChips.value ? sources.value : sources.value.slice(0, 1))
 const sequencing = ref(''), reference = ref('')
+const allowUnfiltered = ref(false)
 const selectedReads = computed(() => reads.value.find(c => c.id === sequencing.value))
 const picker = ref<number>()
 const verified = ref<Preview[]>([])
@@ -46,7 +49,7 @@ const scan = useChipScan(l)
 const { checkpoint, running, paused, progress, pausing, cancelling, mayPause, deleting, stale, issue, message, confirm } = scan
 const busy = computed(() => !!task.value || saving.value || deleting.value)
 const done = ref<{ data: ChipResult; date: Date; format?: AlignmentFormat }>()
-const report = computed(() => done.value && chipSummary(done.value.data, verified.value[0], verified.value[1], en.value, done.value.date, done.value.format))
+const report = computed(() => done.value && chipSummary(done.value.data, verified.value[0], verified.value[1], en.value, done.value.date, done.value.format, allowUnfiltered.value))
 const feedback = ref<HTMLElement>()
 const previewed = computed(() => !!verified.value.length)
 const incompatible = computed(() => bothChips.value && sources.value.every(s => s.assembly) &&
@@ -102,6 +105,7 @@ function resetPreview() {
   verified.value = []
 }
 function revoke() {
+  allowUnfiltered.value = false
   resetPreview()
   consentA.value = consentB.value = distinct.value = purpose.value = guardian.value = false
   minors.value = ''
@@ -170,7 +174,12 @@ for (const idx of [0, 1]) {
 watch(sources, revoke, { deep: true, flush: 'sync' })
 // Selecting WGS after a single-chip review never reuses B's consent.
 watch([sequencing, reference], () => {
+  allowUnfiltered.value = false
   checkpoint.value = false
+  invalidate()
+  consentB.value = distinct.value = false
+}, { flush: 'sync' })
+watch(allowUnfiltered, () => {
   invalidate()
   consentB.value = distinct.value = false
 }, { flush: 'sync' })
@@ -232,20 +241,22 @@ async function execute(action: 'compare' | 'preview') {
         left: checkedChip(0),
         ...(bothChips.value ? { right: checkedChip(1) }
           : fromReads.value ? { alignment_id: sequencing.value, reference_id: reference.value, ...scan.start() }
-          : { vcf_id: sequencing.value, reference_id: reference.value }),
+          : { vcf_id: sequencing.value, reference_id: reference.value, allow_unfiltered: allowUnfiltered.value }),
         consent_left: consentA.value, consent_right: consentB.value, distinct: distinct.value,
         minor: minor.value, research_only: purpose.value,
       }, signal)
       if (signal.aborted || cancelling.value || !scan.accept(data)) return
       const date = new Date()
-      chipSummary(data, verified.value[0], verified.value[1], en.value, date, format)
+      chipSummary(data, verified.value[0], verified.value[1], en.value, date, format, allowUnfiltered.value)
       done.value = { data, date, format }
     }
   } catch (e) {
     if (signal.aborted || cancelling.value) return
     verified.value = []
     checkpoint.value = false
-    error.value = e instanceof ApiError ? l(e.body.message_zh, e.body.message_en) :
+    error.value = e instanceof FilterMismatch
+      ? l('无法核实 VCF 过滤策略，请检查本地服务版本后重试。', 'Could not verify VCF filtering. Check the local service version and retry.')
+      : e instanceof ApiError ? l(e.body.message_zh, e.body.message_en) :
       l('无法读取或核对结果，请检查文件和本地服务后重新预检。', 'Could not verify the result. Check the files and local service, then repeat the review.')
   } finally {
     if (ticket === generation && !cancelling.value) {
@@ -368,6 +379,7 @@ async function download() {
           <template v-else>
             <small class="muted">{{ l('请选择有索引、含 GT、GQ、DP 的 BGZF VCF，常染色体长度和 MD5 须与参考匹配。不支持 gVCF。只有 BAM / CRAM 时，请切换上方比对方式。', 'Use an indexed BGZF VCF with GT, GQ, DP and matching autosome lengths and MD5s. No gVCF. For aligned reads, switch to BAM / CRAM above.') }}</small>
             <small class="tip">{{ l('仅选实测、未经填充的 VCF，优先保留纯合参考记录。只列变异会使结果偏向变异位点，未记录的分型均按未知处理。', 'Use non-imputed calls only. Prefer VCFs retaining homozygous reference calls. Variant-only VCFs bias the comparison. Absent calls stay unknown.') }}</small>
+            <VcfFilter id="chip-unfiltered" v-model="allowUnfiltered" :disabled="busy || !sequencing || !reference || !sources[0].path" />
           </template>
         </section>
       </div>
@@ -457,6 +469,7 @@ async function download() {
         </div>
         <div class="tip" role="status"><b v-if="report.warning">{{ report.warning }}</b>{{ report.limits }}</div>
         <p>{{ report.method }}</p>
+        <VcfFilter v-if="report.filtering" :summary="report.filtering" />
         <ChipCoverage v-if="done" :result="done.data" />
         <div class="scroll" tabindex="0">
           <table class="table num-table">

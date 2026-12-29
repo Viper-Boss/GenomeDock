@@ -98,6 +98,10 @@ async fn private_chip_review_is_bounded_read_only_and_revalidated() {
     wrong["assembly"] = json!("GRCh38");
     assert!(run(&app, pair(&left, &wrong)).await.is_err());
     let result = run(&app, pair(&left, &right)).await.unwrap();
+    assert!(result.get("filter").is_none());
+    let mut invalid = pair(&left, &right);
+    invalid["allow_unfiltered"] = json!(true);
+    assert_eq!(run(&app, invalid).await.unwrap_err().code, ErrorCode::InvalidInput);
     assert_eq!(result["comparable"], 3);
     for field in ["ibs0", "ibs1", "ibs2", "incompatible"] {
         assert_eq!(result[field], 1);

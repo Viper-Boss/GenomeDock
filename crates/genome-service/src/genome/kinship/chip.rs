@@ -46,6 +46,8 @@ pub struct Pair {
     run_id: Option<String>,
     #[serde(default)]
     checkpoint: bool,
+    #[serde(default)]
+    allow_unfiltered: bool,
     left: InputFile,
     right: Option<InputFile>,
     vcf_id: Option<String>,
@@ -310,6 +312,8 @@ pub(super) struct Report {
     ibs2: u64,
     pub(super) incompatible: u64,
     pub(super) wgs: Option<Stats>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub(super) filter: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) alignment: Option<chip_alignment::Summary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -407,7 +411,9 @@ pub async fn compare(app: &Arc<App>, req: Pair) -> AppResult<Value> {
         req.minor,
         req.research_only,
     )?;
-    if req.alignment_id.is_none() && (req.run_id.is_some() || req.checkpoint) {
+    if (req.alignment_id.is_none() && (req.run_id.is_some() || req.checkpoint))
+        || (req.allow_unfiltered && req.vcf_id.is_none())
+    {
         return Err(invalid());
     }
     if let Some(id) = req.alignment_id {
@@ -447,7 +453,7 @@ pub async fn compare(app: &Arc<App>, req: Pair) -> AppResult<Value> {
             }
             (None, Some(id), Some(reference)) if !id.is_empty() && !reference.is_empty() => {
                 let left = load(app, req.left, false).await?;
-                let report = chip_wgs::scan_wgs(app, &id, &reference, &left.chip).await?;
+                let report = chip_wgs::scan_wgs(app, &id, &reference, &left.chip, req.allow_unfiltered).await?;
                 (left, None, report)
             }
             _ => {
