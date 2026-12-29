@@ -2,7 +2,7 @@
 
 ## 质控、区间标记与诊断包
 
-以下为开发版预览。可以先从质控报告的覆盖图表找到需要复查的区域，再到基因组浏览器查看具体的比对记录。低覆盖只说明该区域的可用数据有限，不能据此判断是否存在变异。
+可以先从质控报告的覆盖图表找到需要复查的区域，再到基因组浏览器查看具体的比对记录。低覆盖只说明该区域的可用数据有限，不能据此判断是否存在变异。
 
 1. 在浏览器选好本地比对文件和匹配的参考，打开一个区间。可标记当前窗口，也可把「覆盖盲区」导出的 BED 文件拖到标记面板。导入前请核对参考版本，染色体名称一致不能证明两个版本相同。
 2. 可用制表符分隔的 BED3/4，最多 64 KiB，共 128 个标记。例如 `chr1`、`0`、`1` 三列表示 chr1 的第 1 个碱基。无需手动给起点加一。长区间按每页最多 20,000 bp 查看。
@@ -13,13 +13,13 @@
 
 ### Local review tools
 
-In the development build, start with the depth chart, then open a matching alignment and reference in the browser. Mark a window or paste or drop a tab-separated BED3/4 file. Check the assembly before importing. BED starts at zero and excludes the end. The browser converts coordinates for display. It accepts up to 64 KiB and 128 marks, and reads at most 20,000 bases per window. Keep your original BED file. Changing the file or reference or leaving the browser clears all marks.
+Start with the depth chart, then open a matching alignment and reference in the browser. Mark a window or paste or drop a tab-separated BED3/4 file. Check the assembly before importing. BED starts at zero and excludes the end. The browser converts coordinates for display. It accepts up to 64 KiB and 128 marks, and reads at most 20,000 bases per window. Keep your original BED file. Changing the file or reference or leaving the browser clears all marks.
 
 In Settings → Diagnostics, inspect the basic or extended preview before saving. If the contents change, confirm the new preview. Check your downloads for `GenomeDock-Diagnostics.json`. Nothing is sent automatically.
 
 ## 文件库体检与对比
 
-开发版功能，v0.1.5 安装包尚未包含。下面以复制到移动硬盘后的两份同名文件为例。
+下面以复制到移动硬盘后的两份同名文件为例。
 
 1. 在「基因组文件」打开「文件库体检」。体检覆盖全部登记，包括当前搜索之外的文件。它检查目录授权、文件大小和修改时间，使用已有的摘要，不会重新读取整份数据。一次最多 10,000 份，超出时不会给出不完整结论。
 2. 先查不可用的登记。确认硬盘或 NAS 在线、目录仍获授权、原件没有被替换。通过详情分清同名文件。体检中的同名编号只用于区分当前结果。
@@ -31,7 +31,7 @@ In Settings → Diagnostics, inspect the basic or extended preview before saving
 
 ### Library check
 
-Development preview. Open **Library check** on the files page to review all registrations, even those outside the current search. It checks permissions, size and modification time for up to 10,000 entries. Recheck after five minutes or when the connection or library changes. Use file details to tell identical names apart.
+Open **Library check** on the files page to review all registrations, even those outside the current search. It checks permissions, size and modification time for up to 10,000 entries. Recheck after five minutes or when the connection or library changes. Use file details to tell identical names apart.
 
 Select A and B across searches or pages. Matching sizes alone cannot identify copies. Even matching stored checksums may represent hard links. Keep the originals. To check the bytes now, review the read volume and confirm. Stopping further checks leaves submitted jobs running. Check the job list after a disconnect. Resolve a checksum conflict by restoring and rechecking the original. Filter a file's history by input or output. Jobs without a recorded link to this registration are omitted.
 
@@ -206,7 +206,7 @@ Select A and B across searches or pages. Matching sizes alone cannot identify co
 
 #### 查找清单问题行
 
-> **版本提示**　查找问题行、对照更正后的清单和保存交付核对单为 [PR #51](https://github.com/Viper-Boss/GenomeDock/pull/51) 的开发预览。v0.1.5 支持上文的批量核对和打包。
+> **版本提示**　从 v0.1.6 起，可以查找问题行、对照更正后的清单和保存交付核对单。
 
 例如，交付方说第 7 行重复了。展开「导入或粘贴 SHA-256 清单」，在「问题行」里[选「文件名重复」](media/incremental/delivery-reason-zh-CN-320-dark.png)，就能看到第 2 行和第 7 行都指向文件 #2。行号从清单第一行数起，包括空行。文件编号按本次选择排列。
 
@@ -413,7 +413,7 @@ docker compose -f packaging/docker/compose.yaml up -d --build
 2. 打开文件详情 → **基本信息**，查看「参考匹配」：
    - 已有完全匹配的参考 → 自动关联，显示绿色“完全匹配 · 已按 MD5 校验”。
    - 没有 → 显示“根据文件头推测：GRCh37/GRCh38（候选，未验证）”及可下载候选。点「下载」。
-3. **下载管理** 中可看到进度。开发版目录中未固定可靠校验值的条目需要手动导入已核实的 FASTA。其余条目下载后先核对压缩文件 SHA-256，再解压 → `samtools faidx` →
+3. **下载管理** 中可看到进度。目录中未固定可靠校验值的条目需要手动导入已核实的 FASTA。其余条目下载后先核对压缩文件 SHA-256，再解压 → `samtools faidx` →
    计算每条序列 MD5 → 入库 → 自动与已登记文件重新匹配。
 4. **格式转换 → CRAM → BAM**，选择文件，点「开始转换」。任务在后台运行，右下角出现**资源监控**
    （CPU / 内存 / 磁盘读写与 samtools 进程），全部任务结束后自动隐藏。
