@@ -1592,7 +1592,7 @@ dependencies = [
 
 [[package]]
 name = "genome-api"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "argon2",
  "axum",
@@ -1619,7 +1619,7 @@ dependencies = [
 
 [[package]]
 name = "genome-core"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "chrono",
  "dunce",
@@ -1635,7 +1635,7 @@ dependencies = [
 
 [[package]]
 name = "genome-download"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -1655,7 +1655,7 @@ dependencies = [
 
 [[package]]
 name = "genome-nkn"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "bs58",
  "ed25519-dalek",
@@ -1674,7 +1674,7 @@ dependencies = [
 
 [[package]]
 name = "genome-service"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -1706,7 +1706,7 @@ dependencies = [
 
 [[package]]
 name = "genome-storage"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "chrono",
  "genome-core",
@@ -1721,7 +1721,7 @@ dependencies = [
 
 [[package]]
 name = "genome-tools"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "flate2",
  "futures-util",
@@ -1740,7 +1740,7 @@ dependencies = [
 
 [[package]]
 name = "genomedock-desktop"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "genome-api",
  "genome-core",
@@ -1760,7 +1760,7 @@ dependencies = [
 
 [[package]]
 name = "genomedock-server"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "clap",
  "genome-api",

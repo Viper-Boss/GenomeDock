@@ -19,7 +19,7 @@
 
 <p align="center">
   <b>简体中文</b> · <a href="README.en.md">English</a><br>
-  <a href="https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.5">下载 v0.1.5</a> · <a href="#下载安装">安装指南</a> · <a href="docs/USER_GUIDE.md">用户手册</a> · <a href="docs/media/genomedock-film.mp4">观看 66 秒短片</a>
+  <a href="https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.6">下载 v0.1.6</a> · <a href="#下载安装">安装指南</a> · <a href="docs/USER_GUIDE.md">用户手册</a> · <a href="docs/media/genomedock-film.mp4">观看 66 秒短片</a>
 </p>
 
 拿到测序机构交付的一大批文件，先做哪一步？用 **GenomeDock** 在电脑或 NAS 上核对文件、找到对应的参考基因组，再看实际覆盖度和感兴趣的区间。日常操作都可以在图形界面完成，原件留在你指定的位置。
@@ -42,7 +42,7 @@
 
 [批量核对并打包](docs/USER_GUIDE.md#批量核对并打包) · [归档与参考压缩](docs/USER_GUIDE.md#测序归档与参考压缩) · [换机复查](docs/USER_GUIDE.md#换机或重装后用清单复查) · [核对解包文件](docs/USER_GUIDE.md#核对解包文件)
 
-> **开发分支预览 · 未包含在 v0.1.5 中**
+> **v0.1.6 更新亮点**
 >
 > [质控与区间复查](docs/USER_GUIDE.md#质控区间标记与诊断包)支持从覆盖盲区 BED 逐段查看本地比对。系统设置中可预览并保存两档诊断包。4 份[公开参考](docs/BT_DISTRIBUTION.md)经发布方 MD5 复核后固定了 SHA-256，默认走 HTTPS。选择 BT 前请先看[上传额度与隐私边界](docs/DOWNLOAD_LIMITS.md)。
 >
@@ -52,13 +52,13 @@
 
 ## 下载安装
 
-在 [v0.1.5 发布页](https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.5) 下载对应安装包和同名 `.sha256` 文件。**升级前请等任务完成，退出旧程序或停止服务。** 同一个应用数据目录只运行一个服务。
+在 [v0.1.6 发布页](https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.6) 下载对应安装包和同名 `.sha256` 文件。**升级前请等任务完成，退出旧程序或停止服务。** 同一个应用数据目录只运行一个服务。
 
 | 平台 | 下载文件 | 使用方法 |
 | --- | --- | --- |
-| Windows 10 / 11 x64 | `GenomeDock_0.1.5_x64-setup.exe` | [核对校验值](#code-signing)后安装。已内置 samtools、BCFtools、bgzip、tabix、Minimap2 和 aria2，无需 WSL。 |
-| 飞牛 fnOS x86 | `genomedock_0.1.5_x86.fpk` | 在「应用中心 → 手动安装」上传，设置管理员账号并授权数据目录。 |
-| 飞牛 fnOS ARM64 | `genomedock_0.1.5_arm.fpk` | 安装步骤同上。通过桌面图标或 `http://<NAS地址>:17878` 访问。 |
+| Windows 10 / 11 x64 | `GenomeDock_0.1.6_x64-setup.exe` | [核对校验值](#code-signing)后安装。已内置 samtools、BCFtools、bgzip、tabix、Minimap2 和 aria2，无需 WSL。 |
+| 飞牛 fnOS x86 | `genomedock_0.1.6_x86.fpk` | 在「应用中心 → 手动安装」上传，设置管理员账号并授权数据目录。 |
+| 飞牛 fnOS ARM64 | `genomedock_0.1.6_arm.fpk` | 安装步骤同上。通过桌面图标或 `http://<NAS地址>:17878` 访问。 |
 
 <details>
 <summary><b>Docker 从源码部署</b></summary>
@@ -138,10 +138,10 @@ specifically requested by the user or the person installing or operating it — 
 usage statistics described in the [privacy policy](docs/PRIVACY.md), which are shown during installation
 and can be turned off there or at any time in Settings. 见 [隐私政策](docs/PRIVACY.md)。
 
-以 v0.1.5 为例，在下载目录打开 PowerShell，执行以下命令。请将完整结果与同名 `.sha256` 文件比较。若不一致，请停止安装。
+以 v0.1.6 为例，在下载目录打开 PowerShell，执行以下命令。请将完整结果与同名 `.sha256` 文件比较。若不一致，请停止安装。
 
 ```powershell
-Get-FileHash .\GenomeDock_0.1.5_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\GenomeDock_0.1.6_x64-setup.exe -Algorithm SHA256
 ```
 
 ## 从源码构建
