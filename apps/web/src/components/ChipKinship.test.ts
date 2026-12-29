@@ -196,6 +196,87 @@ it('does not imply normal results with no overlap or accept inconsistent counts'
   expect(() => summary({ ...result, per_chromosome: [{ ...counts, chrom: 1, ibs0: 1 }] })).toThrow()
   expect(() => summary({ ...result, per_chromosome: [{ ...counts, chrom: 1, ibs1: -1 }] })).toThrow()
 })
+function aligned(format: 'bam' | 'cram'): ChipResult {
+  return { ...result, alignment: { format, uncovered: 1 },
+    wgs: { records: 6, eligible: 4, missing: 1, filtered: 0, unsupported: 0, low_quality: 1, unpaired: 1 } }
+}
+async function chooseReads(format: 'bam' | 'cram') {
+  mocks.get.mockImplementation(async (path: string) => {
+    if (path.endsWith('/references')) return [
+      { id: 'ref', name: 'verified', validation_status: 'verified' },
+      { id: 'skip', name: 'unverified', validation_status: 'pending' },
+    ]
+    const url = new URL(path, 'http://localhost')
+    const kind = url.searchParams.get('format')
+    const exists = url.searchParams.get('page') === '2'
+    return { total: 2, items: [{ id: 'local-' + kind, display_name: exists ? 'private.' + kind : 'missing', format: kind, exists }] }
+  })
+  expect(mocks.get).not.toHaveBeenCalled()
+  await w.get('#chip-pair').setValue('alignment')
+  await flushPromises()
+  expect(w.find('#chip-vcf').exists()).toBe(false)
+  expect(w.get('#chip-alignment').text()).not.toContain('missing')
+  expect(w.get('#chip-reference').text()).not.toContain('unverified')
+  await setup()
+  await w.get('#chip-alignment').setValue('local-' + format)
+  await w.get('#chip-reference').setValue('ref')
+  await allow()
+  await click('chip-preview')
+  expect(disabled('chip-run')).toBe(true)
+  await w.get('#chip-consent-b').setValue(true)
+  await w.get('#chip-distinct').setValue(true)
+  expect(disabled('chip-run')).toBe(false)
+}
+it.each(['bam', 'cram'] as const)('compares a chip directly to registered %s and exports the coverage limitations', async format => {
+  await chooseReads(format)
+  mocks.post.mockResolvedValueOnce(aligned(format))
+  await click('chip-run')
+  expect(mocks.post).toHaveBeenLastCalledWith('/api/v1/kinship/chip/compare', {
+    left: { ...chip, token: sample.token }, alignment_id: 'local-' + format, reference_id: 'ref',
+    consent_left: true, consent_right: true, distinct: true, minor: 'none', research_only: true,
+  }, expect.any(AbortSignal))
+  const report = w.get('#chip-report').text()
+  expect(report).toContain(format.toUpperCase())
+  expect(report).toContain('0/0')
+  expect(report).not.toMatch(/private|fixture|VCF/)
+  mocks.pdf.mockRejectedValueOnce(new Error('no canvas'))
+  await click('chip-pdf')
+  await vi.waitFor(() => expect(mocks.pdf).toHaveBeenCalledTimes(1))
+  const payload = mocks.pdf.mock.calls[0][0]
+  expect(payload.chromRows).toEqual([])
+  expect(payload.method).toMatch(/MAPQ.*BQ.*10–250.*PL.*GQ/)
+  expect(payload.notes[1]).toMatch(/1.+0\/0/)
+  expect(JSON.stringify(payload)).not.toMatch(/private|fixture|local-|VCF/)
+  await w.get('#chip-alignment').setValue('')
+  expect(w.find('#chip-report').exists()).toBe(false)
+  expect((w.get('#chip-consent-b').element as HTMLInputElement).checked).toBe(false)
+})
+it('stops a scan and rejects a late response after switching back to VCF', async () => {
+  await chooseReads('bam')
+  let resolve!: (x: ChipResult) => void
+  mocks.post.mockReturnValueOnce(new Promise<ChipResult>(r => { resolve = r }))
+  await click('chip-run')
+  expect(w.get('[role=status]').text()).toMatch(/2 小时|2 hours/)
+  await click('chip-stop')
+  expect(mocks.post.mock.calls[1][2].aborted).toBe(true)
+  await w.get('#chip-pair').setValue('wgs')
+  resolve(aligned('bam'))
+  await flushPromises()
+  expect(w.find('#chip-report').exists()).toBe(false)
+  expect(w.text()).not.toContain('private.bam')
+  expect((w.get('#chip-vcf').element as HTMLSelectElement).value).toBe('')
+  expect(disabled('chip-preview')).toBe(true)
+})
+it('rejects wrong source types and impossible coverage summaries', () => {
+  const summary = (r: ChipResult) => chipSummary(r, sample, undefined, true, new Date(0), 'bam')
+  const ok = aligned('bam')
+  expect(summary(ok).notes[1]).toContain('0/0')
+  expect(() => summary(result)).toThrow()
+  expect(() => summary(aligned('cram'))).toThrow()
+  expect(() => summary({ ...ok, alignment: { format: 'bam', uncovered: 2 } })).toThrow()
+  expect(() => summary({ ...ok, wgs: { ...ok.wgs!, records: 7, filtered: 1 } })).toThrow()
+  expect(() => chipSummary(ok, sample, undefined, true, new Date(0))).toThrow()
+})
 it('retains a list error across mode changes and still permits chip-only use', async () => {
   mocks.get.mockRejectedValueOnce(new Error('private'))
   const parent = mount(KinshipView, { global: options })

@@ -2,6 +2,10 @@
 
 ### 芯片数据预检与比对 / Chip review (开发预览)
 
+BAM / CRAM 直读在本机或自管 NAS 上运行 samtools 与 bcftools。目标坐标和中间分型通过进程管道传递，不保存中间 VCF。为限制到已核对的样本，程序在本地应用数据的 `local-analysis` 目录短暂写入读组 ID 列表，结束或取消时自动清理。异常断电可能留下临时文件，读组 ID 也可能含身份信息。请保护整个应用数据目录。原件和索引保持只读，系统进程列表可能显示工具使用的本地文件路径。
+
+Direct BAM/CRAM review runs samtools and bcftools locally. Pipes carry target coordinates and intermediate calls. A temporary list of approved read group IDs in the service's private `local-analysis` directory is removed on completion or cancellation. A crash can leave a file behind. Protect the application data directory because read group IDs may identify people. Local process listings may show file paths. No intermediate VCF is saved.
+
 芯片预检会把所选路径和选项发给本机或你配置的自管 NAS 服务。服务只读已授权目录，在内存中解析分型，不解压到磁盘，不登记芯片档案，不写入比对历史，不向检测商或 AI 服务发送数据。预检凭证与本次服务进程、输入文件内容和选项绑定。比对时重新读取并核对。另行授权查看特征时，服务会把内置特征列表所涉及的位点分型返回当前页面。关闭面板会清空页面中的分型。比对 PDF 不包含文件路径、样本名或个人分型，但仍属敏感资料。清空页面不会删除下载过的副本或已登记的 WGS 文件。
 
 The local or self-hosted service receives the selected path and options, reads the authorized chip file in memory and rechecks it on comparison. This feature creates no chip registration, extracted file or comparison history and sends no data to testing providers or AI services. A separate opt-in returns selected marker calls to the current page. Closing the panel clears them from the view. Summary PDFs omit paths, sample names and genotypes but remain sensitive. Clearing the view does not remove downloaded copies or registered WGS files.

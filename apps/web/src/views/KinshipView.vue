@@ -5,7 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { Download, ShieldCheck, Play, Eraser, UsersRound, Cpu, FileText } from 'lucide-vue-next'
 import ChipKinship from '../components/ChipKinship.vue'
 import { api, ApiError } from '../api/client'
-import type { FileRecord, ReferenceRecord } from '../api/types'
+import { registered, verifiedReferences } from '../components/kinshipFiles'
 import { summary, type Comparison } from '../components/KinshipReport'
 import KinshipJoint from '../components/KinshipJoint.vue'
 import type { JointStudy } from '../components/KinshipJoint'
@@ -181,20 +181,8 @@ async function load() {
   listError.value = ''
   loading.value = true
   try {
-    const files = []
-    let seen = 0
-    for (let page = 1; page <= 100; page++) {
-      const batch = await api.get<{ items: FileRecord[]; total: number }>(
-        '/api/v1/files?format=vcf_gz&page_size=200&page=' + page,
-      )
-      for (const f of batch.items) {
-        if (f.format === 'vcf_gz' && !f.gvcf && f.bgzf && f.exists) files.push({ id: f.id, name: f.display_name })
-      }
-      seen += batch.items.length
-      if (!batch.items.length || seen >= batch.total) break
-    }
-    const refs = await api.get<ReferenceRecord[]>('/api/v1/references')
-    references.value = refs.filter((r) => r.validation_status === 'verified').map(({ id, name }) => ({ id, name }))
+    const files = await registered('vcf_gz')
+    references.value = await verifiedReferences()
     choices.value = files
   } catch {
     references.value = []
@@ -339,8 +327,8 @@ async function download() {
         </h1>
         <p v-if="chipMode">
           {{ l(
-            '先检查微基因等芯片原始文件，再与另一人的全基因组 VCF 或芯片数据核对。无法确认或排除亲子关系。',
-            'Review a raw chip file, then compare it with a second chip or whole-genome VCF. Cannot establish or exclude parentage.',
+            '先检查微基因等芯片原始文件，再与另一人的全基因组 VCF、BAM / CRAM 或芯片数据核对。无法确认或排除亲子关系。',
+            'Review raw chip data, then compare with another chip, a WGS VCF or aligned reads (BAM / CRAM). Cannot establish or exclude parentage.',
           ) }}
         </p>
         <p v-else>

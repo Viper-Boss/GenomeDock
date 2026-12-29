@@ -64,7 +64,7 @@ fn vcf_dictionary(header: &[u8], chromosomes: &[&ContigDigest]) -> AppResult<Vec
 
 // The import pipeline has already verified FAI layout. Treat offsets as
 // hints only. No index can make us accept a sequence with a different M5.
-async fn offsets(fasta: &Path, rows: &[ContigDigest]) -> AppResult<BTreeMap<u8, u64>> {
+pub(super) async fn offsets(fasta: &Path, rows: &[ContigDigest]) -> AppResult<BTreeMap<u8, u64>> {
     let index = File::open(format!("{}.fai", fasta.display()))
         .await
         .map_err(|_| mismatch())?;
@@ -99,7 +99,12 @@ async fn offsets(fasta: &Path, rows: &[ContigDigest]) -> AppResult<BTreeMap<u8, 
 // One sequential read per participating chromosome. At most one bounded
 // read is in flight on cancellation. Do not launch a subprocess per site
 // or write a temporary file containing personal coordinates.
-async fn verify_ref(file: &mut File, offset: u64, chr: &ContigDigest, mut sites: &[(u64, u8)]) -> AppResult<()> {
+pub(super) async fn verify_ref(
+    file: &mut File,
+    offset: u64,
+    chr: &ContigDigest,
+    mut sites: &[(u64, u8)],
+) -> AppResult<()> {
     file.seek(SeekFrom::Start(offset)).await.map_err(|_| mismatch())?;
     let mut block = vec![0_u8; 256 * 1024];
     let mut digest = Md5::new();

@@ -21,6 +21,7 @@ use tokio::{
 };
 
 pub mod chip;
+mod chip_alignment;
 mod chip_input;
 mod chip_wgs;
 mod joint;

@@ -8,7 +8,8 @@ import PathPicker from './PathPicker.vue'
 import ChipMarkers from './ChipMarkers.vue'
 import { formats, chipSummary, sourceName, verifyPreview, type ChipResult, type Chip, type Preview } from './chipReport'
 
-type Choice = { id: string; name: string }
+import { registered, verifiedReferences, type Choice, type AlignmentFormat } from './kinshipFiles'
+
 const props = defineProps<{ choices: Choice[]; references: Choice[]; loading: boolean; listError: string }>()
 defineEmits<{ reload: [] }>()
 const { locale } = useI18n()
@@ -18,11 +19,19 @@ const fmt = (n: number) => n.toLocaleString(en.value ? 'en-US' : 'zh-CN')
 const emptyChip = () => ({
   path: '', format: 'wegene' as Chip['format'], assembly: '' as Chip['assembly'] | '', measured: false, forward: false,
 })
-const pair = ref<'wgs' | 'chip'>('wgs')
+const pair = ref<'wgs' | 'alignment' | 'chip'>('wgs')
 const bothChips = computed(() => pair.value === 'chip')
+const fromReads = computed(() => pair.value === 'alignment')
+const reads = ref<(Choice & { format: AlignmentFormat })[]>([])
+const readRefs = ref<Choice[]>([])
+const loadingReads = ref(false), readsError = ref('')
+const fetching = computed(() => fromReads.value ? loadingReads.value : props.loading)
+const listFailure = computed(() => fromReads.value ? readsError.value : props.listError)
+const referencesForMode = computed(() => fromReads.value ? readRefs.value : props.references)
 const sources = ref([emptyChip(), emptyChip()])
 const chips = computed(() => bothChips.value ? sources.value : sources.value.slice(0, 1))
-const vcf = ref(''), reference = ref('')
+const sequencing = ref(''), reference = ref('')
+const selectedReads = computed(() => reads.value.find(c => c.id === sequencing.value))
 const picker = ref<number>()
 const verified = ref<Preview[]>([])
 const consentA = ref(false), consentB = ref(false), distinct = ref(false)
@@ -31,8 +40,8 @@ const minor = computed(() => minors.value === 'none' ? 'none' : 'authorized')
 const error = ref(''), saving = ref(false), pdfError = ref(false)
 const task = ref<'' | 'preview' | 'compare'>('')
 const busy = computed(() => !!task.value || saving.value)
-const done = ref<{ data: ChipResult; date: Date }>()
-const report = computed(() => done.value && chipSummary(done.value.data, verified.value[0], verified.value[1], en.value, done.value.date))
+const done = ref<{ data: ChipResult; date: Date; format?: AlignmentFormat }>()
+const report = computed(() => done.value && chipSummary(done.value.data, verified.value[0], verified.value[1], en.value, done.value.date, done.value.format))
 const feedback = ref<HTMLElement>()
 const previewed = computed(() => !!verified.value.length)
 const incompatible = computed(() => bothChips.value && sources.value.every(s => s.assembly) &&
@@ -43,21 +52,25 @@ const canPreview = computed(() => !busy.value && !repeated.value && !incompatibl
   chips.value.every(s => s.path && s.assembly && s.forward) && (!bothChips.value || consentB.value))
 const eligible = computed(() => verified.value.length === chips.value.length && verified.value.every(s => s.eligible > 0))
 const canRun = computed(() => canPreview.value && eligible.value && consentB.value && distinct.value &&
-  (bothChips.value || (!props.loading && !props.listError && props.choices.some(c => c.id === vcf.value) &&
-    props.references.some(r => r.id === reference.value))))
+  (bothChips.value || (!fetching.value && !listFailure.value &&
+    (fromReads.value ? !!selectedReads.value : props.choices.some(c => c.id === sequencing.value)) &&
+    referencesForMode.value.some(r => r.id === reference.value))))
 const guidance = computed(() => {
   if (repeated.value) return l('请为两人选择不同的文件。', 'Choose distinct files for two people.')
   if (incompatible.value) return l('版本不同。请使用同一参考版本的原始文件，不要改标签。', 'Builds differ. Use matching exports. Do not relabel the build.')
   if (chips.value.some(s => !s.path || !s.assembly || !s.forward))
     return l('先选择芯片文件，核实参考版本和正链方向。', 'Select each chip file and verify its build and forward strand.')
   if (task.value === 'preview') return l('正在读取芯片分型…', 'Reading chip calls…')
-  if (task.value === 'compare') return l('正在核对共有位点…', 'Comparing overlapping sites…')
+  if (task.value === 'compare') return fromReads.value
+    ? l('正在扫描比对文件并核对芯片位点，最长 2 小时…', 'Scanning aligned reads at chip sites. Time limit 2 hours…')
+    : l('正在核对共有位点…', 'Comparing overlapping sites…')
   if (!previewed.value) return bothChips.value
     ? l('确认两份文件的授权后先预检芯片。', 'Confirm permission to review both chips.')
     : l('确认授权后先预检芯片。可以单独预检 A，再选择 WGS 文件。', 'Confirm permission to review chip data. You can review A before selecting a WGS file.')
   if (!eligible.value) return l('没有可用于比较的实测位点。请取得实测文件，或含明确逐行来源标记的导出。', 'No eligible direct calls. Obtain a directly measured export or one with a source label for each record.')
-  if (!bothChips.value && (!vcf.value || !reference.value)) return l('下一步选择 WGS 文件与已验证参考。', 'Next choose the WGS file and verified reference.')
+  if (!bothChips.value && (!sequencing.value || !reference.value)) return l('下一步选择 WGS 文件与已验证参考。', 'Next choose the WGS file and verified reference.')
   if (!canRun.value) return l('请核对双方授权和样本来源。', 'Check both permissions and sample provenance.')
+  if (fromReads.value) return l('将扫描本地 BAM / CRAM，可能耗时较长，最长 2 小时。可随时停止。', 'This scans the local BAM / CRAM and may take up to 2 hours. You can stop at any time.')
   return l('可开始比较。大文件可能需要几分钟，最长等待 10 分钟。', 'Ready to compare. Large files may take several minutes. The time limit is 10 minutes.')
 })
 
@@ -82,10 +95,42 @@ function revoke() {
   consentA.value = consentB.value = distinct.value = purpose.value = guardian.value = false
   minors.value = ''
 }
+let listing: AbortController | undefined
+function closeReads() {
+  listing?.abort()
+  listing = undefined
+  loadingReads.value = false
+  readsError.value = ''
+  reads.value = []
+  readRefs.value = []
+}
+async function loadReads() {
+  closeReads()
+  sequencing.value = reference.value = ''
+  const request = new AbortController()
+  listing = request
+  loadingReads.value = true
+  try {
+    const [bam, cram, refs] = await Promise.all([
+      registered('bam', request.signal), registered('cram', request.signal), verifiedReferences(request.signal),
+    ])
+    if (request.signal.aborted) return
+    reads.value = [...bam, ...cram]
+    readRefs.value = refs
+  } catch {
+    if (!request.signal.aborted) readsError.value = l('未能读取比对文件和参考，请刷新。', 'Unable to list alignments and references. Try refreshing.')
+  } finally {
+    if (listing === request) {
+      request.abort()
+      loadingReads.value = false
+      listing = undefined
+    }
+  }
+}
 function clear() {
   picker.value = undefined
   sources.value = [emptyChip(), emptyChip()]
-  vcf.value = reference.value = ''
+  sequencing.value = reference.value = ''
   pair.value = 'wgs'
   revoke()
 }
@@ -98,9 +143,11 @@ onBeforeUnmount(() => {
 })
 watch(pair, () => {
   picker.value = undefined
-  vcf.value = reference.value = ''
+  sequencing.value = reference.value = ''
   sources.value[1] = emptyChip()
   revoke()
+  if (fromReads.value) void loadReads()
+  else closeReads()
 }, { flush: 'sync' })
 for (const idx of [0, 1]) {
   watch(() => [sources.value[idx].format, sources.value[idx].assembly, sources.value[idx].path],
@@ -111,7 +158,7 @@ for (const idx of [0, 1]) {
 }
 watch(sources, revoke, { deep: true, flush: 'sync' })
 // Selecting WGS after a single-chip review never reuses B's consent.
-watch([vcf, reference], () => {
+watch([sequencing, reference], () => {
   invalidate()
   consentB.value = distinct.value = false
 }, { flush: 'sync' })
@@ -157,16 +204,19 @@ async function execute(action: 'compare' | 'preview') {
       }
       verified.value = summaries
     } else {
+      const format = fromReads.value ? selectedReads.value?.format : undefined
       const data = await api.post<ChipResult>('/api/v1/kinship/chip/compare', {
         left: checkedChip(0),
-        ...(bothChips.value ? { right: checkedChip(1) } : { vcf_id: vcf.value, reference_id: reference.value }),
+        ...(bothChips.value ? { right: checkedChip(1) }
+          : fromReads.value ? { alignment_id: sequencing.value, reference_id: reference.value }
+          : { vcf_id: sequencing.value, reference_id: reference.value }),
         consent_left: consentA.value, consent_right: consentB.value, distinct: distinct.value,
         minor: minor.value, research_only: purpose.value,
       }, signal)
       if (signal.aborted) return
       const date = new Date()
-      chipSummary(data, verified.value[0], verified.value[1], en.value, date)
-      done.value = { data, date }
+      chipSummary(data, verified.value[0], verified.value[1], en.value, date, format)
+      done.value = { data, date, format }
     }
   } catch (e) {
     if (signal.aborted) return
@@ -217,6 +267,7 @@ async function download() {
           {{ l('比对方式', 'Compare') }}
           <select class="select" id="chip-pair" v-model="pair" autocomplete="off">
             <option value="wgs">{{ l('芯片 + 全基因组 VCF', 'Chip + WGS VCF') }}</option>
+            <option value="alignment">{{ l('芯片 + BAM / CRAM', 'Chip + BAM / CRAM') }}</option>
             <option value="chip">{{ l('芯片 + 芯片', 'Chip + chip') }}</option>
           </select>
         </label>
@@ -255,31 +306,44 @@ async function download() {
           <header class="row wrap">
             <h3>{{ l('B · 全基因组测序', 'B · Whole-genome sequencing') }}</h3>
             <span class="spacer" />
-            <button class="btn sm" :disabled="loading || busy" @click="$emit('reload')">
+            <button class="btn sm" :disabled="fetching || busy" @click="fromReads ? loadReads() : $emit('reload')">
               <RefreshCw :size="14"/>{{ l('刷新', 'Refresh') }}
             </button>
           </header>
-          <label>{{ l('已登记的单样本 VCF', 'Registered single-sample VCF') }}
-            <select class="select" id="chip-vcf" v-model="vcf" :disabled="loading" autocomplete="off">
+          <label v-if="fromReads">{{ l('已登记的单样本 BAM / CRAM', 'Registered single-sample BAM / CRAM') }}
+            <select class="select" id="chip-alignment" v-model="sequencing" :disabled="fetching" autocomplete="off">
+              <option value="">{{ l('选择已比对的测序文件', 'Select an alignment') }}</option>
+              <option v-for="f in reads" :key="f.id" :value="f.id">{{ f.format.toUpperCase() }} · {{ f.name }}</option>
+            </select>
+          </label>
+          <label v-else>{{ l('已登记的单样本 VCF', 'Registered single-sample VCF') }}
+            <select class="select" id="chip-vcf" v-model="sequencing" :disabled="fetching" autocomplete="off">
               <option value="">{{ l('选择 .vcf.gz 文件', 'Select a .vcf.gz file') }}</option>
               <option v-for="f in choices" :key="f.id" :value="f.id">{{ f.name }}</option>
             </select>
           </label>
           <label>{{ l('已验证的参考基因组', 'Verified reference genome') }}
-            <select class="select" id="chip-reference" v-model="reference" :disabled="loading" autocomplete="off">
-              <option value="">{{ l('选择与芯片、VCF 一致的版本', 'Match both the chip and VCF') }}</option>
-              <option v-for="r in references" :key="r.id" :value="r.id">{{ r.name }}</option>
+            <select class="select" id="chip-reference" v-model="reference" :disabled="fetching" autocomplete="off">
+              <option value="">{{ l('选择两份数据共用的参考版本', 'Match the build of both inputs') }}</option>
+              <option v-for="r in referencesForMode" :key="r.id" :value="r.id">{{ r.name }}</option>
             </select>
           </label>
-          <small role="alert" v-if="listError">{{ listError }}</small>
+          <small role="alert" v-if="listFailure">{{ listFailure }}</small>
+          <small class="muted" role="status" v-else-if="fromReads && !fetching && (!reads.length || !readRefs.length)">
+            {{ l('请先登记可访问的 BAM / CRAM，并导入和验证同版本参考。', 'Register an accessible BAM / CRAM and verify a matching reference first.') }}
+          </small>
           <div class="row wrap small">
             <router-link to="/files">{{ l('登记文件', 'Register files') }} →</router-link>
             <router-link to="/references">{{ l('导入参考', 'Import reference') }} →</router-link>
           </div>
-          <small class="muted">
-            {{ l('30× 数据请选择已建索引的 BGZF VCF。需含 GT、GQ、DP，常染色体长度和 MD5 与参考匹配。不能直接使用 BAM、CRAM 或 gVCF。', 'For 30× data use an indexed BGZF VCF with GT, GQ, DP and matching autosome lengths and MD5s. BAM, CRAM and gVCF are not accepted here.') }}
-          </small>
-          <small class="tip">{{ l('仅选实测、未经填充的 VCF，优先保留纯合参考记录。只列变异会使结果偏向变异位点，未记录的分型均按未知处理。', 'Use non-imputed calls only. Prefer VCFs retaining homozygous reference calls. Variant-only VCFs bias the comparison. Absent calls stay unknown.') }}</small>
+          <template v-if="fromReads">
+            <small class="muted">{{ l('直接扫描芯片位点，无需 VCF。文件需按坐标排序、已建索引，所有读组使用同一样本名（SM）。参考序列的名称、长度和校验值（M5）须一致。', 'Scan chip positions directly, without a VCF. Use a coordinate-sorted, indexed file with one sample (SM) across read groups. Sequence names, lengths and checksums (M5) must match the reference.') }}</small>
+            <small class="tip">{{ l('平均 30× 不保证每个位点都有足够读段。只比较质量合格的分型，未覆盖或证据不足的位点保留为未知。扫描上限 2 小时。', 'An average of 30× does not ensure coverage at each site. Only quality-passing calls are compared. Missing or insufficient evidence stays unknown. Scan limit 2 hours.') }}</small>
+          </template>
+          <template v-else>
+            <small class="muted">{{ l('请选择有索引、含 GT、GQ、DP 的 BGZF VCF，常染色体长度和 MD5 须与参考匹配。不支持 gVCF。只有 BAM / CRAM 时，请切换上方比对方式。', 'Use an indexed BGZF VCF with GT, GQ, DP and matching autosome lengths and MD5s. No gVCF. For aligned reads, switch to BAM / CRAM above.') }}</small>
+            <small class="tip">{{ l('仅选实测、未经填充的 VCF，优先保留纯合参考记录。只列变异会使结果偏向变异位点，未记录的分型均按未知处理。', 'Use non-imputed calls only. Prefer VCFs retaining homozygous reference calls. Variant-only VCFs bias the comparison. Absent calls stay unknown.') }}</small>
+          </template>
         </section>
       </div>
     </div>
@@ -294,6 +358,8 @@ async function download() {
           <label class="check"><input type="checkbox" id="chip-consent-b" v-model="consentB" />
             {{ bothChips
               ? l('已取得 B 的知情同意或合法授权，可用于本次比对。', 'I have informed consent or lawful permission to compare B’s data.')
+              : fromReads
+              ? l('已取得 B 的知情同意或合法授权，并核实这份 BAM / CRAM 只含 B 本人的实测读段。', 'I have permission to compare B and verified that this BAM / CRAM contains only B’s sequenced reads.')
               : l('已取得 B 的知情同意或合法授权，并核实 B 是实测、未经填充的单样本 WGS VCF。', 'I have permission to compare B and verified a single-sample WGS VCF with directly measured, non-imputed calls.') }}
           </label>
           <label class="check"><input type="checkbox" id="chip-distinct" v-model="distinct" />

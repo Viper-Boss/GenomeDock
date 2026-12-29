@@ -42,6 +42,7 @@ pub struct Pair {
     left: InputFile,
     right: Option<InputFile>,
     vcf_id: Option<String>,
+    alignment_id: Option<String>,
     reference_id: Option<String>,
     consent_left: bool,
     consent_right: bool,
@@ -302,6 +303,8 @@ pub(super) struct Report {
     ibs2: u64,
     pub(super) incompatible: u64,
     pub(super) wgs: Option<Stats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) alignment: Option<chip_alignment::Summary>,
     #[serde(skip)]
     by_chr: BTreeMap<u8, Row>,
 }
@@ -356,7 +359,11 @@ async fn compare_chips(a: &Chip, b: &Chip) -> AppResult<Report> {
     Ok(report)
 }
 
-async fn bounded(app: &App, work: impl std::future::Future<Output = AppResult<Value>>) -> AppResult<Value> {
+async fn bounded(
+    app: &App,
+    seconds: u64,
+    work: impl std::future::Future<Output = AppResult<Value>>,
+) -> AppResult<Value> {
     static CHIP_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
     let _slot = tokio::time::timeout(Duration::from_secs(10), CHIP_SLOTS.acquire())
         .await
@@ -364,13 +371,13 @@ async fn bounded(app: &App, work: impl std::future::Future<Output = AppResult<Va
         .map_err(|_| interrupted())?;
     tokio::select! {
         _=app.shutdown.cancelled()=>Err(interrupted()),
-        result=tokio::time::timeout(Duration::from_secs(600),work)=>result.map_err(|_|interrupted())?,
+        result=tokio::time::timeout(Duration::from_secs(seconds),work)=>result.map_err(|_|interrupted())?,
     }
 }
 
 pub async fn preview(app: &Arc<App>, req: Preview) -> AppResult<Value> {
     authorize(req.consent, req.minor, req.research_only)?;
-    bounded(app, async {
+    bounded(app, 600, async {
         let data = load(app, req.chip, true).await?;
         let mut summary = json!(data.chip.summary);
         summary["token"] = json!(data.token);
@@ -385,9 +392,10 @@ pub async fn compare(app: &Arc<App>, req: Pair) -> AppResult<Value> {
         req.minor,
         req.research_only,
     )?;
-    bounded(app, async {
-        let (left, right, report) = match (req.right, req.vcf_id, req.reference_id) {
-            (Some(other), None, None) => {
+    let timeout = if req.alignment_id.is_some() { 7200 } else { 600 };
+    bounded(app, timeout, async {
+        let (left, right, report) = match (req.right, req.vcf_id, req.reference_id, req.alignment_id) {
+            (Some(other), None, None, None) => {
                 if req.left.assembly != other.assembly {
                     return Err(mismatch());
                 }
@@ -399,9 +407,14 @@ pub async fn compare(app: &Arc<App>, req: Pair) -> AppResult<Value> {
                 let report = compare_chips(&left.chip, &right.chip).await?;
                 (left, Some(right), report)
             }
-            (None, Some(id), Some(reference)) if !id.is_empty() && !reference.is_empty() => {
+            (None, Some(id), Some(reference), None) if !id.is_empty() && !reference.is_empty() => {
                 let left = load(app, req.left, false).await?;
                 let report = chip_wgs::scan_wgs(app, &id, &reference, &left.chip).await?;
+                (left, None, report)
+            }
+            (None, None, Some(reference), Some(id)) if !id.is_empty() && !reference.is_empty() => {
+                let left = load(app, req.left, false).await?;
+                let report = chip_alignment::scan(app, &id, &reference, &left.chip).await?;
                 (left, None, report)
             }
             _ => {
@@ -422,7 +435,7 @@ pub async fn compare(app: &Arc<App>, req: Pair) -> AppResult<Value> {
 
 pub async fn markers(app: &Arc<App>, req: Markers) -> AppResult<Value> {
     authorize(req.consent && req.show_genotypes, req.minor, req.research_only)?;
-    bounded(app, async {
+    bounded(app, 600, async {
         let data = load(app, req.chip, false).await?;
         Ok(crate::genome::traits::chip_markers(
             &data.chip.summary.assembly,
