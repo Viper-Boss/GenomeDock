@@ -1,6 +1,6 @@
 # GenomeDock 交接文档 / Handoff
 
-> 正式版 **v0.1.7**。当前源码另含 #58 及后续未发布改动。详见[本地验证记录](INCREMENTAL.md)和 [GitHub Releases](https://github.com/Viper-Boss/GenomeDock/releases)。
+> 当前源码 **v0.1.8**，包含 #58 及后续完整性、隐私和登录保护更新。详见[本地验证记录](INCREMENTAL.md)和 [GitHub Releases](https://github.com/Viper-Boss/GenomeDock/releases)。
 > 接手的人（或 AI 助手）请先完整读完本文，再读 [README](../README.md)、[SPEC](SPEC.md)、[SECURITY](SECURITY.md)。
 
 ---
