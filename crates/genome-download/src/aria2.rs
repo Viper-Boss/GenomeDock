@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, Command};
 
 #[derive(Debug, Clone)]
@@ -61,6 +62,7 @@ impl RpcClient {
     pub fn new(port: u16, secret: &str) -> Self {
         let http = reqwest::Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(10))
             .build()
             .expect("http client");
@@ -145,7 +147,24 @@ impl RpcClient {
     }
 
     pub async fn change_global_option(&self, options: Value) -> R<()> {
-        self.call("aria2.changeGlobalOption", vec![options]).await.map(|_| ())
+        if self.call("aria2.changeGlobalOption", vec![options]).await? == "OK" {
+            Ok(())
+        } else {
+            Err(Aria2Error("aria2 rejected global options".into()))
+        }
+    }
+
+    pub async fn verify_speed_limits(&self, download: u64, upload: u64) -> R<()> {
+        let options = self.call("aria2.getGlobalOption", vec![]).await?;
+        for (key, expected) in [
+            ("max-overall-download-limit", download),
+            ("max-overall-upload-limit", upload),
+        ] {
+            if options[key].as_str().and_then(|v| v.parse::<u64>().ok()) != Some(expected) {
+                return Err(Aria2Error("aria2 did not apply the requested speed limits".into()));
+            }
+        }
+        Ok(())
     }
 
     pub async fn global_stat(&self) -> R<GlobalStat> {
@@ -279,6 +298,7 @@ fn free_port() -> std::io::Result<u16> {
 
 pub fn build_args(cfg: &Aria2Config, port: u16, secret: &str, session: &Path, parent_pid: u32) -> Vec<String> {
     let mut a = vec![
+        "--no-conf=true".into(),
         "--enable-rpc=true".to_string(),
         "--rpc-listen-all=false".into(),
         format!("--rpc-listen-port={port}"),
@@ -296,12 +316,16 @@ pub fn build_args(cfg: &Aria2Config, port: u16, secret: &str, session: &Path, pa
         "--max-connection-per-server=8".into(),
         "--split=8".into(),
         "--min-split-size=20M".into(),
-        "--follow-torrent=mem".into(),
-        "--follow-metalink=mem".into(),
+        // A plain URL must never opt the user into a torrent or metalink,
+        // including via an unexpected Content-Type or redirect.
+        "--follow-torrent=false".into(),
+        "--follow-metalink=false".into(),
+        "--pause-metadata=true".into(),
         format!("--enable-dht={}", cfg.enable_dht),
         "--enable-dht6=false".into(),
         format!("--dht-file-path={}", cfg.state_dir.join("dht.dat").display()),
-        "--bt-enable-lpd=true".into(),
+        // Do not advertise tasks over LAN multicast.
+        "--bt-enable-lpd=false".into(),
         "--enable-peer-exchange=true".into(),
         format!("--listen-port={}", cfg.bt_listen_ports),
         format!("--dht-listen-port={}", cfg.bt_listen_ports),
@@ -320,10 +344,38 @@ pub fn build_args(cfg: &Aria2Config, port: u16, secret: &str, session: &Path, pa
     if let Some(ca) = &cfg.ca_certificate {
         a.push(format!("--ca-certificate={}", ca.display()));
     }
-    if session.exists() {
-        a.push(format!("--input-file={}", session.display()));
-    }
     a
+}
+
+// A saved per-task option (including pause=false) wins over command-line
+// defaults. Read the session as bytes, preserve non-UTF8 paths, and pipe a
+// guarded copy through stdin. No second on-disk file with download URLs.
+fn paused_session(saved: &[u8]) -> Vec<u8> {
+    let mut guarded = Vec::with_capacity(saved.len());
+    for line in saved.split(|b| *b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line.is_empty() || line.starts_with(b"#") {
+            continue;
+        }
+        let option = line[0].is_ascii_whitespace();
+        if option {
+            let key = line.split(|b| *b == b'=').next().unwrap_or_default().trim_ascii();
+            if matches!(
+                key,
+                b"pause" | b"pause-metadata" | b"follow-torrent" | b"follow-metalink"
+            ) {
+                continue;
+            }
+        }
+        guarded.extend_from_slice(line);
+        guarded.push(b'\n');
+        if !option {
+            guarded.extend_from_slice(
+                b" pause=true\n pause-metadata=true\n follow-torrent=false\n follow-metalink=false\n",
+            );
+        }
+    }
+    guarded
 }
 
 impl Aria2 {
@@ -334,21 +386,41 @@ impl Aria2 {
         let session = cfg.state_dir.join("aria2.session");
         let port = free_port().map_err(|e| Aria2Error(e.to_string()))?;
         let secret = random_secret();
-        let args = build_args(cfg, port, &secret, &session, std::process::id());
+        let mut args = build_args(cfg, port, &secret, &session, std::process::id());
+        let saved = match tokio::fs::read(&session).await {
+            Ok(data) => paused_session(&data),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(_) => return Err(Aria2Error("cannot read aria2 session".into())),
+        };
+        if !saved.is_empty() {
+            args.push("--input-file=-".into());
+        }
         let mut cmd = Command::new(&cfg.binary);
         cmd.args(&args)
-            .stdin(Stdio::null())
+            .stdin(if saved.is_empty() {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true);
         genome_tools::runner::hide_console(&mut cmd);
-        let child = cmd.spawn().map_err(|e| Aria2Error(format!("start aria2c: {e}")))?;
+        let mut child = cmd.spawn().map_err(|e| Aria2Error(format!("start aria2c: {e}")))?;
+        if let Some(mut input) = child.stdin.take() {
+            tokio::time::timeout(Duration::from_secs(10), input.write_all(&saved))
+                .await
+                .map_err(|_| Aria2Error("aria2 session input timeout".into()))?
+                .map_err(|_| Aria2Error("cannot restore aria2 session".into()))?;
+        }
         let rpc = RpcClient::new(port, &secret);
         let mut last_err = String::new();
         for _ in 0..50 {
             tokio::time::sleep(Duration::from_millis(100)).await;
             match rpc.version().await {
                 Ok(version) => {
+                    rpc.verify_speed_limits(cfg.max_download_limit, cfg.max_upload_limit)
+                        .await?;
                     return Ok(Aria2 {
                         rpc,
                         version,
@@ -375,6 +447,14 @@ impl Aria2 {
         match self.child.lock().await.as_mut() {
             Some(c) => matches!(c.try_wait(), Ok(None)),
             None => false,
+        }
+    }
+
+    /// Last resort when a safety control could not be applied. Only the
+    /// specific child we spawned can be stopped here.
+    pub async fn terminate(&self) {
+        if let Some(mut c) = self.child.lock().await.take() {
+            let _ = c.kill().await;
         }
     }
 }
@@ -404,7 +484,23 @@ mod tests {
         assert!(a.contains(&"--rpc-secret=s3cret".to_string()));
         assert!(a.contains(&"--stop-with-process=42".to_string()));
         assert!(a.contains(&"--allow-overwrite=false".to_string()));
+        assert!(a.contains(&"--no-conf=true".to_string()));
+        assert!(a.contains(&"--follow-torrent=false".to_string()));
+        assert!(a.contains(&"--follow-metalink=false".to_string()));
+        assert!(a.contains(&"--pause-metadata=true".to_string()));
         assert!(!a.iter().any(|x| x.starts_with("--input-file")));
+    }
+
+    #[test]
+    fn restored_tasks_cannot_start_or_opt_into_bt_by_inherited_options() {
+        let raw = b"file.torrent\r\n pause=false\r\n gid=1234\r\n follow-torrent=mem\r\nhttp://127.0.0.1/file\n\tpause =false\n follow-metalink=true\n";
+        let safe = String::from_utf8(paused_session(raw)).unwrap();
+        assert_eq!(safe.matches(" pause=true\n").count(), 2);
+        assert_eq!(safe.matches(" follow-torrent=false\n").count(), 2);
+        assert_eq!(safe.matches(" follow-metalink=false\n").count(), 2);
+        assert!(safe.contains(" gid=1234\n"));
+        assert!(!safe.contains("pause=false"));
+        assert!(!safe.contains("=mem"));
     }
 
     #[test]

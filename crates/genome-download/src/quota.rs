@@ -36,6 +36,38 @@ impl Quota {
     pub fn remaining(&self, used: u64) -> Option<u64> {
         self.bytes.map(|q| q.saturating_sub(used))
     }
+
+    /// Restrict the entire engine, not each torrent. Leave one 16 KiB peer
+    /// block in reserve, then pace the remaining budget over four normal
+    /// sample periods. The RPC rate is not a physical wire-byte guarantee.
+    pub fn guard(&self, used: u64, requested_bps: u64) -> UploadGuard {
+        let Some(left) = self.remaining(used) else {
+            return UploadGuard {
+                blocked: false,
+                limit_bps: requested_bps,
+            };
+        };
+        let spendable = left.saturating_sub(RESERVE_BYTES);
+        // aria2 interprets zero as unlimited. Only the explicit unlimited
+        // case above can pass it through. Pause BT as well when blocked.
+        let paced = (spendable / 8).max(1);
+        UploadGuard {
+            blocked: spendable == 0,
+            limit_bps: if requested_bps == 0 {
+                paced
+            } else {
+                requested_bps.min(paced)
+            },
+        }
+    }
+}
+
+pub const RESERVE_BYTES: u64 = 16 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UploadGuard {
+    pub blocked: bool,
+    pub limit_bps: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -46,6 +78,8 @@ pub struct QuotaStatus {
     pub quota_bytes: Option<u64>,
     pub remaining_bytes: Option<u64>,
     pub reached: bool,
+    pub bt_blocked: bool,
+    pub effective_upload_bps: u64,
     pub next_reset: String,
     pub percent: Option<f64>,
 }
@@ -76,6 +110,11 @@ pub fn next_reset(t: &DateTime<Local>) -> DateTime<Local> {
 }
 
 pub fn status(t: &DateTime<Local>, used: u64, quota: Quota) -> QuotaStatus {
+    status_with_speed(t, used, quota, 0)
+}
+
+pub fn status_with_speed(t: &DateTime<Local>, used: u64, quota: Quota, requested_bps: u64) -> QuotaStatus {
+    let guard = quota.guard(used, requested_bps);
     QuotaStatus {
         local_date: local_date_of(t),
         timezone: timezone_label(t),
@@ -83,6 +122,8 @@ pub fn status(t: &DateTime<Local>, used: u64, quota: Quota) -> QuotaStatus {
         quota_bytes: quota.bytes,
         remaining_bytes: quota.remaining(used),
         reached: quota.reached(used),
+        bt_blocked: guard.blocked,
+        effective_upload_bps: guard.limit_bps,
         next_reset: next_reset(t).to_rfc3339(),
         percent: quota.bytes.map(|q| {
             if q == 0 {
@@ -115,6 +156,38 @@ mod tests {
         assert!(zero.reached(0), "0 B quota means seeding is disabled");
         let unlimited = Quota { bytes: None };
         assert!(!unlimited.reached(u64::MAX));
+    }
+
+    #[test]
+    fn finite_budget_never_selects_aria2_unlimited() {
+        let quota = Quota {
+            bytes: Some(RESERVE_BYTES + 8000),
+        };
+        assert_eq!(quota.guard(0, 0).limit_bps, 1000);
+        assert_eq!(quota.guard(4000, 700).limit_bps, 500);
+        assert_eq!(quota.guard(0, 200).limit_bps, 200);
+        assert_eq!(
+            quota.guard(7999, 0),
+            UploadGuard {
+                blocked: false,
+                limit_bps: 1
+            }
+        );
+        for used in [8000, 8001, 20_000_000, u64::MAX] {
+            assert_eq!(
+                quota.guard(used, 0),
+                UploadGuard {
+                    blocked: true,
+                    limit_bps: 1
+                }
+            );
+        }
+        assert!(Quota { bytes: Some(0) }.guard(0, 0).blocked);
+        assert_eq!(Quota { bytes: None }.guard(u64::MAX, 0).limit_bps, 0);
+        assert_eq!(Quota { bytes: None }.guard(u64::MAX, 42).limit_bps, 42);
+        let s = status_with_speed(&Local::now(), 8000, quota, 0);
+        assert!(s.bt_blocked && !s.reached);
+        assert_eq!(s.remaining_bytes, Some(RESERVE_BYTES));
     }
 
     #[test]

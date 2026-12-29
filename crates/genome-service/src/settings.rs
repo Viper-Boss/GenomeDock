@@ -98,7 +98,7 @@ impl Default for DownloadSettings {
             seed_time_minutes: 24 * 60,
             enable_dht: true,
             bt_listen_ports: "6881-6889".into(),
-            prefer_bt: true,
+            prefer_bt: false,
         }
     }
 }
