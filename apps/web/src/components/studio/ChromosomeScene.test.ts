@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { mount } from '@vue/test-utils'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { i18n } from '../../i18n'
 import ChromosomeScene from './ChromosomeScene.vue'
 import { color, home, renderScene, type SceneItem } from './chromosomeProjection'
@@ -58,7 +58,9 @@ it('keeps zero distinct from unavailable values and excludes all free text from 
 })
 
 it('supports selection, reversible camera changes and stable labelling while rotating', async () => {
+  const host = document.body.appendChild(document.createElement('div'))
   const wrapper = mount(ChromosomeScene, {
+    attachTo: host,
     props: { items, selected, mode: 'structure' },
     global: { plugins: [i18n] },
   })
@@ -73,6 +75,9 @@ it('supports selection, reversible camera changes and stable labelling while rot
     expect(vm.svg()).not.toBe(original)
     vm.reset()
     expect(vm.svg()).toBe(original)
+    // Synthetic pointer events have no physical capture target in jsdom.
+    const capture = vi.fn()
+    Object.defineProperty(wrapper.element, 'setPointerCapture', { value: capture })
     const send = (name: string, x: number, id = 1) => {
       const e = new MouseEvent(name, { clientX: x, clientY: 50, button: 0 })
       Object.defineProperty(e, 'pointerId', { value: id })
@@ -89,10 +94,12 @@ it('supports selection, reversible camera changes and stable labelling while rot
     send('pointermove', 90, 2)
     send('pointerup', 90, 2)
     send('pointerup', 30)
+    expect(capture.mock.calls).toEqual([[1], [1], [2]])
     expect(vm.svg()).toBe(renderScene(items, selected, 'structure', { ...home(), scale: 2 }, 900, 490).svg)
     expect(wrapper.emitted('select')).toHaveLength(2)
   } finally {
     wrapper.unmount()
+    host.remove()
   }
 })
 
