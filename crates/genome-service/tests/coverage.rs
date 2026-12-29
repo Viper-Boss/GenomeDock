@@ -79,11 +79,11 @@ async fn checked_local_indexes() {
         &plain,
         format!(
             "##fileformat=VCFv4.2\n\
-        ##contig=<ID=chr1,length=8,md5={:x}>\n\
+        ##contig=<ID=chr1,length=8,md5={}>\n\
         ##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">\n\
         #CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tSYNTHETIC\n\
         chr1\t1\t.\tA\tG\t50\tPASS\t.\tGT\t0/1\n",
-            Md5::digest(seq)
+            hex::encode(Md5::digest(seq))
         ),
     )
     .unwrap();
@@ -161,12 +161,12 @@ async fn offline_bam_and_cram_depth() {
     let sam = dir.join("private.sam");
     let mut text = format!(
         "@HD\tVN:1.6\tSO:coordinate\n\
-         @SQ\tSN:chr1\tLN:20\tM5:{:x}\n\
-         @SQ\tSN:chr2\tLN:4\tM5:{:x}\n\
+         @SQ\tSN:chr1\tLN:20\tM5:{}\n\
+         @SQ\tSN:chr2\tLN:4\tM5:{}\n\
          @RG\tID:secret\tSM:PRIVATE_SAMPLE\n\
          PRIVATE_READ\t0\tchr1\t2\t60\t4M\t*\t0\t0\tCGTA\tIIII\n",
-        Md5::digest(bases),
-        Md5::digest("TGCA")
+        hex::encode(Md5::digest(bases)),
+        hex::encode(Md5::digest("TGCA"))
     );
     for flag in [256, 512, 1024, 2048] {
         text.push_str(&format!("skip{flag}\t{flag}\tchr1\t2\t30\t4M\t*\t0\t0\tCGTA\tIIII\n"));

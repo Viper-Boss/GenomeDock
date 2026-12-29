@@ -9,7 +9,7 @@
 //! * Downloads are restricted to the public-resources directory.
 
 use base64::Engine as _;
-use rand::RngCore;
+use rand::Rng;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
