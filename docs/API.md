@@ -243,7 +243,7 @@
 
 `POST /jobs` with `kind:"vcf_stats"` computes whole-file SN/TiTv statistics, storing `stats_json.vcf` on the input. `kind:"vcf_filter"` accepts `vcf_options`, `output_dir`, `output_name` (must end `.vcf.gz`) and `create_index` (default true). The full filtered VCF retains all samples, is verified before publication, and is registered as a new file. CSI indexing requires sorted input. Both operations use the cancellable job queue and never overwrite source or existing outputs.
 
-## Chip review (development preview)
+## Chip review (research preview)
 
 Use authenticated JSON POSTs under `/api/v1/kinship/chip`. Preview, comparison and marker requests require `research_only:true` and `minor:"none"` or `minor:"authorized"` after the required guardian review. Do not log requests or cache responses. The file must already be in an authorized local directory on the machine running GenomeDock.
 

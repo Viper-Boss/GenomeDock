@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.1.7 — 2026-12-29
+
+- 支持微基因基础版格式、23andMe 和 AncestryDNA 的原始分型表预检。可将实测位点与同参考版本的单样本 VCF、BAM、CRAM 或另一份芯片在本地比对。
+- 直接扫描 BAM / CRAM 时显示进度和预计剩余时间。双方授权后可启用加密断点，重启后复用已完成的染色体。默认不保存断点。
+- 按染色体展示可比位点及缺失、低质量等原因，支持本地导出 PDF。仅用合成样本验证，实际批次兼容性和完整 30× 数据性能待验证。研究预览，不能据此确认或排除亲子关系。
 
 - Added live chip + BAM/CRAM scan progress, an estimated time remaining, optional encrypted chromosome checkpoints and pause/resume across restarts. The results view now shows how many direct chip targets were comparable and where coverage was lost.
 
