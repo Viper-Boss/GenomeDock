@@ -243,6 +243,21 @@
 
 `POST /jobs` with `kind:"vcf_stats"` computes whole-file SN/TiTv statistics, storing `stats_json.vcf` on the input. `kind:"vcf_filter"` accepts `vcf_options`, `output_dir`, `output_name` (must end `.vcf.gz`) and `create_index` (default true). The full filtered VCF retains all samples, is verified before publication, and is registered as a new file. CSI indexing requires sorted input. Both operations use the cancellable job queue and never overwrite source or existing outputs.
 
+## Chip review (research preview)
+
+Use authenticated JSON POSTs under `/api/v1/kinship/chip`. Preview, comparison and marker requests require `research_only:true` and `minor:"none"` or `minor:"authorized"` after the required guardian review. Do not log requests or cache responses. The file must already be in an authorized local directory on the machine running GenomeDock.
+
+For BAM/CRAM, pass a fresh random UUID as `run_id` to `/compare` and keep that request open. Set `checkpoint:true` only with both participants’ permission. Repeat with a new UUID and the same reviewed inputs to resume. After service restart obtain a new preview token. A pause returns `paused:true`, `completed` and `chromosomes` only. A completed scan includes `resumed` and per-chromosome `coverage` rows with `chrom`, `targets`, `eligible`, `comparable` and `uncovered`.
+
+POST `{"action":"status","run_id":"…"}` to `/control` for `phase`, `chrom`, `checked_bytes` / `check_bytes`, `processed` / `total`, `completed` / `chromosomes`, `resumed`, `elapsed_seconds` and nullable `eta_seconds`. An unknown valid handle returns idle. Use the comparison response for completion. Other actions with a handle are `pause` during a checkpointed scan, `cancel` during a run and `discard` for a paused run. After explicit confirmation, `{"action":"purge"}` without a handle deletes all chip checkpoints on the service while idle.
+
+- `/preview` accepts `consent:true` and a `chip` object with `path`, `format` (`wegene`, `23andme`, `ancestry`), `forward:true`, `assembly` (`GRCh37` or `GRCh38`) and `measured` (true only for a verified direct-only export). Returns counts, provenance, build evidence and a process-local `token`. A preview with no eligible calls cannot be used for analysis.
+- `/compare` accepts `left` and exactly one of `right` (chip), `vcf_id` or `alignment_id`. Both sequencing modes require `reference_id` and a directly measured, registered single-sample input. Each chip object must include its preview token. Set `consent_left`, `consent_right` and `distinct` only after both samples have been authorized and their distinct provenance confirmed. The response contains source counts, incompatibilities, comparable sites and IBS0/1/2 totals overall and by autosome. No relationship label, likelihood or genotype list is returned.
+- With `alignment_id`, the service checks the indexed BAM/CRAM and reference before and after the scan. The response adds `alignment.format` (`bam` or `cram`) and `alignment.uncovered` (target positions without a caller record, included in `wgs.missing`). The denominator `wgs.records` is the number of eligible chip targets. `wgs.unpaired` counts eligible alignment calls minus comparable calls. Allow up to two hours for this request. Partial results are never returned.
+- `/markers` accepts the previewed `chip` with its token, `consent:true` and `show_genotypes:true` after separate permission. Returns sensitive calls from a fixed catalog, with unknown, unsupported and mismatched entries distinguished. Exclude this response from comparison exports.
+
+Input is read again and checked against the preview. On a changed source or service restart, repeat the preview. See [file and provenance requirements](USER_GUIDE.md#微基因与全基因组比对).
+
 ## Local frequency library and research reports
 
 Authenticated POST routes under `/api/v1`. Treat requests and responses as sensitive. Do not log bodies or cache results.

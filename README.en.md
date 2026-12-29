@@ -17,7 +17,7 @@ Open-source, privacy-first personal genome toolkit
 
 <p align="center">
   <a href="README.md">简体中文</a> · <b>English</b><br>
-  <a href="https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.6">Download v0.1.6</a> · <a href="#installation">Install</a> · <a href="docs/USER_GUIDE.md">User guide (中文)</a> · <a href="docs/media/genomedock-film.mp4">Watch the 66-second film</a>
+  <a href="https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.7">Download v0.1.7</a> · <a href="#installation">Install</a> · <a href="docs/USER_GUIDE.md">User guide (中文)</a> · <a href="docs/media/genomedock-film.mp4">Watch the 66-second film</a>
 </p>
 
 Just received your sequencing files? Use **GenomeDock** to check the delivery, find the matching reference genome and see how much of your genome the reads cover. The graphical workspace runs on your computer or NAS and leaves the original files where you put them.
@@ -40,6 +40,10 @@ Just received your sequencing files? Use **GenomeDock** to check the delivery, f
 
 [Batch verification](docs/USER_GUIDE.md#批量核对并打包) · [Archive options](docs/USER_GUIDE.md#测序归档与参考压缩) · [Check a backup on another device](docs/USER_GUIDE.md#换机或重装后用清单复查) · [Check extracted files](docs/USER_GUIDE.md#核对解包文件)
 
+> **New in v0.1.7**
+>
+> [Compare direct chip calls](docs/USER_GUIDE.md#微基因与全基因组比对) with a BAM, CRAM, VCF or second chip. Track read scans and resume with both participants’ consent. Review target coverage and export a local PDF. This research preview cannot establish or exclude parentage.
+
 > **New in v0.1.6**
 >
 > [Review coverage and local alignments](docs/USER_GUIDE.md#local-review-tools) one BED interval at a time. Preview either diagnostic export in Settings. Four [public references](docs/BT_DISTRIBUTION.md) have pinned SHA-256 digests after verification against publisher MD5 lists. HTTPS is the default. Check the [upload limits](docs/DOWNLOAD_LIMITS.md) before opting in to BitTorrent.
@@ -50,13 +54,13 @@ Just received your sequencing files? Use **GenomeDock** to check the delivery, f
 
 ## Installation
 
-Download the package for your platform and its matching `.sha256` file from the [v0.1.6 release](https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.6). **Before upgrading, let active jobs finish and close the old app or stop its service.** Run only one service per application data directory.
+Download the package for your platform and its matching `.sha256` file from the [v0.1.7 release](https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.7). **Before upgrading, let active jobs finish and close the old app or stop its service.** Run only one service per application data directory.
 
 | Platform | Package | Setup |
 | --- | --- | --- |
-| Windows 10 / 11 x64 | `GenomeDock_0.1.6_x64-setup.exe` | [Check the download](#code-signing) and run the installer. It includes samtools, BCFtools, bgzip, tabix, Minimap2 and aria2. No WSL required. |
-| fnOS x86 | `genomedock_0.1.6_x86.fpk` | Use manual installation in App Center. Create an administrator account and grant access to the data folder. |
-| fnOS ARM64 | `genomedock_0.1.6_arm.fpk` | Follow the same steps. Open the desktop shortcut or visit `http://<NAS-address>:17878`. |
+| Windows 10 / 11 x64 | `GenomeDock_0.1.7_x64-setup.exe` | [Check the download](#code-signing) and run the installer. It includes samtools, BCFtools, bgzip, tabix, Minimap2 and aria2. No WSL required. |
+| fnOS x86 | `genomedock_0.1.7_x86.fpk` | Use manual installation in App Center. Create an administrator account and grant access to the data folder. |
+| fnOS ARM64 | `genomedock_0.1.7_arm.fpk` | Follow the same steps. Open the desktop shortcut or visit `http://<NAS-address>:17878`. |
 
 <details>
 <summary><b>Build and run with Docker Compose</b></summary>
@@ -96,6 +100,12 @@ Open `http://<host>:17878` on a trusted network. Consider mounting the originals
 
 </details>
 
+### WeGene and 30× WGS comparison (research preview)
+
+Direct chip + BAM/CRAM scans show [live progress and a time estimate](docs/media/incremental/chip-progress.png). With both participants’ permission, enable local checkpoints to resume after a restart. The [coverage chart](docs/media/incremental/chip-coverage.png) shows how many direct chip targets can be compared and explains gaps such as low quality or missing records.
+
+Open **WeGene / other chips → Chip + BAM / CRAM** in the kinship workspace. Review direct calls from a WeGene Basic-style export and confirm the build and forward strand. Select another person's registered, indexed single-sample alignment and verified reference. GenomeDock calls the chip targets locally without creating a VCF. An existing WGS VCF or a second chip can also be used. Review shared sites by chromosome and export a summary PDF. Tested on synthetic samples only. These counts cannot establish or exclude parentage. [Requirements and example](docs/USER_GUIDE.md#微基因与全基因组比对)
+
 ## AI autopilot
 
 The manual workspace opens by default. Select **AI autopilot** in the top bar to switch to chat. Try this request.
@@ -122,7 +132,7 @@ For optional suggestions, [configure your own API](docs/USER_GUIDE.md#设置自�
 The Windows installer is **unsigned**. Download it from the release page. In PowerShell, run the following command in the download folder and compare the entire hash with the matching `.sha256` file. If they differ, stop and check the download.
 
 ```powershell
-Get-FileHash .\GenomeDock_0.1.6_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\GenomeDock_0.1.7_x64-setup.exe -Algorithm SHA256
 ```
 
 Windows SmartScreen may display a warning. If you trust the source and have verified the file, choose **More info → Run anyway**. The public [GitHub Actions workflow](.github/workflows/packages.yml) builds the packages from source.

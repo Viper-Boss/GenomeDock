@@ -20,6 +20,10 @@ use tokio::{
     process::{Child, ChildStdout, Command},
 };
 
+pub mod chip;
+mod chip_alignment;
+mod chip_input;
+mod chip_wgs;
 mod joint;
 mod linkage;
 mod model;
@@ -148,7 +152,7 @@ fn sample<'a>(bytes: &'a [u8], autosomes: &[&ContigDigest]) -> AppResult<&'a str
         .ok_or_else(invalid)
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct Stats {
     records: u64,
     eligible: u64,

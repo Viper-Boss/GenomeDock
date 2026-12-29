@@ -477,6 +477,47 @@ Docker 可设置 `GENOMEDOCK_USAGE_STATS=off`；关闭后不再联网签到。�
 
 **示例**　在[合成样本截图](media/incremental/profiles.png)中查找 DEMO1，定位 chr1 的 410–630 区间，再选 SNV，可以看到第 541 位的杂合记录并收藏。示例数据不随安装包分发。
 
+## 微基因与全基因组比对
+
+**大文件怎么暂停和继续**
+
+- 在「芯片 + BAM / CRAM」模式下完成下方预检和授权。若双方同意保存进度，勾选「双方授权在本机或 NAS 保存和恢复断点」。默认关闭，关闭时仍能查看进度和取消。
+- 开启断点会额外读取完整输入、索引、参考和工具。校验时显示已读字节，扫描时显示染色体和已处理候选位点。估时根据本次新增的处理量更新，刚开始、刚恢复或等待校验时可能没有数值。不同区域的读段密度和磁盘速度会影响估时。
+- 扫描中点「暂停」会保留已完成并通过校验的染色体。在当前页继续，或重启后重新选择相同文件、参考和选项，重新授权、预检、启用断点并开始比对。匹配后自动复用，未完成的一条从头扫描。第一条还没完成时没有进度可以复用。只有全程成功才会生成报告。
+- 完成或主动取消会删除本次已关联的断点。退出、出错、超时或在匹配前取消可能留下旧断点。可单独删除当前暂停的断点。「清理全部断点」影响这台服务上的所有芯片比对断点，共用 NAS 时先确认。
+
+**怎么读图**　候选位点可比率 = 双方可比数 ÷ 芯片 A 实测候选数。例图中 5 个候选位点有 3 个可比，1 个质量不足，1 个没有记录，所以是 60%。该比例只反映可用数据的多少，不能解释为基因相似度或亲缘概率。BAM / CRAM 还可逐条染色体查看统计。
+
+[大样本扫描进度](media/incremental/chip-progress.png) · [小样本可比率](media/incremental/chip-coverage.png)（两组合成样本）
+
+**准备文件与开始比对**
+
+[选择文件与授权](media/incremental/chip-source.png) · [查看汇总](media/incremental/chip-report.png)（截图使用合成数据和模拟 WGS 响应）
+
+v0.1.7 研究预览。两份样本必须来自不同的人，并分别取得知情同意。涉及未成年人时须有合法监护授权并保护其隐私和权益。不能根据结果确认、排除亲子关系或计算亲子概率，正式鉴定请联系有资质的机构。
+
+1. 在「亲子比对 → 微基因 / 其他芯片」选择「芯片 + BAM / CRAM」或「芯片 + 全基因组 VCF」。A 选择微基因基础版的原始分型文件。先查检测方对这份导出的说明，确认是 GRCh37 或 GRCh38、参考正链、坐标从 1 开始。没有文件头版本时，页面会注明版本由你指定。版本不明请先向检测方核实，不要改标签。
+2. 没有逐行来源时，只在检测方确认全文件均为实测时勾选「仅含实测」。不能确认也可以预检。含推算标记但无法分离的文件会被拦下。不要拿扩展数据、解读报告、截图或改过表头的文件替代原始数据。参见微基因社区的[历史文件头](https://www.wegene.com/question/1145)和[核心与扩展数据说明](https://www.wegene.com/question/7439)。当前基础版的不同批次尚未用真实样本验证。
+3. 确认授权并预检。核对实测、缺失、重复、推算及来源不明的数量。同坐标重复记录全部排除。另有特征查看授权时，可单独展开 A 的部分分型和文献来源。未覆盖、无法表示的插缺或未通过筛选均不能用于推断个人特征。
+4. 在「基因组文件」登记 B 的单样本文件，在「参考基因组」导入同版本已验证 FASTA 并备好 `.fai`。BAM / CRAM 需要坐标排序、唯一且有效的配套索引，以及读组 ID、统一的样本名 SM 和逐条序列名称、长度、M5。若 CRAM 头包含 UR，须与所选本地参考路径相同。请向检测方核实缺失的参考信息，不要改标签或伪造校验值。若选已有 VCF，需未经填充、排序且有索引的单样本 BGZF `.vcf.gz`，含 GT、整数型 GQ 和 DP 以及与参考对应的常染色体长度与 md5 或 M5。若另一人也是芯片用户，切换到「芯片 + 芯片」后分别预检。
+5. 确认 B 的授权和来源后开始。BAM / CRAM 模式仅在 A 的候选位置调用本地 bcftools 做分型，保留有充分证据的纯参考型，不输出中间 VCF。30× 是平均测序深度，未覆盖、质量不符或不确定均保留为未知。此模式要求 MAPQ 和 BQ 至少 20、DP 为 10–250、所报分型的 PL 最优且与次优相差至少 20，非参考型另需 GQ 至少 20。已有 VCF 模式要求 PASS、二倍体、GQ ≥ 20、DP ≥ 10。仅记录变异的 VCF 会偏向变异位点。两种方式都会核对参与比较的参考序列和 REF。
+6. 查看常染色体单碱基位点的统计。IBS0、IBS1、IBS2 分别表示两份分型共享 0、1、2 个等位基因，不能折算成亲子概率。若全相同，优先检查是否重复选样。PDF 只含汇总，保存后请妥善保管。切换文件或撤销授权后需要重新确认相关输入。BAM / CRAM 模式逐条染色体扫描，耗时取决于文件和磁盘，服务端上限 2 小时，其他芯片操作 10 分钟。可停止等待，失败或超时不返回部分报告。
+
+[直接选择 CRAM](media/incremental/cram-input.png) · [比对报告](media/incremental/cram-report.png)（公开 GRCh38 chr21 参考和合成样本，真实本地服务）
+
+**Aligned reads.** Select **Chip + BAM / CRAM** to call eligible chip positions locally. Use coordinate-sorted, indexed alignments with a single sample across read groups, matching reference sequence names, lengths and M5 values, and a verified indexed local FASTA. A CRAM reference URI, if present, must match that FASTA path. Both mapping and base qualities must be at least 20. Accepted calls require DP 10–250 and a PL margin of at least 20 for the called genotype. Non-reference calls additionally require GQ ≥ 20. Uncovered sites are unknown. The service times out after two hours.
+
+合成输入示例，列间为制表符。支持 UTF-8 的 `.txt`、`.tsv`、对应 gzip 或只含一个根目录文本文件的普通未加密 ZIP。压缩前后均不超过 160 MiB，最多 150 万行。23andMe 同样使用四列，AncestryDNA 将最后一列拆成 `allele1` 和 `allele2`。可选末列 `source`、`imputed` 或 `is_imputed` 用于筛选逐行来源。
+
+```tsv
+# GRCh37 plus strand
+# rsid	chromosome	position	genotype
+rs1	1	101	AC
+rs2	2	202	--
+```
+
+**Other inputs.** Use a verified forward-strand, one-based raw genotype table. Confirm the assembly and direct-call provenance separately. Mixed exports need per-row labels. B can also be a second chip or a sorted, indexed single-sample BGZF VCF with PASS diploid calls, GQ ≥ 20, DP ≥ 10 and matching contig lengths and sequence digests. Variant-only VCFs bias the observed overlap. Confirm independent consent and any required guardian authorization. The optional marker view requires separate permission. Neither the shared-allele counts nor the local PDF establish or exclude parentage.
+
 ## 亲子比对与本地 PDF
 
 本功能用于查看已获授权样本的位点共享和遗传一致性。不能确认或排除生物学亲子关系，不出具司法鉴定意见。不要秘密采样。涉及未成年人时，须具备合法授权，尊重其意愿、隐私与最佳利益。身份或授权存疑请停止。需要正式结论应联系有资质的鉴定机构。

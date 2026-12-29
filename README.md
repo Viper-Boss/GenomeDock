@@ -19,7 +19,7 @@
 
 <p align="center">
   <b>简体中文</b> · <a href="README.en.md">English</a><br>
-  <a href="https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.6">下载 v0.1.6</a> · <a href="#下载安装">安装指南</a> · <a href="docs/USER_GUIDE.md">用户手册</a> · <a href="docs/media/genomedock-film.mp4">观看 66 秒短片</a>
+  <a href="https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.7">下载 v0.1.7</a> · <a href="#下载安装">安装指南</a> · <a href="docs/USER_GUIDE.md">用户手册</a> · <a href="docs/media/genomedock-film.mp4">观看 66 秒短片</a>
 </p>
 
 拿到测序机构交付的一大批文件，先做哪一步？用 **GenomeDock** 在电脑或 NAS 上核对文件、找到对应的参考基因组，再看实际覆盖度和感兴趣的区间。日常操作都可以在图形界面完成，原件留在你指定的位置。
@@ -42,6 +42,10 @@
 
 [批量核对并打包](docs/USER_GUIDE.md#批量核对并打包) · [归档与参考压缩](docs/USER_GUIDE.md#测序归档与参考压缩) · [换机复查](docs/USER_GUIDE.md#换机或重装后用清单复查) · [核对解包文件](docs/USER_GUIDE.md#核对解包文件)
 
+> **v0.1.7 更新亮点**
+>
+> [芯片与全基因组比对](docs/USER_GUIDE.md#微基因与全基因组比对)支持微基因等格式的实测数据，可直接对照 BAM、CRAM、VCF 或另一份芯片。读段扫描时可查看进度，双方授权后可保存断点。结果页显示候选位点可比率，支持本地导出 PDF。仅供研究，无法确认或排除亲子关系。
+
 > **v0.1.6 更新亮点**
 >
 > [质控与区间复查](docs/USER_GUIDE.md#质控区间标记与诊断包)支持从覆盖盲区 BED 逐段查看本地比对。系统设置中可预览并保存两档诊断包。4 份[公开参考](docs/BT_DISTRIBUTION.md)经发布方 MD5 复核后固定了 SHA-256，默认走 HTTPS。选择 BT 前请先看[上传额度与隐私边界](docs/DOWNLOAD_LIMITS.md)。
@@ -52,13 +56,13 @@
 
 ## 下载安装
 
-在 [v0.1.6 发布页](https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.6) 下载对应安装包和同名 `.sha256` 文件。**升级前请等任务完成，退出旧程序或停止服务。** 同一个应用数据目录只运行一个服务。
+在 [v0.1.7 发布页](https://github.com/Viper-Boss/GenomeDock/releases/tag/v0.1.7) 下载对应安装包和同名 `.sha256` 文件。**升级前请等任务完成，退出旧程序或停止服务。** 同一个应用数据目录只运行一个服务。
 
 | 平台 | 下载文件 | 使用方法 |
 | --- | --- | --- |
-| Windows 10 / 11 x64 | `GenomeDock_0.1.6_x64-setup.exe` | [核对校验值](#code-signing)后安装。已内置 samtools、BCFtools、bgzip、tabix、Minimap2 和 aria2，无需 WSL。 |
-| 飞牛 fnOS x86 | `genomedock_0.1.6_x86.fpk` | 在「应用中心 → 手动安装」上传，设置管理员账号并授权数据目录。 |
-| 飞牛 fnOS ARM64 | `genomedock_0.1.6_arm.fpk` | 安装步骤同上。通过桌面图标或 `http://<NAS地址>:17878` 访问。 |
+| Windows 10 / 11 x64 | `GenomeDock_0.1.7_x64-setup.exe` | [核对校验值](#code-signing)后安装。已内置 samtools、BCFtools、bgzip、tabix、Minimap2 和 aria2，无需 WSL。 |
+| 飞牛 fnOS x86 | `genomedock_0.1.7_x86.fpk` | 在「应用中心 → 手动安装」上传，设置管理员账号并授权数据目录。 |
+| 飞牛 fnOS ARM64 | `genomedock_0.1.7_arm.fpk` | 安装步骤同上。通过桌面图标或 `http://<NAS地址>:17878` 访问。 |
 
 <details>
 <summary><b>Docker 从源码部署</b></summary>
@@ -97,6 +101,12 @@ docker compose -f packaging/docker/compose.yaml up -d --build
 - **研究方法** · [亲权指数与频率库](docs/USER_GUIDE.md#亲权指数与频率库) · [分相与零计数](docs/PHASED.md) · [多基因评分](docs/POLYGENIC.md) · [身高校准](docs/HEIGHT_PGS.md) · [眼色校准](docs/IRIS_CN.md)
 
 </details>
+
+### 微基因与 30× 全基因组比对（研究预览）
+
+芯片与 BAM / CRAM 直接比对时，可查看[扫描进度和预计剩余时间](docs/media/incremental/chip-progress.png)。双方授权保存断点后，重启也能接着已完成的染色体继续。结果页的[候选位点可比率](docs/media/incremental/chip-coverage.png)展示双方能比较多少位点，以及哪些位点因质量不足或没有记录而被排除。
+
+打开「亲子比对 → 微基因 / 其他芯片 → 芯片 + BAM / CRAM」。预检微基因基础版原始分型表，核对参考版本、正链和实测来源，选择另一人的已登记单样本比对文件和已验证参考。无需先生成 VCF。也可改用已有 VCF 或第二份芯片。按染色体查看共有位点、核对过滤原因，在本地导出汇总 PDF。合成样本已验证，不能据此确认或排除亲子关系。[文件要求与示例](docs/USER_GUIDE.md#微基因与全基因组比对)
 
 ## AI 接管模式
 
@@ -138,10 +148,10 @@ specifically requested by the user or the person installing or operating it — 
 usage statistics described in the [privacy policy](docs/PRIVACY.md), which are shown during installation
 and can be turned off there or at any time in Settings. 见 [隐私政策](docs/PRIVACY.md)。
 
-以 v0.1.6 为例，在下载目录打开 PowerShell，执行以下命令。请将完整结果与同名 `.sha256` 文件比较。若不一致，请停止安装。
+以 v0.1.7 为例，在下载目录打开 PowerShell，执行以下命令。请将完整结果与同名 `.sha256` 文件比较。若不一致，请停止安装。
 
 ```powershell
-Get-FileHash .\GenomeDock_0.1.6_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\GenomeDock_0.1.7_x64-setup.exe -Algorithm SHA256
 ```
 
 ## 从源码构建

@@ -1,6 +1,6 @@
 # GenomeDock 交接文档 / Handoff
 
-> 更新于 2026-12-29。本文对应版本 **v0.1.6**，发布状态以 [GitHub Releases](https://github.com/Viper-Boss/GenomeDock/releases) 为准。
+> 更新于 2026-12-29。本文对应版本 **v0.1.7**，发布状态以 [GitHub Releases](https://github.com/Viper-Boss/GenomeDock/releases) 为准。
 > 接手的人（或 AI 助手）请先完整读完本文，再读 [README](../README.md)、[SPEC](SPEC.md)、[SECURITY](SECURITY.md)。
 
 ---
@@ -17,6 +17,10 @@
 - **状态**：#24、#26、#27、#28、#29、#30、#31 至 #41 已合并。0.1.4 包含实验预览功能，包括 GENCODE 推荐版、基因详情与个人变异汇总、染色体概览。升级 GENCODE 前核对 EMBL-EBI 清单、文件大小、SHA-256 和完整 GTF 导入，见验证矩阵。分段恢复、资源预算和比对前后报告仍为实验预览。可用 cargo test -p genome-service --test realign -- --nocapture 在已配齐工具的环境检查取消、服务重启和损坏分段重算。重新比对测试还需 Minimap2 2.31-r1302，可设置 GENOMEDOCK_MINIMAP2。设置 GD_TEST_ENSEMBL 指向包含两个原始 Ensembl .chain.gz 的目录会额外校验真实映射，否则使用合成映射。VCF 归一化和参考版本转换为实验预览。执行真实迁移集成测试时将 GD_TEST_PICARD 指向与清单 SHA-256 一致的 Picard 3.5.0 JAR，提供 Java 17+、samtools 和 BCFtools 1.19+。CI 强制执行。后续增量详见 [验证矩阵](INCREMENTAL.md)，发布前需复核安装版和 NAS。
 
 ---
+
+### v0.1.7 芯片与测序数据比对
+
+使用[操作指南](USER_GUIDE.md#微基因与全基因组比对)和[合成验证记录](INCREMENTAL.md)复测。芯片比对限双方授权的本地研究，禁止输出亲子判定。断点默认关闭，更改过滤规则、工具调用或存储格式时须更新断点绑定版本。完整 30× 实际吞吐、不同批次的导出和真机兼容性仍待核实。
 
 ### v0.1.6 文件库与本地复查
 
