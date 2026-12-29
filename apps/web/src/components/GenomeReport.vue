@@ -4,6 +4,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChartColumn, Download, Search } from 'lucide-vue-next'
 import ChromosomeMap from './ChromosomeMap.vue'
+import ObservedDepth from './ObservedDepth.vue'
 import type { Job, FileRecord } from '../api/types'
 import { bins as labels, report, html } from './qcExport'
 import { summarize, type Coverage } from './genomeSummary'
@@ -132,25 +133,7 @@ function saveFile(blob: Blob, format: string) {
       @open="(chr, bounds) => $emit('browse', chr, bounds)"
     />
     <div class="split">
-      <section>
-        <h3>{{ l('已观测位点的深度分布', 'Depth at observed positions') }}</h3>
-        <template v-if="summary.histogram">
-          <div class="bar" v-for="(v, i) in summary.histogram" :key="i">
-            <span>{{ labels[i] }}×</span>
-            <div class="rail"><div :style="{ width: (v * 100) / Math.max(...summary.histogram, 1) + '%' }" /></div>
-            <b>{{ num(v) }}</b>
-          </div>
-        </template>
-        <p v-else class="muted small">{{ l('没有可用的深度分布', 'No depth distribution available') }}</p>
-        <p class="muted small">
-          {{
-            l(
-              '单位为碱基数，来自 samtools stats。未覆盖位置不计入分布。',
-              'Bases from samtools stats. Uncovered positions are excluded.',
-            )
-          }}
-        </p>
-      </section>
+      <ObservedDepth :histogram="summary.histogram" />
       <section>
         <div class="row wrap">
           <h3>{{ l('染色体覆盖', 'Sequence coverage') }}</h3>
@@ -169,6 +152,7 @@ function saveFile(blob: Blob, format: string) {
             type="button"
             v-for="r in rows"
             :key="r.name"
+            :disabled="!file"
             @click="$emit('browse', r.name)"
             :title="r.name + ' · ' + l('浏览区间', 'Explore region')"
           >
@@ -189,7 +173,7 @@ function saveFile(blob: Blob, format: string) {
       </section>
     </div>
     <small class="muted"
-      >samtools {{ summary.samtools }} ·
+      >samtools {{ summary.samtools ?? '—' }} ·
       {{
         l(
           '各工具过滤规则有差异。结构检查不保证文件完整，平均深度不代表每个位点都可靠。',
@@ -236,15 +220,12 @@ h3 {
   font-size: 14px;
   margin: 8px 0;
 }
-.bar {
+button.bar {
   display: grid;
-  grid-template-columns: 55px minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
   font-size: 13px;
   padding: 6px 0;
-}
-button.bar {
   width: 100%;
   border: 0;
   background: none;
@@ -258,9 +239,10 @@ button.bar {
   text-align: left;
   white-space: nowrap;
 }
-button.bar:hover {
+button.bar:hover:not(:disabled) {
   color: var(--primary);
 }
+button.bar:disabled { cursor: default; }
 .scroll {
   max-height: 235px;
   overflow: auto;
@@ -273,11 +255,8 @@ button.bar:hover {
 }
 .rail div {
   height: 100%;
-  background: var(--primary);
-  border-radius: 6px;
-}
-button .rail div {
   background: #16aa91;
+  border-radius: 6px;
 }
 input.input {
   width: 90px;
@@ -299,8 +278,9 @@ input.input {
   .kpis > div {
     padding: 9px;
   }
-  .bar {
+  button.bar {
     gap: 6px;
+    grid-template-columns: minmax(36px, 1fr) minmax(10px, 1fr) auto auto;
   }
 }
 </style>

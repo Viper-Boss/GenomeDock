@@ -3,6 +3,8 @@
 import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import GenomeRing from './GenomeRing.vue'
+import RegionDepth from './RegionDepth.vue'
+import { regionScan, type RegionScan } from './qcCharts'
 import { ringLimit } from './GenomeRing'
 import type { Coverage } from './genomeSummary'
 import type { FileRecord } from '../api/types'
@@ -22,7 +24,7 @@ const all = ref(false),
   busy = ref(false),
   error = ref('')
 const density = ref<Record<string, number>>()
-const tiles = ref<{ start: number; end: number; depth: number; uncovered: number }[]>()
+const scan = ref<RegionScan>()
 const rows = computed(() => {
   const main = props.rows.filter((x) => /^(chr)?([1-9]|1[0-9]|2[0-2]|X|Y|M|MT)$/.test(x.name))
   return all.value || !main.length ? props.rows : main
@@ -78,7 +80,7 @@ let ticket = 0
 function clear() {
   ticket++
   error.value = ''
-  tiles.value = undefined
+  scan.value = undefined
   busy.value = false
 }
 watch(
@@ -113,6 +115,10 @@ watch(
 )
 async function request(mode: 'density' | 'tiles') {
   if (!ready.value || busy.value || !active.value) return
+  if (mode === 'tiles') {
+    if (!Number.isSafeInteger(start.value) || start.value < 1 || start.value > active.value.end) return
+    scan.value = undefined
+  }
   const n = ++ticket
   busy.value = true
   error.value = ''
@@ -128,12 +134,15 @@ async function request(mode: 'density' | 'tiles') {
         metric.value = 'density'
       }
     } else {
-      const data = await api.post<NonNullable<typeof tiles.value>>('/api/v1/genes/tiles', {
+      const data = await api.post<unknown>('/api/v1/genes/tiles', {
         ...payload,
         chr: active.value.name,
         start: start.value,
       })
-      if (n === ticket) tiles.value = data
+      if (n !== ticket) return
+      const result = regionScan(data, start.value, active.value.end)
+      if (result) scan.value = result
+      else error.value = l('区间范围或数据不完整，请核对文件并重新扫描。', 'Incomplete or inconsistent windows. Check the file and scan again.')
     }
   } catch (e) {
     if (n === ticket) error.value = errorText(e, locale.value)
@@ -267,25 +276,30 @@ async function request(mode: 'density' | 'tiles') {
         }}</small>
         <small class="muted">{{
           l(
-            '每次从起点扫描最多 1 Mb，每格最多 20 kb。橙色为低于自设平均深度的区间，点击可浏览。',
-            'Scan up to 1 Mb in windows of up to 20 kb. Orange marks mean depth below your threshold. Select a window to browse.',
+            '按需重读当前文件，最多 1 Mb，每窗最多 20 kb。橙色标记平均深度低于自设值的窗口。选择后可浏览。',
+            'Read up to 1 Mb of the current file in windows of up to 20 kb. Orange marks mean depth below your threshold. Select a window to browse.',
           )
         }}</small>
         <small v-if="!Number.isFinite(threshold) || threshold < 0 || threshold > 10000" role="alert">{{
           l('请输入 0–10,000 之间的深度。', 'Enter depth between 0 and 10,000.')
         }}</small>
-        <div v-if="tiles" class="tiles">
-          <button
-            v-for="t in tiles"
-            :key="t.start"
-            @click="emit('open', active.name, [t.start, t.end])"
-            :class="{ low: t.depth < threshold && threshold <= 10000 }"
-          >
-            <b>{{ format(t.depth) }}×</b><span>{{ t.start }}–{{ t.end }}</span>
-            <span>{{ l('未覆盖', 'Uncovered') }} {{ format(t.uncovered) }} bp</span>
-          </button>
-        </div>
-        <div class="row wrap" v-if="tiles">
+        <RegionDepth v-if="scan" :scan="scan" :threshold="threshold" :sequence="active.name"
+          @open="(range) => emit('open', active.name, range)" />
+        <details v-if="scan">
+          <summary class="small">{{ l('每个窗口的数值', 'All window values') }} · {{ scan.windows.length }}</summary>
+          <div class="tiles">
+            <button
+              v-for="t in scan.windows"
+              :key="t.start"
+              @click="emit('open', active.name, [t.start, t.end])"
+              :class="{ low: Number.isFinite(threshold) && t.depth < threshold && threshold <= 10000 }"
+            >
+              <b>{{ format(t.depth) }}×</b><span>{{ t.start }}–{{ t.end }}</span>
+              <span>{{ l('未覆盖', 'Uncovered') }} {{ format(t.uncovered) }} bp</span>
+            </button>
+          </div>
+        </details>
+        <div class="row wrap" v-if="scan">
           <button class="btn sm" :disabled="start <= 1" @click="start = Math.max(1, start - 1000000)">
             {{ l('上一段', 'Previous') }}
           </button>
@@ -372,6 +386,8 @@ select {
   gap: 10px;
   overflow-wrap: anywhere;
 }
+.region > * { min-width: 0; }
+summary { cursor: pointer; padding-block: 6px; }
 input.input {
   width: 130px;
   height: 32px;

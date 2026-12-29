@@ -8,6 +8,8 @@ import { api, errorText } from '../api/client'
 import GeneDetail from './GeneDetail.vue'
 import GeneSearch from './GeneSearch.vue'
 import ClinvarEvidence from './ClinvarEvidence.vue'
+import LocalMarks from './LocalMarks.vue'
+import { locus, markerTrack, sequenceLimits, validRegion, windowSize, type Mark, type Locus } from './browserMarks'
 import library from 'igv/dist/igv.min.js?url'
 import bootstrap from './igvFrame.js?url&no-inline'
 const props = defineProps<{
@@ -22,6 +24,7 @@ const props = defineProps<{
 const { locale } = useI18n()
 const l = (a: string, b: string) => (locale.value === 'en' ? b : a)
 const choices = computed(() => props.file.header?.sequences ?? [])
+const limits = computed(() => sequenceLimits(choices.value))
 const chromosome = ref(props.initial || choices.value[0]?.name || '')
 const length = computed(() => choices.value.find((r) => r.name === chromosome.value)?.length ?? 0)
 const start = ref(1),
@@ -60,16 +63,13 @@ const slice = ref<Slice | null>(null)
 const busy = ref(false),
   error = ref(''),
   painted = ref(false)
-const ok = computed(
-  () =>
-    !!props.reference &&
-    Number.isInteger(start.value) &&
-    Number.isInteger(end.value) &&
-    start.value > 0 &&
-    end.value >= start.value &&
-    end.value <= length.value &&
-    end.value - start.value < 20000,
-)
+const region = computed(() => ({ chrom: chromosome.value, start: start.value, end: end.value }))
+const ok = computed(() => !!props.reference && validRegion(region.value, limits.value) &&
+  end.value - start.value < windowSize)
+const marks = ref<Mark[]>([])
+const session = ref(0)
+const track = computed(() => slice.value ? markerTrack(marks.value, region.value) : [])
+const trackKey = computed(() => JSON.stringify(track.value))
 // Only two local build assets may execute. The frame cannot access the parent,
 // local storage, external services, forms, popups or navigation of the app.
 const doc =
@@ -109,7 +109,32 @@ async function jump(h: { chr: string; lo: number; hi: number; strand: string }) 
   end.value = Math.min(seq.length, h.hi + margin, start.value + 19999)
   await load()
 }
-watch([chromosome, start, end, vcf, geneIndex, () => props.reference], reset, { flush: 'sync' })
+watch([chromosome, start, end, vcf, geneIndex], reset, { flush: 'sync' })
+watch([() => props.file.id, () => props.file.mtime, () => props.file.created_at, () => props.reference, limits], () => {
+  reset()
+  marks.value = []
+  session.value++
+  selectedGene.value = undefined
+}, { flush: 'sync' })
+function viewMark(r: Locus) {
+  if (busy.value || !props.reference || !validRegion(r, limits.value) || r.end - r.start >= windowSize) return
+  selectedGene.value = undefined
+  chromosome.value = r.chrom
+  start.value = r.start
+  end.value = r.end
+  void load()
+}
+// Repaint the sandbox from the existing snapshot only. No new region read
+// or private labels are needed to change the local overlay.
+function prepareFrame() {
+  clearTimeout(timer)
+  painted.value = false
+  busy.value = true
+  timer = window.setTimeout(fail, 15000)
+}
+watch(trackKey, () => {
+  if (slice.value) prepareFrame()
+}, { flush: 'sync' })
 function fail() {
   reset()
   error.value = l('轨道渲染失败，请缩小范围重试。', 'Track rendering failed. Try a smaller interval.')
@@ -118,7 +143,7 @@ function receive(e: MessageEvent) {
   if (e.origin !== 'null' || !frame.value || e.source !== frame.value.contentWindow || !slice.value) return
   if (e.data === 'gd:ready')
     frame.value.contentWindow?.postMessage(
-      { type: 'gd:window', ...JSON.parse(JSON.stringify(slice.value)), en: locale.value === 'en' },
+      { ...JSON.parse(JSON.stringify(slice.value)), type: 'gd:window', marks: track.value, en: locale.value === 'en' },
       '*',
     )
   if (e.data === 'gd:painted') {
@@ -146,7 +171,8 @@ onUnmounted(() => {
   reset()
 })
 async function load() {
-  if (!ok.value) return
+  if (!ok.value || busy.value) return
+  firstLoad = false
   reset()
   const ticket = gen
   busy.value = true
@@ -160,7 +186,8 @@ async function load() {
       vcf_id: vcf.value || null,
     })
     if (ticket !== gen) return
-    timer = window.setTimeout(fail, 15000)
+    if (result?.locus !== locus(region.value)) return fail()
+    prepareFrame()
     slice.value = result
   } catch (e) {
     if (ticket === gen) {
@@ -200,6 +227,8 @@ async function shift(mult: number, pan = 0) {
       @close="selectedGene = undefined"
       @locate="locate"
     />
+    <LocalMarks v-if="reference" :key="session" v-model="marks" :limits="limits"
+      :current="painted ? region : undefined" :busy="busy" @browse="viewMark" />
     <div class="fields">
       <label
         >{{ l('染色体', 'Sequence')
@@ -261,14 +290,20 @@ async function shift(mult: number, pan = 0) {
     </div>
     <iframe
       v-if="slice"
+      :key="trackKey"
       ref="frame"
       inert
       sandbox="allow-scripts"
-      :style="{ height: slice.genes ? '494px' : '380px' }"
+      :style="{ height: ((slice.genes ? 494 : 380) + (track.length ? 74 : 0)) + 'px' }"
       title="IGV.js"
       :srcdoc="doc"
       referrerpolicy="no-referrer"
     />
+    <div v-if="painted && marks.length" class="small muted" role="status" data-test="mark-summary">
+      {{ l('本窗相交标记', 'Overlapping marks') }} · {{ track.length }} / {{ marks.length }}
+      <span v-for="m in track" :key="m.name" class="tag">{{ m.name }}</span>
+      {{ l('只显示窗口内部分，轨道重叠时可从上方列表选取。', 'Clipped to this window. Use the list above to select overlapping marks.') }}
+    </div>
     <div v-if="painted && slice?.genes" class="small stack">
       <details>
         <summary>{{ l('转录本与外显子', 'Transcripts and exons') }} · {{ slice.genes.features.length }}</summary>
