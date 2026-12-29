@@ -26,6 +26,16 @@ import { dateTime, elapsed } from '../utils/format'
 
 const { t, locale } = useI18n()
 const en = computed(() => locale.value === 'en')
+function stageName(stage: string) {
+  const key = stage.replace(/^stage:/, '')
+  switch (key) {
+    case 'input_quickcheck': return en.value ? 'Checking input header and end marker' : '检查原件文件头和结尾标记'
+    case 'verify_input_reads': return en.value ? 'Reading original records · 1/2' : '核对原件读段 · 1/2'
+    case 'verify_output_reads': return en.value ? 'Comparing converted records · 2/2' : '比对转换结果 · 2/2'
+    case 'publishing': return en.value ? 'Saving verified output' : '保存已核验的结果'
+    default: return key
+  }
+}
 const router = useRouter()
 const route = useRoute()
 const app = useApp()
@@ -227,7 +237,7 @@ async function retry() {
                     <strong class="ellipsis">{{ taskName(j, en) }}</strong>
                     <span class="small muted num">{{ dateTime(j.created_at, locale) }}</span>
                     <span v-if="isArchive(j) || isFileCheck(j)" class="short-id mono">#{{ j.id.slice(0, 8) }}</span>
-                    <span v-else-if="j.stage" class="small faint ellipsis">{{ j.stage }}</span>
+                    <span v-else-if="j.stage" class="small faint ellipsis">{{ stageName(j.stage) }}</span>
                   </button>
                 </td>
                 <td><JobProgress :job="j" /></td>
@@ -340,6 +350,11 @@ async function retry() {
             <ArchiveCheckResult v-else :job="job" />
           </template>
           <ReadPackResult v-if="job.state==='completed' && (job.kind==='reads_zip' || job.kind==='reads_cram' || job.kind==='instrument_zip') && job.result" :key="job.id" :job="job" />
+          <div v-if="job.state === 'completed' && Number.isSafeInteger(job.result?.verified_records)" class="notice small">
+            <ShieldCheck :size="16" aria-hidden="true" />
+            {{ en ? 'Verified alignment records' : '已核对的读段记录' }} · {{ job.result?.verified_records.toLocaleString(locale) }}
+            <div class="muted">{{ en ? 'Read counts, order and all 11 required fields match. Optional tags were not compared.' : '读段数、顺序和 11 个必填字段一致，未比较可选标签。' }}</div>
+          </div>
           <div v-if="job.result?.checkpoint" class="small muted">{{ locale === 'en' ? 'Verified segments reused' : '已复用校验通过的分段' }} {{ job.result.checkpoint.reused }} / {{ job.result.checkpoint.total }}</div>
           <div v-if="job.kind==='clinvar_update' && job.result" class="notice stack small">
             <b>{{ job.result.assembly }} · {{ job.result.date }} · {{ job.result.records.toLocaleString() }}</b>
@@ -397,7 +412,7 @@ async function retry() {
             }}
           </div>
           <ol class="tl">
-            <li v-for="e in timeline" :key="e.id"><span class="faint small num">{{ dateTime(e.time, locale) }}</span> <span>{{ e.new_state ? t('jobs.state.' + e.new_state) : e.message_code.replace('stage:', '▸ ') }}</span></li>
+            <li v-for="e in timeline" :key="e.id"><span class="faint small num">{{ dateTime(e.time, locale) }}</span> <span>{{ e.new_state ? t('jobs.state.' + e.new_state) : (e.message_code.startsWith('stage:') ? '▸ ' + stageName(e.message_code) : e.message_code) }}</span></li>
           </ol>
           <div class="field"><label>{{ t('jobs.copyDiag') }}</label><CopyText :text="diag" mono /></div>
         </div>

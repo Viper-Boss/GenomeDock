@@ -227,6 +227,48 @@ async fn cram_workflow_end_to_end() {
     assert!(bam.exists());
     assert!(data.join("WGS_30x_sample.bam.bai").exists());
     assert!(done.command_summary.unwrap().contains("samtools view"));
+    assert_eq!(done.result.unwrap()["verified_records"], 1201);
+    // Drop a complete BGZF data block and the EOF block. A decoder can
+    // still exit successfully on this prefix and write a valid short file.
+    let full = std::fs::read(&bam).unwrap();
+    let mut starts = vec![];
+    let mut pos = 0;
+    while pos < full.len() {
+        starts.push(pos);
+        pos += 1 + u16::from_le_bytes([full[pos + 16], full[pos + 17]]) as usize;
+    }
+    assert_eq!(pos, full.len());
+    assert!(starts.len() >= 4);
+    let cut = data.join("cut.bam");
+    let prefix = &full[..starts[starts.len() - 2]];
+    std::fs::write(&cut, prefix).unwrap();
+    let broken = files::register(&app, &cut.to_string_lossy(), true).await.unwrap();
+    for (kind, name) in [
+        (JobKind::BamToCram, "cut.cram"),
+        (JobKind::BamToSam, "cut.sam"),
+        (JobKind::ToFastq, "cut.fastq.gz"),
+    ] {
+        let task = jobs::create(
+            &app,
+            CreateJobRequest {
+                kind,
+                file_id: Some(broken.id.clone()),
+                output_name: Some(name.into()),
+                reference_id: Some(good_ref.id.clone()),
+                quickcheck_after: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let failed = wait_job(&app, &task.id).await;
+        assert_eq!(failed.state, JobState::Failed, "{failed:?}");
+        assert_eq!(failed.error_code.as_deref(), Some("CHECKSUM_FAILED"));
+        assert!(!data.join(name).exists());
+        assert!(!data.join("cut.cram.crai").exists());
+        assert!(!data.join("cut_R1.fastq.gz").exists());
+        assert_eq!(std::fs::read(&cut).unwrap(), prefix);
+    }
     // no leftover temporary files, source untouched
     let leftovers: Vec<_> = std::fs::read_dir(&data)
         .unwrap()
@@ -266,6 +308,30 @@ async fn cram_workflow_end_to_end() {
         .into_iter()
         .find(|x| x.display_name == "WGS_30x_sample.bam")
         .expect("output registered");
+    // Exercise the non-checkpoint SAM paths and verify the job view does not
+    // include the local file identity used by the worker.
+    for (path, kind, name) in [
+        (bam.clone(), JobKind::BamToSam, "roundtrip.sam"),
+        (data.join("roundtrip.sam"), JobKind::SamToBam, "restored.bam"),
+    ] {
+        let original = files::register(&app, &path.to_string_lossy(), true).await.unwrap();
+        let mut task = jobs::create(
+            &app,
+            CreateJobRequest {
+                kind,
+                file_id: Some(original.id),
+                output_name: Some(name.into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        jobs::public_job(&mut task);
+        assert!(task.params.get("source_version").is_none());
+        let done = wait_job(&app, &task.id).await;
+        assert_eq!(done.state, JobState::Completed, "{:?}", done.error_message);
+        assert_eq!(done.result.unwrap()["verified_records"], 1201);
+    }
     // Simulate a failed publish, then resume and repair just one corrupted part.
     for (source, kind, name, index) in [
         (&f, JobKind::CramToBam, "segments.bam", "segments.bam.bai"),
@@ -484,9 +550,27 @@ async fn installer_optout_marker() {
     };
     let start = |cfg: AppConfig| async move { App::start(cfg).await.unwrap() };
 
-    // no marker: on by default
+    // An absent installation marker is not consent. Refresh and discovery
+    // must leave the initial decision and network state untouched.
     let app = start(cfg.clone()).await;
-    assert_eq!(usage::status(&app).await.unwrap().enabled, Some(true));
+    for status in [
+        usage::status(&app).await.unwrap(),
+        usage::refresh(&app).await.unwrap(),
+        usage::discover(&app, true).await.unwrap(),
+    ] {
+        assert!(!status.decided);
+        assert_eq!(status.enabled, Some(false));
+        assert!(status.next_sign_at.is_none() && status.last_signed_at.is_none());
+        assert!(status.counts.is_none() && status.rpc_node.is_none());
+    }
+    usage::set_enabled(&app, false).await.unwrap();
+    app.stop().await;
+    drop(app);
+    let app = start(cfg.clone()).await;
+    let declined = usage::status(&app).await.unwrap();
+    assert!(declined.decided);
+    assert_eq!(declined.enabled, Some(false));
+    usage::set_enabled(&app, true).await.unwrap();
     app.stop().await;
     drop(app);
 

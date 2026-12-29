@@ -261,11 +261,6 @@ fn groups(header: &genome_core::header::SamHeader) -> AppResult<Vec<Vec<String>>
     Ok(groups)
 }
 
-async fn count(ctx: &Ctx, tools: &Tools, path: &Path, reference: &Path) -> FResult<u64> {
-    let cmd = tools.sam().args(["view", "-c", "-T"]).arg(reference).arg(path);
-    let output = ctx.run_tools(vec![cmd], "count_records", None, vec![]).await?;
-    Ok(output.stdout_text().trim().parse().map_err(AppError::internal)?)
-}
 pub(crate) fn save(path: &Path, bytes: &[u8]) -> AppResult<()> {
     let mut file = tempfile::NamedTempFile::new_in(path.parent().ok_or_else(conflict)?)?;
     file.write_all(bytes)?;
@@ -417,10 +412,7 @@ pub(super) async fn convert(
     let cmd = cmd.arg("-o").arg(part).arg("-b").arg(list);
     ctx.run_tools(vec![cmd], "checkpoint_join", None, vec![part.into()])
         .await?;
-    cp.records = count(ctx, tools, input, &reference).await?;
-    if cp.records != count(ctx, tools, part, &reference).await? {
-        return Err(AppError::invalid("分段合并后记录数不一致", "Record count changed after joining").into());
-    }
+    // Both conversion paths check counts and core fields before publication in jobs.rs.
     for (key, path) in [
         ("input", input),
         ("reference", reference.as_path()),

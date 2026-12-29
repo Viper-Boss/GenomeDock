@@ -14,6 +14,7 @@
 
 pub(crate) mod checkpoint;
 mod delivery;
+mod integrity;
 mod reference_import;
 use crate::events::Event;
 use crate::settings::{PerformanceSettings, StorageSettings, KEY_PERFORMANCE, KEY_STORAGE};
@@ -121,6 +122,11 @@ fn public_error(job: &mut Job) {
 /// Job snapshots are shared by the dashboard, job list and SSE.
 /// The retry record stays in the database. Fetch locations on demand.
 pub fn public_job(job: &mut Job) {
+    if integrity::applies(job.kind) {
+        if let Some(params) = job.params.as_object_mut() {
+            params.remove("source_version");
+        }
+    }
     if matches!(job.kind, JobKind::Sha256 | JobKind::Quickcheck) {
         delivery::public_check(job);
         return;
@@ -456,7 +462,7 @@ async fn file_of(app: &App, req: &CreateJobRequest, params: &mut Value) -> AppRe
         crate::genome::local_hts_path(&input)?;
     }
     let file = std::fs::File::open(input)?;
-    if matches!(req.kind, JobKind::Sha256 | JobKind::Quickcheck) {
+    if matches!(req.kind, JobKind::Sha256 | JobKind::Quickcheck) || integrity::applies(req.kind) {
         let meta = file.metadata()?;
         if !f.exists || meta.len() != f.byte_size || crate::files::mtime(&meta) != f.mtime {
             return Err(crate::files::registration_changed());
@@ -1261,33 +1267,34 @@ pub async fn lookup_reads_zip(app: &App, key: &str) -> AppResult<Job> {
 pub async fn cancel(app: &App, id: &str) -> AppResult<Job> {
     let jid = id.to_string();
     let signals = app.jobs.cancels.clone();
-    let job =
-        app.db
-            .call(move |c| {
-                let updated = job_write(c, &jid, |c, job| {
-                    if job.state.is_terminal() {
-                        return Err(AppError::new(ErrorCode::Conflict)
-                            .with_messages("任务已结束", "The job has already finished"));
-                    }
-                    if (job.kind.is_archive_job() || job.kind == JobKind::ReferenceImport)
-                        && job.stage.as_deref() == Some("publishing")
-                    {
-                        return Err(AppError::new(ErrorCode::Conflict).with_messages(
-                            "正在保存已核验的输出，无法取消",
-                            "Committing verified output. Cancellation is closed.",
-                        ));
-                    }
-                    store::transition(c, &jid, JobState::CancelRequested, "cancel_requested", None)
-                })?;
-                // Do not lose the signal if the caller disconnects after the write.
-                // A worker not yet dispatched will see the committed state instead.
-                let token = signals.lock().unwrap_or_else(|e| e.into_inner()).get(&jid).cloned();
-                if let Some(token) = token {
-                    token.cancel();
+    let job = app
+        .db
+        .call(move |c| {
+            let updated = job_write(c, &jid, |c, job| {
+                if job.state.is_terminal() {
+                    return Err(
+                        AppError::new(ErrorCode::Conflict).with_messages("任务已结束", "The job has already finished")
+                    );
                 }
-                Ok(updated)
-            })
-            .await?;
+                if (job.kind.is_archive_job() || job.kind == JobKind::ReferenceImport || integrity::applies(job.kind))
+                    && job.stage.as_deref() == Some("publishing")
+                {
+                    return Err(AppError::new(ErrorCode::Conflict).with_messages(
+                        "正在保存已核验的输出，无法取消",
+                        "Committing verified output. Cancellation is closed.",
+                    ));
+                }
+                store::transition(c, &jid, JobState::CancelRequested, "cancel_requested", None)
+            })?;
+            // Do not lose the signal if the caller disconnects after the write.
+            // A worker not yet dispatched will see the committed state instead.
+            let token = signals.lock().unwrap_or_else(|e| e.into_inner()).get(&jid).cloned();
+            if let Some(token) = token {
+                token.cancel();
+            }
+            Ok(updated)
+        })
+        .await?;
     app.emit(Event::JobUpdated(job.clone()));
     Ok(job)
 }
@@ -2214,6 +2221,7 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
             Ok(json!({"index": redact_path(&idx)}))
         }
         JobKind::CramToBam | JobKind::BamToCram | JobKind::BamToSam | JobKind::SamToBam => {
+            let source = integrity::preflight(ctx, &tools, &f, &input).await?;
             let out = output.ok_or_else(|| AppError::internal("output path"))?;
             let part = ctx.part_for(&out);
             // Deleted on drop. The header can name the sample, keep it private.
@@ -2268,8 +2276,10 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
                 ctx.run_tools(vec![tools.quickcheck(&part)], "quickcheck", None, vec![])
                     .await?;
             }
+            let records = integrity::compare(ctx, &tools, &input, &part, reference.as_deref()).await?;
             let mut staged_index = None;
             let mut result = json!({"output": redact_path(&out), "bytes": std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0), "quickcheck": ctx.flag("quickcheck_after")});
+            result["verified_records"] = json!(records);
             let sorted = f.sort_order.as_deref() == Some("coordinate");
             if ctx.flag("create_index") && matches!(kind, JobKind::CramToBam | JobKind::BamToCram | JobKind::SamToBam) {
                 if sorted {
@@ -2309,10 +2319,12 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
             if let Some((temp, index)) = &staged_index {
                 batch.push((temp.as_path(), index.as_path()));
             }
+            source.verify(ctx, &f)?;
+            ctx.begin_publish().await?;
             publish_batch(&batch)?;
             if let Some(cp) = checkpoint {
                 result["checkpoint"] =
-                    json!({"reused":cp.reused,"total":cp.total,"records":cp.records,"cleaned":cp.clear().is_ok()});
+                    json!({"reused":cp.reused,"total":cp.total,"records":records,"cleaned":cp.clear().is_ok()});
             }
             // Register the new output so it appears in the file list.
             // (registration also matches it against verified references)
@@ -2322,6 +2334,7 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
             Ok(result)
         }
         JobKind::ToFastq => {
+            let source = integrity::preflight(ctx, &tools, &f, &input).await?;
             let outs: Vec<PathBuf> = ctx
                 .job
                 .params
@@ -2376,6 +2389,8 @@ async fn execute(ctx: &Ctx) -> FResult<Value> {
             let out = out?;
             ctx.check_cancel()?;
             ctx.set_state(JobState::Verifying, "verifying").await?;
+            source.verify(ctx, &f)?;
+            ctx.begin_publish().await?;
             publish_batch(
                 &parts
                     .iter()

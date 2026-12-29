@@ -282,6 +282,9 @@ async function start() {
           </div>
         </div>
 
+        <div v-if="['cram_to_bam','bam_to_cram','bam_to_sam','sam_to_bam'].includes(kind)" class="notice small">
+          {{ locale === 'en' ? 'BAM and CRAM inputs are checked before conversion. GenomeDock rereads both files to compare read counts, order and core fields before saving. This takes extra time even when the optional output quick check is off.' : '转换前检查 BAM / CRAM 输入。保存前会重新读取原件和结果，核对读段数、顺序和核心字段。即使关闭输出快速检查，也会执行这一步，大文件需要更多时间。' }}
+        </div>
         <div v-if="realign" class="stack small">
           <span class="muted">{{ locale === 'en' ? 'One realignment runs at a time. Available RAM and CPU determine workers, batch size and sort buffers. Low memory can stop a job.' : '每次运行一个重新比对任务。根据可用内存和 CPU 调整线程、批量和排序缓存，内存不足时停止。' }}</span>
           <div v-if="keepShards" class="notice warn small" role="status">

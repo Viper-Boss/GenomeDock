@@ -74,6 +74,21 @@ async function render(id = '', group?: string) {
   return { view, router, live: useLive(pinia), app: useApp(pinia) }
 }
 const rows = (items: Job[], total = items.length) => ({ items, total })
+it('labels both verification passes and shows verified counts only with evidence', async () => {
+  const checked = { ...make('converted', 'cram_to_bam', 'completed'), result: { verified_records: 1201 } }
+  const first = { ...make('first', 'bam_to_cram', 'verifying'), stage: 'verify_input_reads' }
+  const second = { ...make('second', 'sam_to_bam', 'verifying'), stage: 'verify_output_reads' }
+  api.get.mockImplementation(async (url: string) => {
+    if (url.includes('?group=')) return rows([checked, first, second])
+    if (url.endsWith('/converted')) return checked
+    return response(url)
+  })
+  const { view } = await render('converted')
+  expect(view.text()).toContain('Reading original records')
+  expect(view.text()).toContain('Comparing converted records')
+  expect(view.text()).toContain('Verified alignment records · 1,201')
+  expect(view.text()).toContain('Optional tags were not compared')
+})
 it('honours an archive shortcut both on entry and from within the task center', async () => {
   api.get.mockImplementation(async (url: string) =>
     url.includes('group=archive') ? rows([check]) : response(url),
