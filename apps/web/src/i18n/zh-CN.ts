@@ -154,7 +154,7 @@ export default {
     buildHint: '根据文件头推测：{build}（候选，未验证）',
   },
   dl: {
-    title: '下载管理', subtitle: '公开参考数据支持 HTTPS / FTP / BitTorrent。发布了种子的资源会以 BT + 官方 Web Seed 下载：用的人越多越快，没人做种时自动走官方 HTTPS。',
+    title: '下载管理', subtitle: '公开参考默认从官方 HTTPS 源下载。如需 BT，请在下载设置中开启，并在下载时单独确认。',
     tabActive: '下载任务', tabDone: '已完成', tabBt: 'BT 种子', tabSettings: '下载设置', newTask: '新建下载', link: '链接 / 磁力',
     linkPh: '粘贴下载链接（HTTP/HTTPS/FTP/磁力链接）', torrent: '种子文件', chooseTorrent: '选择 .torrent 文件', startNow: '立即下载',
     thunder: '交给迅雷', thunderTip: '检测到已安装迅雷：链接会交给迅雷下载，GenomeDock 不跟踪其进度。',
@@ -168,7 +168,7 @@ export default {
       maxConcurrent: '同时下载任务数', maxDown: '全局下载限速', maxUp: '全局上传限速', unit: 'MB/s，0 = 不限制',
       quota: '每日 BT 上传配额', custom: '自定义', quotaUnlimitedWarn: '“无限制”会一直做种，请确认你的网络流量允许。',
       quotaZero: '0 B（禁止 BT 上传，BT 资源改走 HTTPS）', autoResume: '次日自动恢复做种', seedRatio: '分享率上限', seedTime: '做种时长（分钟）',
-      dht: '启用 DHT（发现更多节点）', ports: 'BT 监听端口', preferBt: '优先使用 BT + Web Seed', todayUsage: '今日上传统计',
+      dht: '启用 DHT（发现更多节点）', ports: 'BT 监听端口', preferBt: '允许逐次选择 BT 下载公开参考', todayUsage: '今日上传统计',
       resetAt: '下次重置', tz: '时区', quotaNote: '按 2 秒采样累计，可能有少量在途字节误差；需要绝对上限时请另行设置路由器限速。',
     },
   },

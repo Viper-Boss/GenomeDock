@@ -3,12 +3,13 @@
 import { nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { Database, Download, ExternalLink, FileUp, Info, ListTree, Trash2, Zap } from 'lucide-vue-next'
+import { Database, ExternalLink, FileUp, Info, ListTree, Trash2, Zap } from 'lucide-vue-next'
 import PathPicker from '../components/PathPicker.vue'
 import Modal from '../components/Modal.vue'
+import ReferenceDownload from '../components/ReferenceDownload.vue'
 import RemoveRegistration from '../components/RemoveRegistration.vue'
 import VersionEvidencePanel from '../components/VersionEvidencePanel.vue'
-import { api, requestId } from '../api/client'
+import { api } from '../api/client'
 import type { CatalogEntry, ReferenceRecord, VersionEvidence } from '../api/types'
 import { useApp } from '../stores/app'
 import { useLive } from '../stores/live'
@@ -63,15 +64,6 @@ async function importFasta(paths: string[]) {
     tab.value = 'local'
     app.toast(t('convert.started'), 'ok')
     load()
-  } catch (e) {
-    app.fail(e)
-  }
-}
-async function download(c: CatalogEntry) {
-  try {
-    await api.post('/api/v1/references/download', { resource_id: c.id, client_request_id: requestId() })
-    app.toast(t('refs.downloadStarted'), 'ok')
-    router.push('/downloads')
   } catch (e) {
     app.fail(e)
   }
@@ -165,7 +157,7 @@ function closePicker() {
             <button class="btn sm ghost" @click="openExternal(c.homepage)"><ExternalLink :size="14" /></button>
             <span v-if="c.local_status === 'verified'" class="tag ok">{{ t('refs.downloaded') }}</span>
             <button v-else-if="c.download_id" class="btn sm" @click="router.push('/downloads')"><Info :size="14" />{{ t('refs.downloading') }}</button>
-            <button v-else class="btn sm primary" :disabled="app.usage?.offline" @click="download(c)"><Download :size="14" />{{ t('refs.download') }}</button>
+            <ReferenceDownload v-else :entry="c" @started="router.push('/downloads')" />
           </div>
         </article>
       </div>
@@ -186,7 +178,10 @@ function closePicker() {
 </template>
 
 <style scoped>
-.catalog { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; }
-.res { display: flex; flex-direction: column; gap: 10px; }
+.catalog { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 16px; }
+.res { min-width: 0; display: flex; flex-direction: column; gap: 10px; overflow-wrap: anywhere; }
+.res > .row, .page > .row, .page-head { flex-wrap: wrap; }
+.res dd { min-width: 0; }
+.res code { white-space: normal; overflow-wrap: anywhere; }
 .rn { font-size: 15.5px; }
 </style>

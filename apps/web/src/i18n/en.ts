@@ -158,7 +158,7 @@ const en: Shape<typeof zh> = {
     buildHint: 'Guessed from the header: {build} (candidate, unverified)',
   },
   dl: {
-    title: 'Downloads', subtitle: 'Public reference data over HTTPS / FTP / BitTorrent. Resources with a published torrent use BT + the official web seed: faster with more users, and plain HTTPS when nobody seeds.',
+    title: 'Downloads', subtitle: 'Public references use official HTTPS by default. Enable BT in settings to opt in for individual downloads.',
     tabActive: 'Active', tabDone: 'Completed', tabBt: 'Torrents', tabSettings: 'Settings', newTask: 'New download', link: 'Link / magnet',
     linkPh: 'Paste a link (HTTP/HTTPS/FTP/magnet)', torrent: 'Torrent file', chooseTorrent: 'Choose a .torrent file', startNow: 'Download now',
     thunder: 'Send to Thunder', thunderTip: 'Thunder (Xunlei) is installed: the link is handed over to it and GenomeDock does not track its progress.',
@@ -172,7 +172,7 @@ const en: Shape<typeof zh> = {
       maxConcurrent: 'Concurrent downloads', maxDown: 'Global download limit', maxUp: 'Global upload limit', unit: 'MB/s, 0 = unlimited',
       quota: 'Daily BT upload quota', custom: 'Custom', quotaUnlimitedWarn: '"Unlimited" keeps seeding; make sure your data plan allows it.',
       quotaZero: '0 B (no BT upload; BT resources use HTTPS)', autoResume: 'Resume seeding the next day', seedRatio: 'Share ratio limit', seedTime: 'Seed time (minutes)',
-      dht: 'Enable DHT (find more peers)', ports: 'BT listen ports', preferBt: 'Prefer BT + web seed', todayUsage: 'Upload today',
+      dht: 'Enable DHT (find more peers)', ports: 'BT listen ports', preferBt: 'Offer BT for individual public references', todayUsage: 'Upload today',
       resetAt: 'Next reset', tz: 'Time zone', quotaNote: 'Sampled every 2 s; a few in-flight bytes may exceed the quota. Use router limits for a hard cap.',
     },
   },

@@ -18,8 +18,8 @@
       "license_en": "US government work, public data (see NCBI policies).",
       "url": "https://ftp.ncbi.nlm.nih.gov/genomes/all/GCA/000/001/405/GCA_000001405.15_GRCh38/seqs_for_alignment_pipelines.ucsc_ids/GCA_000001405.15_GRCh38_no_alt_analysis_set.fna.gz",
       "compression": "gzip",
-      "checksum": { "algo": "md5", "source_url": "https://ftp.ncbi.nlm.nih.gov/genomes/all/GCA/000/001/405/GCA_000001405.15_GRCh38/seqs_for_alignment_pipelines.ucsc_ids/md5checksums.txt" },
-      "bt": null
+      "checksum": { "algo": "sha256", "value": "fb4243ebb014caf27111f24dd62b7ce42160f28581da6f8fcd6cba5977778d02" },
+      "bt": { "info_hash": "ef3e59ddcf766eb9e81a68effe1fb6bf715e393a", "torrent_file": "grch38-no-alt.torrent", "trackers": [] }
     },
     {
       "id": "grch38-full-analysis-set-ncbi",
@@ -37,8 +37,8 @@
       "license_en": "US government work, public data (see NCBI policies).",
       "url": "https://ftp.ncbi.nlm.nih.gov/genomes/all/GCA/000/001/405/GCA_000001405.15_GRCh38/seqs_for_alignment_pipelines.ucsc_ids/GCA_000001405.15_GRCh38_full_analysis_set.fna.gz",
       "compression": "gzip",
-      "checksum": { "algo": "md5", "source_url": "https://ftp.ncbi.nlm.nih.gov/genomes/all/GCA/000/001/405/GCA_000001405.15_GRCh38/seqs_for_alignment_pipelines.ucsc_ids/md5checksums.txt" },
-      "bt": null
+      "checksum": { "algo": "sha256", "value": "f9b3c6dcbf49223490b25e0005b869a266fb3f247feddd2e1f176fea9c2522a3" },
+      "bt": { "info_hash": "4cb5c41dd593664c601e349f3a40ac633eb370d8", "torrent_file": "grch38-full.torrent", "trackers": [] }
     },
     {
       "id": "grch38-full-plus-decoy-hla-1kg",
@@ -113,8 +113,8 @@
       "license_en": "Public data; see UCSC conditions of use.",
       "url": "https://hgdownload.soe.ucsc.edu/goldenPath/hg19/bigZips/hg19.fa.gz",
       "compression": "gzip",
-      "checksum": { "algo": "md5", "source_url": "https://hgdownload.soe.ucsc.edu/goldenPath/hg19/bigZips/md5sum.txt" },
-      "bt": null
+      "checksum": { "algo": "sha256", "value": "ac73947d38df63ccb00724520a5c31d880c1ca423702ca7ccb7e6c2182a362d9" },
+      "bt": { "info_hash": "8bbb432a771c6af9e476795310f6112309efdebc", "torrent_file": "ucsc-hg19.torrent", "trackers": [] }
     },
     {
       "id": "hg38-ucsc",
@@ -132,8 +132,8 @@
       "license_en": "Public data; see UCSC conditions of use.",
       "url": "https://hgdownload.soe.ucsc.edu/goldenPath/hg38/bigZips/hg38.fa.gz",
       "compression": "gzip",
-      "checksum": { "algo": "md5", "source_url": "https://hgdownload.soe.ucsc.edu/goldenPath/hg38/bigZips/md5sum.txt" },
-      "bt": null
+      "checksum": { "algo": "sha256", "value": "c1dd87068c254eb53d944f71e51d1311964fce8de24d6fc0effc9c61c01527d4" },
+      "bt": { "info_hash": "9fde876127b7acdd8d2dc9885c07aefffff0c999", "torrent_file": "ucsc-hg38.torrent", "trackers": [] }
     }
   ]
 }
