@@ -373,13 +373,12 @@ async fn source(app: &App, id: &str, rid: &str) -> AppResult<(Source, HtsSnapsho
     if seq.is_empty() {
         return Err(mismatch());
     }
-    let fingerprint = format!(
-        "{:x}",
+    let fingerprint = hex::encode(
         Sha256::new()
             .chain_update(&header)
             .chain_update(f.byte_size.to_le_bytes())
             .chain_update(f.mtime.unwrap_or_default())
-            .finalize()
+            .finalize(),
     );
     if snapshot != HtsSnapshot::vcf(app, &path, &fasta)? {
         return Err(conflict());

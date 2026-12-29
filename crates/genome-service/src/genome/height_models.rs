@@ -59,7 +59,17 @@ impl Model {
         }
         let mut digest = Sha256::new();
         let mut file = fs::File::open(path)?.take(self.size as u64 + 1);
-        if std::io::copy(&mut file, &mut digest)? != self.size as u64 || hex::encode(digest.finalize()) != self.sha {
+        let mut buf = [0_u8; 32 * 1024];
+        let mut scanned = 0_u64;
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            digest.update(&buf[..n]);
+            scanned += n as u64;
+        }
+        if scanned != self.size as u64 || hex::encode(digest.finalize()) != self.sha {
             return Err(bad());
         }
         Ok(())

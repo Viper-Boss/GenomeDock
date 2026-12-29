@@ -137,8 +137,8 @@ mod tests {
         assert_eq!(d[0].name, "seq1");
         assert_eq!(d[0].length, 8);
         // md5("ACGTACGT")
-        assert_eq!(d[0].md5, format!("{:x}", Md5::digest(b"ACGTACGT")));
-        assert_eq!(d[1].md5, format!("{:x}", Md5::digest(b"NNNN")));
+        assert_eq!(d[0].md5, hex::encode(Md5::digest(b"ACGTACGT")));
+        assert_eq!(d[1].md5, hex::encode(Md5::digest(b"NNNN")));
     }
 
     #[test]
