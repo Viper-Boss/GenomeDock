@@ -68,6 +68,8 @@ await run('local tools', async () => {
     step('single download choice ' + allow)
     await page.goto(base + '/references', { waitUntil: 'domcontentloaded' })
     const button = page.locator('article.res').filter({ hasText: pinned[0].name }).first().locator('[data-test=reference-download]')
+    await button.waitFor()
+    assert.equal(await page.locator('[data-test=reference-download]:disabled').count(), catalog.filter(row => !row.checksum).length)
     await button.click()
     await by('reference-bt').check()
     await by('reference-dismiss').click()

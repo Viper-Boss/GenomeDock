@@ -15,7 +15,8 @@ function show(torrent = true) {
   const app = useApp(pinia)
   app.auth = { mode: 'server', authenticated: true, setup_required: false }
   app.toast = vi.fn()
-  const entry = { id: 'ref', name: 'test', has_torrent: torrent } as CatalogEntry
+  const entry = { id: 'ref', name: 'test', has_torrent: torrent,
+    checksum: { algo: 'sha256', value: 'a'.repeat(64), source_url: null } } as CatalogEntry
   const view = mount(ReferenceDownload, {
     props: { entry },
     global: {
@@ -36,6 +37,17 @@ beforeEach(() => {
   vi.resetAllMocks()
   get.mockImplementation(async (path: string) => path.endsWith('today') ? { bt_blocked: false } : { prefer_bt: true })
   post.mockResolvedValue({})
+})
+
+it('requires manual import when the catalog has no checksum, including after opening consent', async () => {
+  const { click, view, entry } = show()
+  await click()
+  expect(view.find(confirm).exists()).toBe(true)
+  await view.setProps({ entry: { ...entry, checksum: null } })
+  expect(view.find(confirm).exists()).toBe(false)
+  expect(view.get('button').attributes('disabled')).toBeDefined()
+  await click()
+  expect(post).not.toHaveBeenCalled()
 })
 
 it('never requests BT when there is no published torrent', async () => {

@@ -17,7 +17,7 @@ const state = ref<'idle' | 'options' | 'submit'>('idle')
 const offered = ref(false)
 const blocked = ref(false)
 const peers = ref(false)
-const disabled = computed(() => !app.auth?.authenticated || app.usage?.offline === true ||
+const disabled = computed(() => !props.entry.checksum || !app.auth?.authenticated || app.usage?.offline === true ||
   !!props.entry.download_id || props.entry.local_status === 'verified')
 let controller: AbortController | undefined
 function reset() {
@@ -72,7 +72,7 @@ async function submit() {
 </script>
 <template>
   <button class="btn sm primary" data-test="reference-download" type="button" :disabled="disabled || state !== 'idle'" @click="start">
-    <Download :size="14" aria-hidden="true" />{{ t('refs.download') }}
+    <Download :size="14" aria-hidden="true" />{{ entry.checksum ? t('refs.download') : l('需手动导入', 'Manual import required') }}
   </button>
   <Modal v-if="state === 'options'" :title="l('下载公开参考', 'Download public reference')" @close="reset">
     <div class="stack">

@@ -42,7 +42,7 @@ Just received your sequencing files? Use **GenomeDock** to check the delivery, f
 
 > **Development preview · outside v0.1.5**
 >
-> [Review coverage and local alignments](docs/USER_GUIDE.md#local-review-tools) one BED interval at a time. Preview either diagnostic export in Settings. Four [public references](docs/BT_DISTRIBUTION.md) have pinned MD5 and SHA-256 digests. HTTPS is the default. Check the [upload limits](docs/DOWNLOAD_LIMITS.md) before opting in to BitTorrent.
+> [Review coverage and local alignments](docs/USER_GUIDE.md#local-review-tools) one BED interval at a time. Preview either diagnostic export in Settings. Four [public references](docs/BT_DISTRIBUTION.md) have pinned SHA-256 digests after verification against publisher MD5 lists. HTTPS is the default. Check the [upload limits](docs/DOWNLOAD_LIMITS.md) before opting in to BitTorrent.
 >
 > Run [Library check](docs/USER_GUIDE.md#library-check) to find unavailable files, stored checksum matches and files that only match in size. Pick two across pages to compare, review the read volume before hashing, or open either file's job history.
 >

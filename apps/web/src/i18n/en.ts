@@ -150,11 +150,11 @@ const en: Shape<typeof zh> = {
     local: 'Local library', catalog: 'Official resources', importLocal: 'Import local FASTA', importName: 'Name (optional)',
     seqCount: 'Sequences', totalLength: 'Total length', verified: 'Verified', validating: 'Validating', pending: 'Pending', failed: 'Failed',
     linked: 'Linked files', source: 'Source', download: 'Download', downloading: 'Downloading', downloaded: 'Available locally', size: 'Size', sizeUnknown: 'Size unknown',
-    liveSize: 'Fetch live size', provider: 'Provider', license: 'License / terms', checksum: 'Publisher checksum', noChecksum: 'No whole-file checksum published; FASTA structure and per-sequence MD5 are verified',
+    liveSize: 'Fetch live size', provider: 'Provider', license: 'License / terms', checksum: 'File checksum', noChecksum: 'No verified file checksum in the catalog. Import a FASTA you have verified.',
     bt: 'BT + web seed', httpOnly: 'Official HTTPS', recommended: 'Recommended', empty: 'No reference imported yet', contigs: 'Sequence M5/SN/LN',
     deleteConfirm: 'Only the library record is removed (the FASTA stays on disk). References linked to files cannot be deleted. Continue?',
     matchTitle: 'Reference match', exact: 'Exact', partial: 'Partial', mismatch: 'Conflict', unknownMatch: 'Unknown', md5Verified: 'MD5 verified',
-    nameOnly: 'Name + length only (file has no M5)', conflicts: 'conflicts', missing: 'missing', downloadStarted: 'Download started; MD5 check, faidx and import run automatically afterwards.',
+    nameOnly: 'Name + length only (file has no M5)', conflicts: 'conflicts', missing: 'missing', downloadStarted: 'Download started. The file checksum must match before indexing and import.',
     buildHint: 'Guessed from the header: {build} (candidate, unverified)',
   },
   dl: {

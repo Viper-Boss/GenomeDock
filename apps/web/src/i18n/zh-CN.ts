@@ -146,11 +146,11 @@ export default {
     local: '本地参考库', catalog: '官方资源', importLocal: '导入本地 FASTA', importName: '名称（可选）',
     seqCount: '序列数', totalLength: '总长度', verified: '已验证', validating: '校验中', pending: '等待校验', failed: '校验失败',
     linked: '关联文件', source: '来源', download: '下载', downloading: '下载中', downloaded: '已在本地', size: '大小', sizeUnknown: '大小未知',
-    liveSize: '实时获取大小', provider: '提供方', license: '许可 / 使用说明', checksum: '发布方校验', noChecksum: '发布方未提供整文件校验值，仅做 FASTA 结构与逐序列 MD5 校验',
+    liveSize: '实时获取大小', provider: '提供方', license: '许可 / 使用说明', checksum: '整文件校验', noChecksum: '目录暂无可靠的整文件校验值，请手动导入已核实的 FASTA。',
     bt: 'BT + Web Seed 加速', httpOnly: 'HTTPS 官方源', recommended: '推荐', empty: '尚未导入任何参考基因组', contigs: '序列 M5/SN/LN',
     deleteConfirm: '仅删除参考库登记（FASTA 文件保留在磁盘上）。被文件关联的参考无法删除。确定吗？',
     matchTitle: '参考匹配结果', exact: '完全匹配', partial: '部分匹配', mismatch: '冲突', unknownMatch: '未知', md5Verified: '已按 MD5 校验',
-    nameOnly: '仅名称+长度一致（文件未提供 M5）', conflicts: '冲突', missing: '缺失', downloadStarted: '已开始下载，完成后会自动校验 MD5、建立 faidx 并入库。',
+    nameOnly: '仅名称+长度一致（文件未提供 M5）', conflicts: '冲突', missing: '缺失', downloadStarted: '已开始下载，整文件校验通过后将自动建立索引并入库。',
     buildHint: '根据文件头推测：{build}（候选，未验证）',
   },
   dl: {
