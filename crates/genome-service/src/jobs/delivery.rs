@@ -99,7 +99,7 @@ fn check_result(kind: JobKind, value: Value) -> Option<Value> {
     }
 }
 
-fn identifier(value: &str) -> bool {
+pub(super) fn identifier(value: &str) -> bool {
     (1..=128).contains(&value.len())
         && value
             .bytes()

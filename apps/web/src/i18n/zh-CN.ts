@@ -86,7 +86,7 @@ export default {
     title: '基因组文件', subtitle: '登记本地或 NAS 授权目录中的文件；原始数据只读，从不复制或修改。',
     import: '导入文件', scanDir: '扫描目录', filterFormat: '全部格式', filterRef: '参考状态', refMatched: '已关联参考', refUnmatched: '未关联参考',
     sortCreated: '按登记时间', sortName: '按名称', sortSize: '按大小', format: '格式', reference: '参考版本', index: '索引',
-    quickcheck: '快速检查', depth: '覆盖度', declared: '标称', computed: '实测', missing: '文件不存在', registered: '已登记 {n} 个文件',
+    quickcheck: '快速检查', depth: '覆盖度', declared: '标称', computed: '实测', missing: '不可用或已变化', registered: '已登记 {n} 个文件',
     extMismatch: '扩展名与实际格式不一致', removeConfirm: '仅从 GenomeDock 移除该记录，原始文件不会删除。确定吗？',
     removed: '已从列表移除，原始文件未被删除', empty: '还没有文件。点击“导入文件”登记你的 CRAM / BAM / VCF。',
     detail: { basic: '基本信息', seq: '测序信息', tech: '技术参数', verify: '文件校验' },

@@ -139,6 +139,7 @@ async fn auth_and_csrf() {
             r#"{"search":"mock_A% + &","page_size":9,"page":2}"#,
         ),
         ("/api/v1/fs/browse", "{}"),
+        ("/api/v1/library/check", "{}"),
     ] {
         let make = || post(path).header("x-genomedock", "1").body(Body::from(body)).unwrap();
         let denied = r.clone().oneshot(make()).await.unwrap();
@@ -164,6 +165,7 @@ async fn auth_and_csrf() {
     }
     for (path, body) in [
         ("/api/v1/fs/browse", serde_json::json!({"path":_tmp.path()})),
+        ("/api/v1/library/check", serde_json::json!({"path":_tmp.path()})),
         ("/api/v1/files/search", serde_json::json!({"search":"X".repeat(4097)})),
     ] {
         let req = post(path)

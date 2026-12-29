@@ -41,6 +41,9 @@ Just received your sequencing files? Use **GenomeDock** to check the delivery, f
 [Batch verification](docs/USER_GUIDE.md#批量核对并打包) · [Archive options](docs/USER_GUIDE.md#测序归档与参考压缩) · [Check a backup on another device](docs/USER_GUIDE.md#换机或重装后用清单复查) · [Check extracted files](docs/USER_GUIDE.md#核对解包文件)
 
 > **Development preview · outside v0.1.5**
+>
+> Run [Library check](docs/USER_GUIDE.md#library-check) to find unavailable files, stored checksum matches and files that only match in size. Pick two across pages to compare, review the read volume before hashing, or open either file's job history.
+>
 > [PR #51](https://github.com/Viper-Boss/GenomeDock/pull/51) adds [issue filters and lookup by original line](docs/media/incremental/delivery-lookup-en-1280.png), [comparison with a corrected manifest](docs/media/incremental/delivery-compare-en-1280.png) and a [printable HTML summary](docs/media/incremental/delivery-report-en-1280.png). The export identifies files by number. Check the correspondence before saving it.
 
 ## Installation

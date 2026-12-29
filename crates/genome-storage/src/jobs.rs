@@ -4,6 +4,8 @@
 //! Job rows and their event log. Every state change goes through
 //! [`transition`], which enforces the state machine and records an event.
 
+pub mod history;
+
 use crate::{db_err, json_col, new_id, now, to_json};
 use genome_core::model::{Job, JobEvent, JobKind, JobState, ProgressKind};
 use genome_core::paths::redact_path;

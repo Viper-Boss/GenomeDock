@@ -187,6 +187,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/account/sessions", get(h::list_sessions))
         .route("/account/sessions/{prefix}", delete(h::revoke_session))
         .route("/dashboard", get(h::dashboard))
+        .route("/library/check", post(h::library_check))
         .route("/assistant/providers", get(h::assistant_providers))
         .route(
             "/assistant/plan",
@@ -198,6 +199,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/files/search", post(h::search_files))
         .route("/files/register", post(h::register_files))
         .route("/files/{id}", get(h::file_detail))
+        .route("/files/{id}/jobs", get(h::file_history))
         .route("/files/{id}/window", post(h::genome_window))
         .route("/genome/coverage-options", get(h::coverage_options))
         .route("/files/{id}/coverage-contigs", get(h::coverage_contigs))

@@ -259,6 +259,17 @@ pub async fn revoke_session(State(s): State<ApiState>, Path(prefix): Path<String
 
 // ----------------------------------------------------------------- files
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LibraryCheck {}
+
+pub async fn library_check(
+    State(s): State<ApiState>,
+    PrivateJson(_): PrivateJson<LibraryCheck>,
+) -> ApiResult<genome_service::library::Overview> {
+    Ok(Json(genome_service::library::check(&s.app).await?))
+}
+
 pub async fn dashboard(State(s): State<ApiState>) -> ApiResult<dashboard::Dashboard> {
     let mut snapshot = dashboard::get(&s.app).await?;
     snapshot.recent_jobs.iter_mut().for_each(jobs::public_job);
@@ -323,6 +334,24 @@ pub async fn register_files(State(s): State<ApiState>, PrivateJson(r): PrivateJs
 
 pub async fn file_detail(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<files::FileDetail> {
     Ok(Json(files::detail(&s.app, &id).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileHistoryQuery {
+    role: Option<String>,
+    page: Option<u32>,
+}
+
+pub async fn file_history(
+    State(s): State<ApiState>,
+    Path(id): Path<String>,
+    q: Result<Query<FileHistoryQuery>, axum::extract::rejection::QueryRejection>,
+) -> ApiResult<genome_storage::jobs::history::Page> {
+    let Query(q) = q.map_err(|_| AppError::new(ErrorCode::InvalidInput))?;
+    Ok(Json(
+        jobs::file_history(&s.app, id, q.role.as_deref().unwrap_or("all"), q.page.unwrap_or(1)).await?,
+    ))
 }
 
 pub async fn check_file(State(s): State<ApiState>, Path(id): Path<String>) -> ApiResult<genome_core::model::Job> {

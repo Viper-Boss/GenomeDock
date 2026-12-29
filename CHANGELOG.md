@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- 文件库增加只读体检、跨页双文件对比、按需依次复算 SHA-256 和按输入或输出查任务履历。修复末页移除登记后误报空库、切换详情残留旧操作和校验冲突后仍沿用旧摘要的问题。
+- Check the library, compare two registrations across pages, recompute their checksums on request and trace input or output jobs. Fixed empty last pages, stale drawer actions and reuse of disputed checksums.
+
 - 交付验收支持记录当前状态，按文件编号对照更正后的清单。原先一致但现在需要复核的文件排在前面。记录只保留在本页。
 - Compare a corrected delivery list with results kept in this view. Files that lost a verified match appear first for review.
 - 交付清单可按原因筛选问题，输入原始行号直接定位。空行也计入行号。与手填值一致的行单独统计。

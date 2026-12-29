@@ -20,6 +20,7 @@ use std::time::Duration;
 
 #[derive(Debug, Serialize)]
 pub struct FileDetail {
+    pub checksum_conflict: bool,
     pub versions: Vec<genome_core::dictionary::Evidence>,
     pub file: FileRecord,
     pub matches: Vec<FileReferenceMatch>,
@@ -99,7 +100,7 @@ fn index_path(policy: &PathPolicy, path: &Path) -> Option<PathBuf> {
 
 /// A stored canonical path is not a persistent grant. Check its scope before
 /// probing it and reject a new target, even inside an allowed directory.
-fn registered_meta(policy: &PathPolicy, path: &Path) -> AppResult<std::fs::Metadata> {
+pub(crate) fn registered_meta(policy: &PathPolicy, path: &Path) -> AppResult<std::fs::Metadata> {
     policy
         .check_resolved(path)
         .map_err(|_| AppError::new(ErrorCode::PathForbidden))?;
@@ -305,9 +306,14 @@ pub async fn get(app: &App, id: &str) -> AppResult<FileRecord> {
 pub async fn detail(app: &App, id: &str) -> AppResult<FileDetail> {
     let file = get(app, id).await?;
     let fid = file.id.clone();
-    let matches = app
+    let (matches, checksum_conflict) = app
         .db
-        .call(move |c| genome_storage::references::matches_for_file(c, &fid))
+        .call(move |c| {
+            Ok((
+                genome_storage::references::matches_for_file(c, &fid)?,
+                store::checksum_conflicts(c, Some(&fid))?.contains(&fid),
+            ))
+        })
         .await?;
     let manifest = genome_download::manifest::load();
     let candidates = file
@@ -337,6 +343,7 @@ pub async fn detail(app: &App, id: &str) -> AppResult<FileDetail> {
         (Vec::new(), None)
     };
     Ok(FileDetail {
+        checksum_conflict,
         versions: file
             .header
             .as_ref()

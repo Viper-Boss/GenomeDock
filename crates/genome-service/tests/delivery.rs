@@ -193,7 +193,19 @@ async fn a_replacement_with_the_same_size_and_time_must_not_overwrite_the_first_
     assert_eq!(failed.error_code.as_deref(), Some("CONFLICT"));
     assert!(failed.result.is_none());
     assert_eq!(files::get(&app, &id).await.unwrap().sha256, Some(digest));
-    assert_eq!(fs::read(path).unwrap(), replacement);
+    assert_eq!(fs::read(&path).unwrap(), replacement);
+    let detail = files::detail(&app, &id).await.unwrap();
+    assert!(detail.checksum_conflict);
+    let check = genome_service::library::check(&app).await.unwrap();
+    assert!(check.items[0].checksum_conflict);
+    assert!(!check.items[0].has_digest);
+    fs::rename(&path, path.with_extension("changed")).unwrap();
+    fs::rename(path.with_extension("saved"), &path).unwrap();
+    assert!(files::detail(&app, &id).await.unwrap().checksum_conflict);
+    assert_eq!(hash(&app, &id).await.state, JobState::Completed);
+    assert!(!files::detail(&app, &id).await.unwrap().checksum_conflict);
+    assert!(genome_service::library::check(&app).await.unwrap().items[0].has_digest);
+    assert_eq!(fs::read(path).unwrap(), ORIGINAL);
     app.stop().await;
 }
 

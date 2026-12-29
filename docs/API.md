@@ -62,6 +62,10 @@
 
 ## 文件检索和登记
 
+- `POST /api/v1/library/check` 只接受空对象 `{}`，使用与文件检索相同的鉴权和 CSRF 保护。返回 `checked_at` 与 `items`，每项含 `id/name/format/bytes/access/has_digest/same_group/size_group/extension_mismatch/quickcheck_failed/checksum_conflict`。可用性为 `available/changed/missing/unavailable`。相同大小和有效摘要归为同摘要组。同大小组至少含一份缺有效摘要的可用文件。组号只在当前快照内有效。超过 10,000 份返回 INVALID_INPUT，并发体检返回 RATE_LIMITED，检查期间登记变化返回 CONFLICT。
+- `GET /api/v1/files/{id}/jobs?role=all&page=1` 按登记 ID 查任务。可选 `all/input/output`，每页 6 条，返回 `items/page/page_size/total`。只显示能确认关联的任务，不返回命令、参数或原始结果。
+- 文件详情的 `checksum_conflict` 为真时，历史 SHA-256 不能当作当前校验证据。成功复算可解除冲突，取消任务或快速结构检查不会解除。
+
 - `POST /files/search` 与 `GET /files` 共用筛选条件。请求体可为 `{}`，或传 `{"search":"run_1","format":"bam","reference":"matched","sort":"name","page":1,"page_size":50}`。按显示名作字面子串匹配，搜索词最多 4096 字节。`reference` 可选 `matched` 或 `unmatched`，`sort` 可选 `name` 升序或 `size` 降序，默认按登记时间倒序。返回 `{items,total,page,page_size}`，每页最多 200 项。
 - `POST /fs/browse` 传 `{}` 列出授权根目录，或传 `{"path":"/data/run"}`。返回 `{path,parent,entries,truncated}`，`entries` 每项含 `{name,path,is_dir,size,format_hint}`。`truncated=true` 表示清单不完整。优先使用这两个 POST，避免把名称和路径写入 URL。
 - `DELETE /files/{id}/registration` 和 `DELETE /references/{id}` 仅移除登记。有依赖时返回 HTTP 409 `IN_USE`，`detail` 只有计数，如 `profiles=1;files=0;jobs=0;workflows=0`。检查档案（含已撤销授权的档案）、关联文件、活动任务和工作流。

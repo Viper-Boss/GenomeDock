@@ -43,6 +43,9 @@
 [批量核对并打包](docs/USER_GUIDE.md#批量核对并打包) · [归档与参考压缩](docs/USER_GUIDE.md#测序归档与参考压缩) · [换机复查](docs/USER_GUIDE.md#换机或重装后用清单复查) · [核对解包文件](docs/USER_GUIDE.md#核对解包文件)
 
 > **开发分支预览 · 未包含在 v0.1.5 中**
+>
+> 在「基因组文件」点[文件库体检](docs/USER_GUIDE.md#文件库体检与对比)，找出路径失效、摘要相同或仅大小相同的文件。可跨页选两份对比，确认读取量后逐份复算，也能从详情回看输入和输出任务。
+>
 > [PR #51](https://github.com/Viper-Boss/GenomeDock/pull/51) 增加了[按原因和原行号查找问题](docs/USER_GUIDE.md#查找清单问题行)、[对照更正后的清单](docs/USER_GUIDE.md#对照更正后的清单)和[保存 HTML 核对单](docs/USER_GUIDE.md#保存交付核对单)。核对单用编号代替文件名，导出前请核对编号对应关系。
 
 ## 下载安装

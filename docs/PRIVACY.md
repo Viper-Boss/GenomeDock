@@ -1,5 +1,11 @@
 # 隐私政策 / Privacy policy
 
+### 文件库体检与对比 / Library review
+
+体检仅向本机或自管 NAS 的已登录界面返回登记编号、文件名、大小、格式和检查标记。体检响应省略路径、摘要值和样本头信息。打开具体文件或对比会读取文件详情。确认复算后由本机或 NAS 读取原件，任务记录保存在原有本地数据库。任务履历按登记编号关联，省略命令、原始结果和文件路径。请留意截图中的文件名。
+
+Library checks return names, IDs, sizes, formats and review flags to your signed-in session. Comparing files loads their details. Confirmed checksum jobs read the files on the computer or NAS and use its local job records. These features add no external requests. Screenshots may reveal filenames.
+
 适用于 GenomeDock（Windows 桌面版、飞牛 fnOS 版、Docker 版）。最后更新：2026-12-28。
 
 GenomeDock 是在**你自己的电脑或 NAS 上**运行的开源软件，NAS 登录账号保存在本地，项目方不运营基因数据服务器。

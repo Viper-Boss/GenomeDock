@@ -31,6 +31,7 @@ export async function registrationMatches(file: FileRecord, outcome: Outcome, si
     const next = response?.file
     return (
       !!next &&
+      !response?.checksum_conflict &&
       !call.signal.aborted &&
       sameSource(file, next) &&
       (!outcome.sha256 || outcome.sha256 === next.sha256?.toLowerCase()) &&
