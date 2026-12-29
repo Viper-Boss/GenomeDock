@@ -60,7 +60,7 @@ it('rejects oversized or invalid input before applying any draft', async () => {
     await expect(openDesign(file(raw))).rejects.toThrow()
   }
 })
-function studio() {
+function studio(onLeave = vi.fn()) {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({} as CanvasRenderingContext2D)
   vi.stubGlobal('requestAnimationFrame', () => 1)
   vi.stubGlobal('cancelAnimationFrame', () => {})
@@ -70,7 +70,7 @@ function studio() {
     removeEventListener: vi.fn(),
   }))
   return mount(ArtStudio, {
-    props: { stats: { coverage: 75.13, density: null } },
+    props: { stats: { coverage: 75.13, density: null }, onLeave },
     global: { plugins: [i18n] },
   })
 }
@@ -103,12 +103,14 @@ it('freezes edits while importing and restores manual settings after undo and re
   }
 })
 it('does not save local statistics or transfer a statistics preset across tabs', async () => {
-  const view = studio()
+  const leave = vi.fn()
+  const view = studio(leave)
   await view.get('[data-metric=coverage]').trigger('click')
   expect(view.get('#art-save').attributes('disabled')).toBeDefined()
   expect(vi.mocked(drawArt).mock.calls.slice(-1)[0][3].density).toBe(1.5)
   view.unmount()
-  expect(view.emitted('leave')?.[0][0]).toEqual({
+  expect(leave).toHaveBeenCalledTimes(1)
+  expect(leave).toHaveBeenCalledWith({
     version: 1,
     theme: 'helix',
     palette: 'aurora',
