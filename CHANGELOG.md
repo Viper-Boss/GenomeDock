@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- 质控报告增加覆盖图表，IGV.js 支持会话内标记、BED3/4 导入和长区间分页。修复部分窗口宽度下区间末端舍入触发的误报。
+- 四份公开参考新增固定校验值及可复现种子。默认 HTTPS，参考 BT 逐次确认。加强额度保护和旧下载恢复检查，提供可选的系统限速说明和 Windows 预览脚本。
+- 系统设置支持预览和保存两档本地诊断 JSON。新增离线回归和合成数据转换基准。
+- Explore depth charts and session-only BED intervals, review two levels of local diagnostics and verify four public references. Reference torrents now require per-download consent. Upload guards cover restarts and prevent implicit peer transfers on legacy web downloads.
+
 - 文件库增加只读体检、跨页双文件对比、按需依次复算 SHA-256 和按输入或输出查任务履历。修复末页移除登记后误报空库、切换详情残留旧操作和校验冲突后仍沿用旧摘要的问题。
 - Check the library, compare two registrations across pages, recompute their checksums on request and trace input or output jobs. Fixed empty last pages, stale drawer actions and reuse of disputed checksums.
 

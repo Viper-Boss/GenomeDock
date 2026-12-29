@@ -42,6 +42,8 @@ Just received your sequencing files? Use **GenomeDock** to check the delivery, f
 
 > **Development preview · outside v0.1.5**
 >
+> [Review coverage and local alignments](docs/USER_GUIDE.md#local-review-tools) one BED interval at a time. Preview either diagnostic export in Settings. Four [public references](docs/BT_DISTRIBUTION.md) have pinned MD5 and SHA-256 digests. HTTPS is the default. Check the [upload limits](docs/DOWNLOAD_LIMITS.md) before opting in to BitTorrent.
+>
 > Run [Library check](docs/USER_GUIDE.md#library-check) to find unavailable files, stored checksum matches and files that only match in size. Pick two across pages to compare, review the read volume before hashing, or open either file's job history.
 >
 > [PR #51](https://github.com/Viper-Boss/GenomeDock/pull/51) adds [issue filters and lookup by original line](docs/media/incremental/delivery-lookup-en-1280.png), [comparison with a corrected manifest](docs/media/incremental/delivery-compare-en-1280.png) and a [printable HTML summary](docs/media/incremental/delivery-report-en-1280.png). The export identifies files by number. Check the correspondence before saving it.

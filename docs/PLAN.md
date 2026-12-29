@@ -33,13 +33,11 @@ P0 工具平台安全修复已合入。P1 本地工作台、P2 质量摘要与�
    按公开资料实现，开发环境无法访问 developer.fnnas.com。若官方 `fnpack` 可用，`build-fpk.sh` 会优先调用它。
    需在 x86 与 ARM 设备上各安装一次并确认：图标、端口、共享目录授权、卸载保留数据。
 2. **30× 实测性能**：用真实 30× CRAM 测 CRAM→BAM / FASTQ 的时长、内存、磁盘峰值，校准空间估算系数。
-3. **发布 BT 种子**：维护者下载并校验官方参考后，用 `genomedock-server make-torrent` 生成种子，
-   写入 `manifest.json` 的 `bt` 字段（见 `docs/BT_DISTRIBUTION.md`）。
-4. 下载限额的 OS 级硬限速（当前为 2 s 采样，可能有少量超额）。
-5. V1.1：HTML 报告、更多 QC 图表；V1.2 方向包括扩大 IGV.js 浏览范围、增加本地注释轨道。当前预览使用鉴权区间请求，后续需验证全量注释索引开销和不同平台的文件保存行为。
-6. 代码签名（Windows Authenticode）：SignPath Foundation 已接入 CI（`docs/CODE_SIGNING.md`），
-   需维护者按 `docs/SIGNPATH_APPLICATION.md` 发布未签名 v0.1.0、提交申请并在获批后填写凭据。
-7. 诊断包导出（脱敏级别选择）。
+3. **开发预览 · 公开参考**。已核验 [4 份压缩文件和种子](BT_DISTRIBUTION.md)，逐次授权 BT。未核验条目保持受限。
+4. **开发预览 · 上传保护**。引擎按共享额度降速或暂停。提供 [Windows 临时策略脚本和 Linux 隔离部署示例](DOWNLOAD_LIMITS.md)。实际系统限速、重启清理待管理员在目标环境验证。应用采样可能超额。
+5. **开发预览 · 质控与浏览**。HTML 报告、覆盖图表、本地注释和 BED 标记可用。长区间分窗加载。全量索引开销与跨平台保存体验随实机验收复核。
+6. **不在本轮范围 · Windows 签名**。保留 [SignPath 接入](CODE_SIGNING.md)及[申请说明](SIGNPATH_APPLICATION.md)，继续提供未签名安装包。
+7. **开发预览 · 诊断包**。已支持两档固定字段、逐字预览、确认保存和内容变更后重新确认。见[验证记录](INCREMENTAL.md)。
 
 ## 指数和个人位点研究预览
 
