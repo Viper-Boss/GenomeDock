@@ -82,7 +82,9 @@ Confirming the download rechecks each compared file’s registration with your o
 
 ## 1. 你的基因数据
 
-- CRAM/BAM/SAM/VCF/FASTQ/FASTA 文件只在自己的电脑或 NAS 上处理，**从不上传**，也从不做种或加入 BT。
+- 个人 CRAM/BAM/SAM/VCF/FASTQ/FASTA 文件只在自己的电脑或 NAS 上处理，**从不上传**，也从不做种或加入 BT。用户主动选择分发的公开参考见第 3 节。
+- 开发版的区间标记和 BED 标签只保存在当前页面内存中。浏览时会向自己的 GenomeDock 服务请求所选坐标的数据。切换比对文件或参考、离开浏览器会清空标记。原 BED 文件仍留在本机。
+- 诊断包由页面按固定字段生成，基础档包括软件版本、运行模式、数据库结构版本、离线开关和事件连接状态。扩展档另含受限的工具信息。两档均不包含个人文件、路径、命令、日志或凭据。保存的 JSON 由你管理，分享前请检查软件和工具版本信息。
 - 主数据库保存路径、文件头摘要和任务信息。开启断点后，应用数据目录 local-analysis 会保存含个人读段的分段、校验值和索引。它们未另行加密。成功后清理，取消、失败、中断时保留，可在任务中心清除。强制终止时输出目录也可能留下临时文件。请限制数据目录权限和备份范围。
 - ClinVar 索引只保存导入的公开记录子集及来源版本信息。建库路径会保留在本地任务记录中。查询通过本机或 NAS 的 POST 请求提交，不写入查询历史，不调用第三方服务。浏览器与 NAS 间请使用可信网络及加密连接。移除索引不会删除来源文件或清除任务历史。
 - BAM / CRAM 重新比对在输出目录临时保存私密的输入快照、参考、FASTQ、排序数据和新 BAM。合成的单一读组可保留样本名，结果和索引仍是个人数据。用受保护的本地目录，避免云同步或公开共享。强制退出后请检查 .realign-part- 临时目录。任务历史包含本地文件标识、参考摘要、比对前后计数和资源估算。手动导出的 JSON 仅含汇总指标，不含文件路径、样本名和哈希。请自行保管。
@@ -130,6 +132,10 @@ Desktop preview builds with `offline-first` start offline with usage statistics 
 
 ## 3. 只在你操作时才发生的联网
 
+开发预览中，参考目录默认通过发布方 HTTPS 获取数据。启用下载设置里的 BT 选项后，还需对具体下载单独确认。BT 节点可能看到 IP 和资源标识，下载期间及完成后可能上传该公开资源。取消新下载的选择不会停止已提交的任务。手动添加磁力链接和种子是独立操作，只应用于有权公开分享的资源。关闭 BT 上传可将每日额度设为 0 B。要阻止所有下载引擎联网，请开启完全离线模式。
+
+The preview defaults to official HTTPS for references. Peer transfers need both a settings preference and approval for the individual download. Peers can see the IP and resource identifier, and the public file may be shared during and after transfer. Previously submitted jobs retain their own settings. Use fully offline mode to stop the download engine.
+
 | 行为 | 连接对象 | 说明 |
 |---|---|---|
 | 对话模型连接测试或规划（实验预览） | 选定的 OpenAI、DeepSeek、自填公网 HTTPS 域名或本机 Ollama | 仅在用户主动测试或确认发送后调用。目标、内容和清除方式见[对话与自填 API](#对话与自填-api)。 |
@@ -138,9 +144,9 @@ Desktop preview builds with `offline-first` start offline with usage statistics 
 | 下载或更新 GENCODE | ftp.ebi.ac.uk | 仅在主动下载或重试时通过 HTTPS 访问固定版本的公开 GTF，可能发送续传字节范围。对方可见 IP、时间和公开版本。完全离线时禁止，查询推荐版在本机完成。不会传送基因名、样本、序列、路径或查询区间。 |
 | 下载 Ensembl 参考映射 | ftp.ensembl.org | 仅在用户点击「下载并使用」时通过 HTTPS 下载所选方向的公开 chain。对方可见请求 IP、时间及方向。只访问两个固定地址，拒绝重定向，不发送样本、变异、文件名或用户路径。完全离线模式阻止下载，已有副本可离线校验使用。 |
 | 一键下载 / 更新 ClinVar | ftp.ncbi.nlm.nih.gov 的 GRCh37 或 GRCh38 公开目录 | 仅在主动提交或重试更新任务时通过 HTTPS 获取校验文件，必要时下载指定日期的公开 VCF。对方可见请求 IP、软件版本、所选参考版本和文件名。不会提交本地文件信息、位点或查询内容。完全离线模式下禁止更新。 |
-| 下载参考基因组 / 公开资源 | 资源目录中的官方源（NCBI、1000 Genomes/EBI、UCSC 等）或你输入的地址 | 通过内置 aria2 下载；会一并下载发布方的校验文件。 |
+| 下载参考基因组 / 公开资源 | 资源目录中的官方源（NCBI、1000 Genomes/EBI、UCSC 等）或你输入的地址 | 通过内置 aria2 下载。已固定 SHA-256 的参考使用内置值，其他条目按需读取发布方清单。 |
 | 安装开源生信工具与运行时 | 清单中固定版本的 GitHub Releases | 手动点击安装后通过 HTTPS 下载并核对 SHA-256。选择 Picard 时可能同时下载 Temurin 21，参考版本转换不会自动获取映射文件。没有强校验值的条目不提供自动安装。 |
-| BT 下载与做种 | BT 网络中的其他用户、DHT、种子里的 Tracker | 只用于**公开**参考数据。其他用户能看到你的 IP 和你在下载/做种的公开文件。每日上传配额可设为 0 关闭上传。 |
+| BT 下载与做种 | 其他节点、可选的 DHT、外部种子中的 Tracker | 内置种子不含 Tracker，新安装默认关闭 DHT。其他节点可能看到你的 IP 和公开资源标识。引擎重启后应用 DHT 设置。每日额度设为 0 会阻止 BT 传输。 |
 | “实时获取大小” | 官方资源的下载地址 | 发送 HTTP HEAD 请求读取文件大小。 |
 | 交给迅雷（Windows） | 由迅雷处理 | 只把公开资源的下载链接交给你已安装的迅雷。 |
 | Windows 安装 | Microsoft | 系统缺少 WebView2 运行库时，安装程序会从微软下载安装。 |
@@ -148,6 +154,10 @@ Desktop preview builds with `offline-first` start offline with usage statistics 
 GenomeDock **不检查更新、不上报崩溃、不含广告或第三方分析 SDK**。
 
 ## 4. 本地保存的数据
+
+诊断包由用户在系统设置中预览并手动保存。基础级只含程序版本、运行模式、数据库版本、离线模式和事件流状态。扩展级另含平台及六个内置工具的状态、版本和来源。不读取任务日志、文件路径、样本、账号、API 密钥或机器编号。保存前请确认内容，转发后对方仍可了解你的软件环境。浏览器中的临时区间标记和粘贴的 BED 文本不写入应用数据库，主动跳转时所选区间由本机或 NAS 读取。
+
+Diagnostics are prepared locally from selected fields and saved only after preview and confirmation. The optional extended view adds platform and built-in tool details. It excludes logs, paths, samples and credentials. Temporary interval marks remain in the page. Opening a region requests that interval from your own service.
 
 个人变异档案由你手动创建。本地 SQLite 明文保存代号、登记文件与参考的 ID、文件头与元数据摘要、时间、授权状态、收藏目标和笔记。同一账户可访问所有档案，请避免真名并保护 NAS、数据目录和备份。撤销授权暂停档案读取，保留笔记，不限制账户的其他文件功能。删除档案同步删除对应数据库条目，不删除源文件，不保证清除数据库日志、旧备份或其他已打开的页面。
 
@@ -173,7 +183,8 @@ project; the maintainers never receive your data.
 
 - **Optional model APIs.** No key is bundled. The app recognizes commands locally. A connection test uses the fixed `overview` label. After review, your own GenomeDock server can send fixed labels, an optional goal and menu, model settings and fixed instructions to OpenAI, DeepSeek, a public HTTPS provider you configure, or Ollama on the server's loopback interface. No chat text, filenames, paths, samples, references or results go to the model. Labels can disclose the kind of action requested.
 - A cloud provider receives your credential, IP address and request time, and may charge or retain records. Only trust a NAS you control, with HTTPS and request logging disabled. The application keeps keys in memory for the current chat. Disconnecting, leaving, resetting, signing out or detecting offline mode drops the key. This cannot recall requests or remove third-party copies. Full offline mode also blocks tests and Ollama. Submitted tasks and saved reports survive chat cleanup.
-- **Genome data** (CRAM/BAM/VCF/FASTQ/FASTA) is processed locally and is **never uploaded or shared over BitTorrent**.
+- **Personal genome data** (CRAM/BAM/VCF/FASTQ/FASTA) is processed locally and is **never uploaded or shared over BitTorrent**. Public reference downloads default to HTTPS. Using a catalog torrent requires both the setting and consent for that download. New installations disable DHT by default. Existing preferences persist. DHT changes take effect on engine restart.
+- **Local review tools.** BED labels stay in page memory. Viewing an interval requests its coordinates from your own server. The optional JSON export includes basic application state and, if selected, restricted tool information. Check the preview before saving or sharing it. No automatic submission occurs.
 - **Anonymous usage statistics (NKN) — opt-in for new users.** A random NKN key pair is generated
   locally at first start. After the first-run wizard, at most once every 24 hours the app sends three zero-fee
   SUBSCRIBE transactions to public NKN RPC nodes, containing only the key's public key / NKN address, the fixed

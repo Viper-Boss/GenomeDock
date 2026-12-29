@@ -66,7 +66,55 @@ impl Resource {
     /// Embedded .torrent bytes if a deterministic torrent was published.
     pub fn torrent(&self) -> Option<Vec<u8>> {
         let bt = self.bt.as_ref()?;
-        Torrents::get(&bt.torrent_file).map(|f| f.data.into_owned())
+        let data = Torrents::get(&bt.torrent_file)?.data;
+        self.valid_torrent(&data).then(|| data.into_owned())
+    }
+
+    // A resource can opt into a single, canonical web seed only. The BT
+    // info hash does not cover trackers or URLs. Check both independently.
+    fn valid_torrent(&self, data: &[u8]) -> bool {
+        use crate::torrent::{decode, inspect, piece_length_for, Bencode};
+        let (Some(bt), Some(c)) = (&self.bt, &self.checksum) else {
+            return false;
+        };
+        if !self.url.starts_with("https://")
+            || !bt.trackers.is_empty()
+            || c.algo != "sha256"
+            || !c
+                .value
+                .as_ref()
+                .is_some_and(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return false;
+        }
+        let Some(Bencode::Dict(fields)) = decode(data) else {
+            return false;
+        };
+        let Some(info @ Bencode::Dict(dict)) = fields.get(b"info".as_slice()) else {
+            return false;
+        };
+        if fields.len() != 3
+            || dict.len() != 4
+            || fields.get(b"created by".as_slice()) != Some(&Bencode::str("GenomeDock"))
+            || fields.get(b"url-list".as_slice()) != Some(&Bencode::List(vec![Bencode::str(&self.url)]))
+            || info.get("name").and_then(Bencode::as_str) != Some(&self.file_name())
+        {
+            return false;
+        }
+        let Some(len) = info.get("length").and_then(Bencode::as_int).filter(|&n| n > 0) else {
+            return false;
+        };
+        let len = len as u64;
+        let piece_len = piece_length_for(len);
+        if info.get("piece length").and_then(Bencode::as_int) != Some(piece_len as i64)
+            || !info
+                .get("pieces")
+                .and_then(Bencode::as_bytes)
+                .is_some_and(|pieces| pieces.len() as u64 == len.div_ceil(piece_len) * 20)
+        {
+            return false;
+        }
+        Bencode::Dict(fields).to_bytes() == data && inspect(data).is_ok_and(|t| t.info_hash == bt.info_hash)
     }
 }
 
@@ -135,6 +183,31 @@ mod tests {
             if let Some(bt) = &r.bt {
                 assert!(r.torrent().is_some(), "torrent file missing for {}", bt.info_hash);
             }
+        }
+    }
+
+    #[test]
+    fn only_exact_pinned_web_seeds_can_be_offered() {
+        use crate::torrent::{decode, Bencode};
+        let mut resources = load().resources.into_iter().filter(|r| r.bt.is_some()).peekable();
+        assert!(resources.peek().is_some());
+        for r in resources {
+            let bytes = r.torrent().unwrap();
+            let mut changed = r.clone();
+            changed.url = format!("https://example.invalid/{}", r.file_name());
+            assert!(!changed.valid_torrent(&bytes));
+            let mut changed = r.clone();
+            changed.bt.as_mut().unwrap().info_hash = "0".repeat(40);
+            assert!(!changed.valid_torrent(&bytes));
+            let mut changed = r.clone();
+            changed.checksum.as_mut().unwrap().value = None;
+            assert!(!changed.valid_torrent(&bytes));
+            let Some(Bencode::Dict(mut dict)) = decode(&bytes) else {
+                panic!()
+            };
+            dict.insert(b"announce".to_vec(), Bencode::str("https://example.invalid"));
+            assert!(!r.valid_torrent(&Bencode::Dict(dict).to_bytes()));
+            assert!(!r.valid_torrent(&bytes[..bytes.len() - 1]));
         }
     }
 

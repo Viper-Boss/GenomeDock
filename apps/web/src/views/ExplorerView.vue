@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { Activity, Check, Play, Telescope } from 'lucide-vue-next'
@@ -60,6 +60,8 @@ const selected = ref(''),
   tab = ref<'qc' | 'browse'>('qc'),
   initial = ref(''),
   bounds = ref<[number, number]>()
+const reportButton = ref<HTMLButtonElement>()
+let returnPoint: HTMLElement | null = null
 const alignments = computed(() => files.value.filter((f) => ['bam', 'cram'].includes(f.format) && f.exists))
 const vcfs = computed(() => files.value.filter((f) => f.format === 'vcf_gz' && f.bgzf && f.exists))
 const runs = computed(() => history.value.filter((w) => w.input_file_id === fileId.value))
@@ -137,6 +139,8 @@ watch(fileId, async (id) => {
   const n = ++ticket
   tab.value = 'qc'
   initial.value = ''
+  bounds.value = undefined
+  returnPoint = null
   source.value = ''
   target.value = ''
   keep.value = false
@@ -180,6 +184,7 @@ watch([source, target, detail, keep, active], async () => {
 })
 watch([() => wf.value?.id, () => wf.value?.state], async () => {
   const n = ++reportId
+  if (initial.value) backToReport()
   const record = wf.value
   jobs.value = []
   output.value = undefined
@@ -216,9 +221,19 @@ async function run(action = '') {
   }
 }
 function browse(name = '', range?: [number, number]) {
+  returnPoint = name && document.activeElement instanceof HTMLElement ? document.activeElement : null
   bounds.value = range
   initial.value = name
   tab.value = 'browse'
+  if (name) nextTick(() => reportButton.value?.focus())
+}
+function backToReport() {
+  const origin = returnPoint
+  returnPoint = null
+  initial.value = ''
+  bounds.value = undefined
+  tab.value = 'qc'
+  if (origin) nextTick(() => (origin.isConnected ? origin : reportButton.value)?.focus())
 }
 </script>
 <template>
@@ -289,8 +304,8 @@ function browse(name = '', range?: [number, number]) {
     </section>
     <template v-if="detail">
       <nav class="row wrap">
-        <button class="btn" :class="{ primary: tab === 'qc' }" @click="tab = 'qc'">
-          <Activity :size="16" />{{ l('一键分析与质控', 'Run & report') }}
+        <button ref="reportButton" data-test="qc-back" class="btn" :class="{ primary: tab === 'qc' }" @click="backToReport">
+          <Activity :size="16" />{{ initial ? l('返回质控报告', 'Back to QC report') : l('一键分析与质控', 'Run & report') }}
         </button>
         <button class="btn" :class="{ primary: tab === 'browse' }" @click="browse()">
           <Telescope :size="16" />{{ l('浏览区间', 'Browse region') }}
@@ -302,7 +317,7 @@ function browse(name = '', range?: [number, number]) {
         :initial="initial"
         :bounds="bounds"
         :file="initial && output ? output : detail.file"
-        :reference="(initial && output ? realigned?.params.target_reference_id : source) || ''"
+        :reference="(initial && output ? realigned?.params?.target_reference_id : source) || ''"
         :vcfs="vcfs"
       />
       <template v-else>
@@ -404,8 +419,10 @@ function browse(name = '', range?: [number, number]) {
           </div>
           <div v-if="wf.error_message" class="notice">{{ wf.error_message }}</div>
         </section>
-        <template v-if="jobs.length"
-          ><div v-if="output" class="row wrap small">
+      </template>
+      <!-- Retain local selection while browsing. A run/file change drops the scan. -->
+      <div v-if="jobs.length" v-show="tab === 'qc'" class="stack">
+          <div v-if="output" class="row wrap small">
             {{ l('报告对应新文件', 'Report for new alignment') }} · {{ output.display_name
             }}<button
               v-if="output.header?.sequences.length"
@@ -424,17 +441,18 @@ function browse(name = '', range?: [number, number]) {
             </button>
           </div>
           <GenomeReport
+            :key="[selected, live.filesTick, live.refsTick, live.connected].join(':')"
             :jobs="jobs"
             :vcfs="vcfs"
             :file="realigned ? (output?.id ?? '') : detail.file.id"
-            :reference="(realigned ? realigned.params.target_reference_id : source) || ''"
+            :reference="(realigned ? realigned.params?.target_reference_id : source) || ''"
             @browse="
               (name, range) => {
                 if (!realigned || output) browse(name, range)
               }
             " /><RealignReport v-if="realigned?.result?.quality" :result="realigned.result"
-        /></template>
-      </template>
+        />
+      </div>
     </template>
   </div>
 </template>

@@ -1,11 +1,12 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { computed, inject, onMounted, ref, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { FolderOpen, RefreshCw, Sparkles, Settings2, Server, LockKeyhole } from 'lucide-vue-next'
 import PathPicker from '../components/PathPicker.vue'
 import UsagePanel from '../components/UsagePanel.vue'
+import DiagnosticsPanel from '../components/DiagnosticsPanel.vue'
 import { api, errorText } from '../api/client'
 import type { PerformanceSettings, StorageSettings } from '../api/types'
 import { minimapVersion, useAlignmentEngines } from '../utils/alignmentEngines'
@@ -19,8 +20,26 @@ const route = useRoute()
 const router = useRouter()
 const app = useApp()
 const openAssistant = inject<() => void>('genomedock.openAssistantSettings')
-const tabs = computed(() => ['general', 'assistant', 'storage', 'performance', 'engines', 'privacy', ...(app.auth?.mode === 'server' ? ['account'] : []), 'about'])
+const tabs = computed(() => ['general', 'assistant', 'storage', 'performance', 'engines', 'privacy', 'diagnostics', ...(app.auth?.mode === 'server' ? ['account'] : []), 'about'])
+function tabLabel(k: string) {
+  if (k === 'assistant') return locale.value === 'en' ? 'AI & API' : 'AI 与 API'
+  if (k === 'diagnostics') return locale.value === 'en' ? 'Diagnostics' : '诊断包'
+  return t('settings.' + k)
+}
 const tab = ref((route.query.tab as string) || 'general')
+const tabBar = ref<HTMLElement>()
+watch([tabBar, tab, tabs, locale], () => {
+  const bar = tabBar.value
+  const index = tabs.value.indexOf(tab.value)
+  if (!bar || index < 0) return
+  const active = bar.children[index]
+  if (!active) return
+  // Reveal a deep-linked tab on narrow screens without scrolling the page.
+  const bounds = bar.getBoundingClientRect()
+  const item = active.getBoundingClientRect()
+  if (item.left < bounds.left) bar.scrollLeft += item.left - bounds.left
+  else if (item.right > bounds.right) bar.scrollLeft += item.right - bounds.right
+}, { flush: 'post' })
 watch(tab, (v) => router.replace({ query: { tab: v } }))
 watch(() => route.query.tab, (v) => v && (tab.value = v as string))
 
@@ -33,7 +52,12 @@ const pw = ref({ old: '', new1: '', new2: '' })
 const pwError = ref('')
 const picking = ref<'output' | 'temp' | 'public' | null>(null)
 
-onMounted(async () => {
+// A direct diagnostics link needs only cached, non-identifying application
+// status. Do not fetch paths or account sessions just to prepare an export.
+let requestedSettings = false
+watch(tab, async (current) => {
+  if (current === 'diagnostics' || requestedSettings) return
+  requestedSettings = true
   try {
     ;[storage.value, perf.value, onboarding.value] = await Promise.all([
       api.get<StorageSettings>('/api/v1/settings/storage'),
@@ -44,7 +68,7 @@ onMounted(async () => {
   } catch (e) {
     app.fail(e)
   }
-})
+}, { immediate: true })
 
 async function save(key: string, value: unknown) {
   try {
@@ -90,8 +114,8 @@ async function setLang(l: 'zh-CN' | 'en') {
 <template>
   <div class="page">
     <div class="page-head"><div><h1>{{ t('settings.title') }}</h1></div></div>
-    <div class="tabs">
-      <button v-for="k in tabs" :key="k" :class="{ active: tab === k }" @click="tab = k">{{ k === 'assistant' ? (locale === 'en' ? 'AI & API' : 'AI 与 API') : t('settings.' + k) }}</button>
+    <div ref="tabBar" class="tabs">
+      <button v-for="k in tabs" :key="k" type="button" :aria-pressed="tab === k" :class="{ active: tab === k }" @click="tab = k">{{ tabLabel(k) }}</button>
     </div>
 
     <section v-if="tab === 'general'" class="card stack narrow">
@@ -204,6 +228,8 @@ async function setLang(l: 'zh-CN' | 'en') {
       <div class="card-title">{{ t('usage.title') }}</div>
       <UsagePanel />
     </section>
+
+    <DiagnosticsPanel v-else-if="tab === 'diagnostics'" class="narrow" />
 
     <section v-else-if="tab === 'account'" class="card stack narrow">
       <div class="card-title">{{ t('settings.password') }}</div>

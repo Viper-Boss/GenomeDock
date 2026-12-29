@@ -6,6 +6,7 @@ import { useRouter } from 'vue-router'
 import { ArrowDown, ArrowUp, Download, FileArchive, Globe, Magnet, Pause, Play, Plus, Radio, Settings2, Trash2, Wifi, X, Zap } from 'lucide-vue-next'
 import LineChart from '../components/LineChart.vue'
 import Modal from '../components/Modal.vue'
+import ReferenceDownload from '../components/ReferenceDownload.vue'
 import { api, errorText, requestId } from '../api/client'
 import type { CatalogEntry, DownloadRecord, DownloadSettings, DownloadsView } from '../api/types'
 import { useApp } from '../stores/app'
@@ -75,6 +76,8 @@ const items = computed(() => {
 const hist = computed(() => view.value?.speed_history ?? [])
 const labels = computed(() => hist.value.map((p) => new Date(p.time).toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit' })))
 const quota = computed(() => view.value?.quota)
+const btBlocked = computed(() => quota.value?.bt_blocked ?? quota.value?.reached)
+const en = computed(() => locale.value === 'en')
 
 function pct(d: DownloadRecord) {
   return d.total_bytes ? d.completed_bytes / d.total_bytes : 0
@@ -142,19 +145,15 @@ async function remove() {
     removing.value = false
   }
 }
-async function download(c: CatalogEntry) {
-  try {
-    await api.post('/api/v1/references/download', { resource_id: c.id, client_request_id: requestId() })
-    app.toast(t('refs.downloadStarted'), 'ok')
-    load()
-  } catch (e) {
-    app.fail(e)
-  }
-}
 async function saveSettings() {
   if (!settings.value) return
   const s = { ...settings.value }
   s.daily_upload_quota = quotaChoice.value === 'unlimited' ? null : quotaChoice.value === 'custom' ? Math.round(customGb.value * GB) : Math.round(Number(quotaChoice.value) * GB)
+  if (s.daily_upload_quota !== null && (!Number.isSafeInteger(s.daily_upload_quota) ||
+    s.daily_upload_quota < 0 || (quotaChoice.value === 'custom' && typeof customGb.value !== 'number'))) {
+    app.toast(en.value ? 'Enter a valid daily quota in GiB.' : '请输入有效的每日上传额度，单位 GiB。', 'err')
+    return
+  }
   try {
     await api.put('/api/v1/settings/downloads', s)
     settings.value = s
@@ -217,7 +216,9 @@ const mbps = (v: number) => +(v / 1024 / 1024).toFixed(2)
               </div>
               <div class="da">
                 <button v-if="['active', 'waiting', 'seeding'].includes(d.status)" class="btn sm icon-only" :title="t('common.pause')" @click="act(d, 'pause')"><Pause :size="15" /></button>
-                <button v-else-if="['paused', 'error'].includes(d.status)" class="btn sm icon-only" :title="t('common.resume')" :disabled="app.usage?.offline" @click="act(d, 'resume')"><Play :size="15" /></button>
+                <button v-else-if="['paused', 'error'].includes(d.status)" class="btn sm icon-only" :title="t('common.resume')" :disabled="app.usage?.offline || (btBlocked && ['magnet','torrent'].includes(d.source_kind))" @click="act(d, 'resume')"><Play :size="15" /></button>
+                <button v-if="d.status === 'paused' && d.quota_paused && settings?.auto_resume_next_day" class="btn sm"
+                  :disabled="app.usage?.offline" @click="act(d, 'pause')">{{ en ? 'Keep paused' : '保持暂停' }}</button>
                 <button class="btn sm icon-only" :title="t(isFinished(d) ? 'dl.deleteDownload' : 'dl.cancelDownload')" :aria-label="t(isFinished(d) ? 'dl.deleteDownload' : 'dl.cancelDownload')" @click="askRemove(d)"><Trash2 v-if="isFinished(d)" :size="15" /><X v-else :size="15" /></button>
               </div>
             </div>
@@ -245,8 +246,16 @@ const mbps = (v: number) => +(v / 1024 / 1024).toFixed(2)
             </div>
             <label class="row"><span class="switch"><input v-model="settings.auto_resume_next_day" type="checkbox" /><span /></span>{{ t('dl.settings.autoResume') }}</label>
             <label class="row"><span class="switch"><input v-model="settings.enable_dht" type="checkbox" /><span /></span>{{ t('dl.settings.dht') }}</label>
+            <div class="small muted">
+              {{ en ? 'DHT and port changes apply the next time the download engine starts. Offline mode stops it immediately.' :
+                'DHT 和监听端口在下次启动下载引擎时生效。需要立即停止时，请开启完全离线模式。' }}
+            </div>
             <label class="row"><span class="switch"><input v-model="settings.prefer_bt" type="checkbox" /><span /></span>{{ t('dl.settings.preferBt') }}</label>
-            <div class="notice small">{{ t('dl.settings.quotaNote') }}</div>
+            <div class="notice small">
+              {{ en ? 'BT slows as the daily allowance runs low. The last 16 KiB are reserved. HTTP downloads can continue.' :
+                '每日上传额度越少，BT 上传速度越低。剩余 16 KiB 时暂停 BT，HTTP 下载可继续。' }}
+              {{ t('dl.settings.quotaNote') }}
+            </div>
             <div class="row"><span class="spacer" /><button class="btn primary" @click="saveSettings">{{ t('common.save') }}</button></div>
           </div>
         </section>
@@ -294,10 +303,23 @@ const mbps = (v: number) => +(v / 1024 / 1024).toFixed(2)
 
         <section class="card stack">
           <div class="card-title"><Settings2 :size="18" class="icon" />{{ t('dl.settings.todayUsage') }}</div>
-          <div class="progress"><div :style="{ width: (quota?.percent ?? 0) + '%' }" :class="{ warnbar: quota?.reached }" /></div>
+          <div v-if="view?.engine.dht_enabled" class="notice warn small" role="status" data-test="dht-active">
+            {{ en ? 'DHT is enabled for BT peer discovery. Peers can see your IP. Review Download settings.' :
+              '下载引擎已允许 DHT 发现 BT 节点，其他节点可见你的 IP。可在下载设置中关闭。' }}
+          </div>
+          <div class="progress"><div :style="{ width: (quota?.percent ?? 0) + '%' }" :class="{ warnbar: btBlocked }" /></div>
           <div class="row small num"><span>{{ bytes(quota?.used_bytes ?? 0) }} / {{ quota?.quota_bytes === null ? t('common.unlimited') : bytes(quota?.quota_bytes ?? 0) }}</span><span class="spacer" /><span>{{ quota?.percent !== null && quota?.percent !== undefined ? quota.percent.toFixed(0) + '%' : '' }}</span></div>
           <div class="small muted">{{ t('dl.settings.resetAt') }}: {{ dateTime(quota?.next_reset, locale) }} · {{ t('dl.settings.tz') }} UTC{{ quota?.timezone }}</div>
-          <div v-if="quota?.reached" class="notice warn small">{{ t('dl.status.paused') }} — {{ t('dl.quotaPaused') }}</div>
+          <div v-if="quota && quota.remaining_bytes !== null" class="small num" data-test="quota-left">
+            {{ en ? 'Remaining today' : '今日剩余' }} · {{ bytes(quota.remaining_bytes) }}
+          </div>
+          <div v-if="btBlocked" class="notice warn small" role="status" data-test="quota-blocked">
+            {{ quota?.reached ? t('dl.quotaPaused') : en ? 'BT paused to reserve the last 16 KiB.' : '为保留最后 16 KiB 额度，已暂停 BT。' }}
+            {{ en ? 'HTTP downloads can continue.' : 'HTTP 下载可继续。' }}
+          </div>
+          <div v-else-if="view?.engine.running && quota?.effective_upload_bps" class="small num" data-test="quota-rate">
+            {{ en ? 'BT upload limit' : '当前 BT 上传限速' }} · {{ speed(quota.effective_upload_bps) }}
+          </div>
         </section>
 
         <section class="card stack">
@@ -307,7 +329,7 @@ const mbps = (v: number) => +(v / 1024 / 1024).toFixed(2)
             <span class="spacer" />
             <span v-if="c.local_status === 'verified'" class="tag ok">✓</span>
             <button v-else-if="c.download_id" class="btn sm" @click="router.push('/downloads')">{{ t('refs.downloading') }}</button>
-            <button v-else class="btn sm primary" :disabled="app.usage?.offline" @click="download(c)">{{ t('refs.download') }}</button>
+            <ReferenceDownload v-else :entry="c" @started="load()" />
           </div>
         </section>
       </div>

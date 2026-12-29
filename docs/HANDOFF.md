@@ -187,7 +187,7 @@ pnpm -C apps/desktop install && pnpm -C apps/desktop tauri build
 | 2 | 飞牛 fpk 在真机上安装 | 安装向导里的统计开关是否生效；桌面图标能否打开；能否登记 NAS 上的文件 |
 | 3 | NKN 统计在真实网络上的表现 | 开着软件等 1–2 分钟，看“设置 → 隐私与统计 → 本机签到”是否变成“已上链”，人数是否 ≥ 1。节点发现依赖 `getneighbor` 返回 `addr` 和 `jsonRpcPort` 字段，这一点只按官方源码推断过，没有实测 |
 | 4 | 真实 30× 全基因组数据 | CRAM 15–20 GB。检查 CRAM→BAM 的耗时、磁盘空间估算是否准确、资源监控是否正常 |
-| 5 | 参考基因组下载 | GRCh38 约 3 GB，走 BT 加官方 Web Seed，要测国内网络下的速度和可用性 |
+| 5 | 参考基因组下载 | 开发分支默认官方 HTTPS。仅允许在已核验的公开参考上逐次确认 BT，需分别验证 HTTPS 和自愿开启的 Web Seed 下载。见 [下载限制](DOWNLOAD_LIMITS.md) |
 
 ---
 

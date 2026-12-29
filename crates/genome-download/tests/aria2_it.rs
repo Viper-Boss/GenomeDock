@@ -43,13 +43,37 @@ async fn aria2_downloads_over_rpc() {
         enable_dht: false,
         seed_ratio: 0.0,
         seed_time_minutes: 0,
-        max_download_limit: 0,
-        max_upload_limit: 0,
+        max_download_limit: 4_194_304,
+        max_upload_limit: 65_536,
         user_agent: "GenomeDock-test".into(),
         ca_certificate: None,
     };
+    std::fs::create_dir_all(&cfg.state_dir).unwrap();
+    let restored = "f000000000000042";
+    std::fs::write(
+        cfg.state_dir.join("aria2.session"),
+        format!("http://127.0.0.1:{port}/test.bin\n gid={restored}\n pause=false\n follow-torrent=mem\n"),
+    )
+    .unwrap();
     let a = Aria2::start(&cfg).await.expect("aria2 start");
     assert!(a.version.starts_with('1'));
+    a.rpc.verify_speed_limits(4_194_304, 65_536).await.unwrap();
+    let before = a.rpc.tell_status(restored).await.unwrap();
+    assert_eq!(before.status, "paused");
+    assert_eq!(before.completed_length, 0);
+    assert!(!cfg.dir.join("test.bin").exists());
+    let options = a.rpc.call("aria2.getOption", vec![json!(restored)]).await.unwrap();
+    assert_eq!(options["follow-torrent"], "false");
+    assert_eq!(options["follow-metalink"], "false");
+    a.rpc.remove(restored).await.unwrap();
+    a.rpc
+        .change_global_option(json!({
+            "max-overall-upload-limit": "1", "max-overall-download-limit": "2097152"
+        }))
+        .await
+        .unwrap();
+    a.rpc.verify_speed_limits(2_097_152, 1).await.unwrap();
+    assert!(a.rpc.verify_speed_limits(2_097_152, 0).await.is_err());
     let gid = a
         .rpc
         .add_uri(&[format!("http://127.0.0.1:{port}/test.bin")], json!({"split": "1"}))

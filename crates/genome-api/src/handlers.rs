@@ -646,6 +646,8 @@ pub struct DownloadRefReq {
     resource_id: String,
     #[serde(default)]
     force_http: bool,
+    #[serde(default)]
+    allow_reference_bt: bool,
     client_request_id: Option<String>,
 }
 
@@ -659,6 +661,7 @@ pub async fn download_reference(
             downloads::AddRequest {
                 resource_id: Some(r.resource_id),
                 force_http: r.force_http,
+                allow_reference_bt: r.allow_reference_bt,
                 client_request_id: r.client_request_id,
                 ..Default::default()
             },
@@ -938,7 +941,6 @@ pub async fn put_settings_downloads(
         return Err(AppError::invalid("下载设置超出范围", "Download settings out of range").into());
     }
     downloads::apply_settings(&s.app, &d).await?;
-    s.app.put_setting(KEY_DOWNLOADS, d).await?;
     Ok(ok())
 }
 

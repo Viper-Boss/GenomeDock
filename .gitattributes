@@ -2,3 +2,4 @@ crates/genome-service/src/genome/frequencies/phased.json text eol=lf
 
 vendor/glib-0.18.5/** -text
 packaging/engines/aria2-COPYING.txt text eol=lf
+crates/genome-download/resources/torrents/*.torrent binary

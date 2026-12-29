@@ -134,11 +134,12 @@ export interface DownloadRecord {
 export interface QuotaStatus {
   local_date: string; timezone: string; used_bytes: number; quota_bytes: number | null
   remaining_bytes: number | null; reached: boolean; next_reset: string; percent: number | null
+  bt_blocked?: boolean; effective_upload_bps?: number
 }
 export interface SpeedPoint { time: string; download_bps: number; upload_bps: number }
 export interface DownloadsView {
   items: DownloadRecord[]; download_bps: number; upload_bps: number; active: number
-  quota: QuotaStatus; engine: { running: boolean; version: string | null; error: string | null }
+  quota: QuotaStatus; engine: { running: boolean; dht_enabled?: boolean; version: string | null; error: string | null }
   speed_history: SpeedPoint[]
 }
 

@@ -1,5 +1,22 @@
 # 用户指南 / User guide
 
+## 质控、区间标记与诊断包
+
+以下为开发版预览。可以先从质控报告的覆盖图表找到需要复查的区域，再到基因组浏览器查看具体的比对记录。低覆盖只说明该区域的可用数据有限，不能据此判断是否存在变异。
+
+1. 在浏览器选好本地比对文件和匹配的参考，打开一个区间。可标记当前窗口，也可把「覆盖盲区」导出的 BED 文件拖到标记面板。导入前请核对参考版本，染色体名称一致不能证明两个版本相同。
+2. 可用制表符分隔的 BED3/4，最多 64 KiB，共 128 个标记。例如 `chr1`、`0`、`1` 三列表示 chr1 的第 1 个碱基。无需手动给起点加一。长区间按每页最多 20,000 bp 查看。
+3. 按名称筛选并逐个复查。切换文件、参考或离开浏览器会清空本次标记。需要以后继续时，请自行保存原 BED。
+4. 排查软件问题可打开「系统设置 → 诊断包」，选择基础信息或增加工具状态，核对预览后确认并保存 `GenomeDock-Diagnostics.json`。若状态变化，请重新核对。浏览器提示下载后，请检查本机保存位置。文件不会自动发送。
+
+[区间深度示例](media/incremental/region-depth-zh-CN.png) · [标记示例](media/incremental/session-marks-zh-CN.png) · [诊断预览](media/incremental/diagnostics-preview.png)。示例使用合成数据或模拟状态。
+
+### Local review tools
+
+In the development build, start with the depth chart, then open a matching alignment and reference in the browser. Mark a window or paste or drop a tab-separated BED3/4 file. Check the assembly before importing. BED starts at zero and excludes the end. The browser converts coordinates for display. It accepts up to 64 KiB and 128 marks, and reads at most 20,000 bases per window. Keep your original BED file. Changing the file or reference or leaving the browser clears all marks.
+
+In Settings → Diagnostics, inspect the basic or extended preview before saving. If the contents change, confirm the new preview. Check your downloads for `GenomeDock-Diagnostics.json`. Nothing is sent automatically.
+
 ## 文件库体检与对比
 
 开发版功能，v0.1.5 安装包尚未包含。下面以复制到移动硬盘后的两份同名文件为例。
@@ -396,7 +413,7 @@ docker compose -f packaging/docker/compose.yaml up -d --build
 2. 打开文件详情 → **基本信息**，查看「参考匹配」：
    - 已有完全匹配的参考 → 自动关联，显示绿色“完全匹配 · 已按 MD5 校验”。
    - 没有 → 显示“根据文件头推测：GRCh37/GRCh38（候选，未验证）”及可下载候选。点「下载」。
-3. **下载管理** 中可看到进度。下载完成后自动：校验发布方 MD5（如有）→ 解压 → `samtools faidx` →
+3. **下载管理** 中可看到进度。开发版目录中未固定可靠校验值的条目需要手动导入已核实的 FASTA。其余条目下载后先核对压缩文件 SHA-256，再解压 → `samtools faidx` →
    计算每条序列 MD5 → 入库 → 自动与已登记文件重新匹配。
 4. **格式转换 → CRAM → BAM**，选择文件，点「开始转换」。任务在后台运行，右下角出现**资源监控**
    （CPU / 内存 / 磁盘读写与 samtools 进程），全部任务结束后自动隐藏。
@@ -416,10 +433,8 @@ docker compose -f packaging/docker/compose.yaml up -d --build
 
 ## 4. 下载与 BT
 
-- 官方资源默认走 HTTPS。维护者为某个资源发布了种子后，会自动改用 **BT + 官方 Web Seed**：
-  有其他 GenomeDock 用户做种时从他们那里下载，没有人时仍从官方 HTTPS 源下载。
-- **每日 BT 上传配额**（默认 10 GiB）：达到后立即暂停 BT 任务并停止做种，当天不再自动恢复；
-  可选“次日自动恢复”。设置为 0 B 表示不上传，BT 资源改走 HTTPS。
+- 公开参考默认使用官方 HTTPS。在「下载管理 → 下载设置」允许逐次选择 BT 后，从参考目录或推荐卡点下载，勾选本次许可才会使用 BT 和官方源。其他节点可能看到你的 IP 和资源标识。取消或重新打开后需重新选择。
+- **每日 BT 上传配额**默认 10 GiB。临近上限时会降低引擎上传速度，剩余不超过 16 KiB 时暂停 BT。每日额度设为 0 B 将阻止 BT，公开参考仍可用 HTTPS。速度选项的 0 表示不限速。可选次日自动恢复由额度暂停的任务。采样不能保证运营商计费字节上限，详见[限速与上传额度](DOWNLOAD_LIMITS.md)。
 - 私人 CRAM/BAM/VCF/FASTQ **永远不会**被做种或加入 BT。
 - Windows 上检测到已安装迅雷时，新建下载处会出现「交给迅雷」（由迅雷下载，GenomeDock 不跟踪其进度）。
 

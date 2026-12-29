@@ -96,9 +96,9 @@ impl Default for DownloadSettings {
             auto_resume_next_day: false,
             seed_ratio: 2.0,
             seed_time_minutes: 24 * 60,
-            enable_dht: true,
+            enable_dht: false,
             bt_listen_ports: "6881-6889".into(),
-            prefer_bt: true,
+            prefer_bt: false,
         }
     }
 }
@@ -255,6 +255,7 @@ mod tests {
     fn defaults_are_safe() {
         let d = DownloadSettings::default();
         assert_eq!(d.daily_upload_quota, Some(10 << 30));
+        assert!(!d.enable_dht && !d.prefer_bt);
         assert!(
             UsageStatsSettings::default().is_enabled(),
             "anonymous stats are on by default"
@@ -270,7 +271,9 @@ mod tests {
         // partial JSON fills in defaults
         let s: DownloadSettings = serde_json::from_str(r#"{"max_concurrent": 5}"#).unwrap();
         assert_eq!(s.max_concurrent, 5);
-        assert!(s.enable_dht);
+        assert!(!s.enable_dht && !s.prefer_bt);
+        let old: DownloadSettings = serde_json::from_str(r#"{"enable_dht":true}"#).unwrap();
+        assert!(old.enable_dht, "a saved preference remains visible on upgrade");
         let st: StorageSettings = serde_json::from_str(r#"{"output_dir": "/tmp"}"#).unwrap();
         assert_eq!(st.output_dir, "/tmp");
         assert!(st.temp_dir.is_empty());

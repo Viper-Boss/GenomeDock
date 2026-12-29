@@ -213,16 +213,16 @@
 | POST | `/files/{id}/match` · PUT `/files/{id}/reference` `{reference_id}` | 自动匹配 / 关联（仅完全匹配可关联） |
 | GET | `/fs/browse?path=` · POST `/fs/discover` `{path,max_depth}` | 授权目录浏览（NAS） |
 | GET | `/references` · `/references/catalog?live=true` · `/references/{id}/contigs` | 参考库 / 官方资源 / 序列 MD5 |
-| POST | `/references/import` `{path,name}` · `/references/download` `{resource_id}` · `/references/match` | 导入 / 下载 / 匹配 |
+| POST | `/references/import` `{path,name}` · `/references/download` `{resource_id,allow_reference_bt?,force_http?,client_request_id?}` · `/references/match` | 导入 / 下载 / 匹配，默认 HTTPS |
 | DELETE | `/references/{id}` | 删除登记（被引用时 409 IN_USE） |
 | POST | `/jobs` | 创建任务，按 `kind` 提交输入和输出参数 |
 | POST | `/instrument/preview` · `/archive/space` | 预览仪器目录、查询归档输出卷空间 |
 | POST | `/jobs/lookup` · `/jobs/{id}/archive-path` · `/jobs/{id}/archive-inspection` | 按请求号核对读段 ZIP、查看成品位置、检查未成功任务的原定输出 |
 | GET | `/jobs?group=all\|running\|waiting\|completed\|failed\|archive&page=1&page_size=50` · `/jobs/{id}` · `/jobs/{id}/events` | 任务分页、详情和事件记录 |
 | POST | `/jobs/{id}/cancel` · `/jobs/{id}/retry` | 取消 / 重试 |
-| GET/POST | `/downloads` `{uri \| torrent_base64 \| resource_id}` | 下载列表 / 新建 |
+| GET/POST | `/downloads` `{uri \| torrent_base64 \| resource_id}` | 列表含当前引擎的 `engine.dht_enabled`。新建目录任务时，两个下载接口均需当次 `allow_reference_bt: true`、设置 `prefer_bt`、额度允许和有效种子才能使用 BT，`force_http: true` 优先 |
 | POST | `/downloads/{id}/pause` · `/resume` · DELETE `/downloads/{id}?delete_files=` | 控制 |
-| GET | `/downloads/upload-quota/today` | 今日 BT 上传、配额、重置时间 |
+| GET | `/downloads/upload-quota/today` | 今日 BT 上传、配额、重置时间、`bt_blocked` 与 `effective_upload_bps`（字节/秒）。判断能否传输请读取布尔字段，详见[额度规则](DOWNLOAD_LIMITS.md) |
 | POST | `/downloads/thunder-link` `{url}` | 生成 `thunder://` 链接 |
 | GET/PUT | `/settings/{general\|performance\|downloads\|storage}` | 设置 |
 | GET | `/engines` · POST `/engines/reprobe` | 引擎检测 |

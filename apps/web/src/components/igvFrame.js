@@ -1,6 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Classic script inside an opaque, network-denied frame. Never load sessions.
 'use strict'
+// IGV derives the right edge from bases-per-pixel times viewport width.
+// At some widths an integer end becomes, for example, 120.00000000000001.
+// Require the exact contig and left edge, allowing only float round-off.
+function sameLocus(actual, expected) {
+  if (typeof actual !== 'string' || typeof expected !== 'string') return false
+  if (actual === expected) return true
+  const cut = expected.lastIndexOf('-') + 1
+  if (!cut || !actual.startsWith(expected.slice(0, cut))) return false
+  const suffix = actual.slice(cut)
+  if (!/^\d{1,10}\.\d{1,20}$/.test(suffix)) return false
+  const end = Number(expected.slice(cut))
+  return Number.isSafeInteger(end) && end > 0 && end <= 0xffffffff &&
+    Math.abs(Number(suffix) - end) <= Number.EPSILON * end * 2
+}
 document.addEventListener(
   'contextmenu',
   (event) => {
@@ -13,7 +27,7 @@ window.addEventListener(
   'message',
   async (event) => {
     if (event.source !== parent || event.data?.type !== 'gd:window') return
-    const { locus, bam, fasta, genes, variants, en } = event.data
+    const { locus, bam, fasta, genes, variants, marks, en } = event.data
     const tracks = [
       {
         type: 'alignment',
@@ -30,6 +44,16 @@ window.addEventListener(
         visibilityWindow: 50000,
       },
     ]
+    if (marks?.length)
+      tracks.push({
+        type: 'annotation',
+        name: en ? 'My marks' : '我的标记',
+        features: marks,
+        color: '#285ed5',
+        displayMode: 'EXPANDED',
+        autoHeight: false,
+        height: 55,
+      })
     if (genes)
       tracks.push({
         type: 'annotation',
@@ -76,7 +100,7 @@ window.addEventListener(
       // changes, exposing a range beyond the supplied reference sequence.
       const fit = async () => {
         await browser.search(locus)
-        if (browser.currentLoci() !== locus) throw Error('Window unavailable')
+        if (!sameLocus(browser.currentLoci(), locus)) throw Error('Window unavailable')
       }
       await fit()
       let timer

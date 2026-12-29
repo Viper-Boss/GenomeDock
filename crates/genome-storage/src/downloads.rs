@@ -130,6 +130,42 @@ pub fn list(conn: &Connection, group: &str) -> AppResult<Vec<DownloadRecord>> {
     Ok(rows)
 }
 
+/// Engine control must cover *all* outstanding tasks, even when the UI
+/// history has another 500 newer completed or removed rows.
+pub fn managed(conn: &Connection) -> AppResult<Vec<DownloadRecord>> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {COLS} FROM downloads WHERE aria_gid IS NOT NULL
+         AND status IN ('active','waiting','paused','seeding')
+         ORDER BY source_kind IN ('torrent','magnet') DESC, created_at"
+        ))
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map([], row_to_dl)
+        .map_err(db_err)?
+        .collect::<Result<_, _>>()
+        .map_err(db_err)?;
+    Ok(rows)
+}
+
+/// Commit a sampled GID watermark and its daily charge together. If either
+/// write fails the next sample can safely retry the entire delta.
+pub fn save_sample(
+    conn: &mut Connection,
+    record: &DownloadRecord,
+    date: &str,
+    timezone: &str,
+    delta: u64,
+    quota: Option<u64>,
+) -> AppResult<()> {
+    let tx = conn.transaction().map_err(db_err)?;
+    save(&tx, record)?;
+    if delta != 0 {
+        add_upload_usage(&tx, date, timezone, delta, quota)?;
+    }
+    tx.commit().map_err(db_err)
+}
+
 /// Persist all mutable fields of a record.
 pub fn save(conn: &Connection, d: &DownloadRecord) -> AppResult<()> {
     conn.execute(
@@ -260,5 +296,45 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn outstanding_tasks_and_watermarks_survive_history_limits_and_failed_updates() {
+        Db::open_in_memory()
+            .unwrap()
+            .with(|c| {
+                let (mut d, _) = insert(
+                    c,
+                    &NewDownload {
+                        source_kind: "torrent".into(),
+                        ..Default::default()
+                    },
+                )?;
+                d.aria_gid = Some("f000000000000001".into());
+                save(c, &d)?;
+                for _ in 0..501 {
+                    let (mut other, _) = insert(c, &NewDownload::default())?;
+                    other.status = "complete".into();
+                    save(c, &other)?;
+                }
+                assert_eq!(list(c, "all")?.len(), 500);
+                assert_eq!(managed(c)?.len(), 1);
+                d.upload_bytes_last_sample = 517;
+                d.upload_bytes_lifetime = 517;
+                c.execute_batch(
+                    "CREATE TRIGGER fail_usage BEFORE INSERT ON daily_upload_usage
+                BEGIN SELECT RAISE(ABORT, 'busy'); END;",
+                )
+                .unwrap();
+                assert!(save_sample(c, &d, "2026-09-27", "+08:00", 517, Some(1000)).is_err());
+                assert_eq!(get(c, &d.id)?.unwrap().upload_bytes_last_sample, 0);
+                assert!(usage_for(c, "2026-09-27")?.is_none());
+                c.execute_batch("DROP TRIGGER fail_usage").unwrap();
+                save_sample(c, &d, "2026-09-27", "+08:00", 517, Some(1000))?;
+                assert_eq!(get(c, &d.id)?.unwrap().upload_bytes_last_sample, 517);
+                assert_eq!(usage_for(c, "2026-09-27")?.unwrap().bytes_sampled, 517);
+                Ok(())
+            })
+            .unwrap();
     }
 }
