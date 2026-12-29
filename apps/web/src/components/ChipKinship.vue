@@ -2,10 +2,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Download, FolderOpen, ScanLine, Play, X, ShieldCheck, RefreshCw } from 'lucide-vue-next'
+import { Download, FolderOpen, ScanLine, Play, Pause, Trash2, X, ShieldCheck, RefreshCw } from 'lucide-vue-next'
 import { api, ApiError } from '../api/client'
 import PathPicker from './PathPicker.vue'
 import ChipMarkers from './ChipMarkers.vue'
+import ChipCoverage from './ChipCoverage.vue'
+import ChipScanProgress from './ChipScanProgress.vue'
+import { useChipScan, type Paused } from './useChipScan'
 import { formats, chipSummary, sourceName, verifyPreview, type ChipResult, type Chip, type Preview } from './chipReport'
 
 import { registered, verifiedReferences, type Choice, type AlignmentFormat } from './kinshipFiles'
@@ -39,7 +42,9 @@ const minors = ref<'' | 'none' | 'child'>(''), guardian = ref(false), purpose = 
 const minor = computed(() => minors.value === 'none' ? 'none' : 'authorized')
 const error = ref(''), saving = ref(false), pdfError = ref(false)
 const task = ref<'' | 'preview' | 'compare'>('')
-const busy = computed(() => !!task.value || saving.value)
+const scan = useChipScan(l)
+const { checkpoint, running, paused, progress, pausing, cancelling, mayPause, deleting, stale, issue, message, confirm } = scan
+const busy = computed(() => !!task.value || saving.value || deleting.value)
 const done = ref<{ data: ChipResult; date: Date; format?: AlignmentFormat }>()
 const report = computed(() => done.value && chipSummary(done.value.data, verified.value[0], verified.value[1], en.value, done.value.date, done.value.format))
 const feedback = ref<HTMLElement>()
@@ -61,6 +66,9 @@ const guidance = computed(() => {
   if (chips.value.some(s => !s.path || !s.assembly || !s.forward))
     return l('先选择芯片文件，核实参考版本和正链方向。', 'Select each chip file and verify its build and forward strand.')
   if (task.value === 'preview') return l('正在读取芯片分型…', 'Reading chip calls…')
+  if (paused.value) return l('继续时会重新校验输入。', 'Inputs will be checked again before resuming.')
+  if (task.value === 'compare' && checkpoint.value && (progress.value?.phase === 'checking' || progress.value?.phase === 'starting'))
+    return l('正在检查输入，开始扫描后可暂停。', 'Checking inputs. Pause becomes available when scanning starts.')
   if (task.value === 'compare') return fromReads.value
     ? l('正在扫描比对文件并核对芯片位点，最长 2 小时…', 'Scanning aligned reads at chip sites. Time limit 2 hours…')
     : l('正在核对共有位点…', 'Comparing overlapping sites…')
@@ -70,6 +78,7 @@ const guidance = computed(() => {
   if (!eligible.value) return l('没有可用于比较的实测位点。请取得实测文件，或含明确逐行来源标记的导出。', 'No eligible direct calls. Obtain a directly measured export or one with a source label for each record.')
   if (!bothChips.value && (!sequencing.value || !reference.value)) return l('下一步选择 WGS 文件与已验证参考。', 'Next choose the WGS file and verified reference.')
   if (!canRun.value) return l('请核对双方授权和样本来源。', 'Check both permissions and sample provenance.')
+  if (checkpoint.value) return l('将校验输入并自动查找可恢复的断点。', 'Inputs will be checked for a matching checkpoint.')
   if (fromReads.value) return l('将扫描本地 BAM / CRAM，可能耗时较长，最长 2 小时。可随时停止。', 'This scans the local BAM / CRAM and may take up to 2 hours. You can stop at any time.')
   return l('可开始比较。大文件可能需要几分钟，最长等待 10 分钟。', 'Ready to compare. Large files may take several minutes. The time limit is 10 minutes.')
 })
@@ -77,6 +86,7 @@ const guidance = computed(() => {
 let controller: AbortController | undefined
 let generation = 0
 function invalidate() {
+  scan.reset()
   ++generation
   controller?.abort()
   controller = undefined
@@ -87,6 +97,7 @@ function invalidate() {
   error.value = ''
 }
 function resetPreview() {
+  checkpoint.value = false
   invalidate()
   verified.value = []
 }
@@ -159,13 +170,25 @@ for (const idx of [0, 1]) {
 watch(sources, revoke, { deep: true, flush: 'sync' })
 // Selecting WGS after a single-chip review never reuses B's consent.
 watch([sequencing, reference], () => {
+  checkpoint.value = false
   invalidate()
   consentB.value = distinct.value = false
 }, { flush: 'sync' })
 watch(minors, () => { guardian.value = false }, { flush: 'sync' })
 watch([minors, guardian, consentA, purpose], resetPreview, { flush: 'sync' })
-watch(consentB, () => bothChips.value ? resetPreview() : invalidate(), { flush: 'sync' })
-watch(distinct, invalidate, { flush: 'sync' })
+watch(consentB, () => {
+  checkpoint.value = false
+  if (bothChips.value) resetPreview()
+  else invalidate()
+}, { flush: 'sync' })
+watch(distinct, () => {
+  checkpoint.value = false
+  invalidate()
+}, { flush: 'sync' })
+function stop() {
+  if (running.value) void scan.cancel(invalidate)
+  else invalidate()
+}
 
 function pick(paths: string[]) {
   if (picker.value !== undefined && paths.length === 1) {
@@ -205,26 +228,28 @@ async function execute(action: 'compare' | 'preview') {
       verified.value = summaries
     } else {
       const format = fromReads.value ? selectedReads.value?.format : undefined
-      const data = await api.post<ChipResult>('/api/v1/kinship/chip/compare', {
+      const data = await api.post<ChipResult | Paused>('/api/v1/kinship/chip/compare', {
         left: checkedChip(0),
         ...(bothChips.value ? { right: checkedChip(1) }
-          : fromReads.value ? { alignment_id: sequencing.value, reference_id: reference.value }
+          : fromReads.value ? { alignment_id: sequencing.value, reference_id: reference.value, ...scan.start() }
           : { vcf_id: sequencing.value, reference_id: reference.value }),
         consent_left: consentA.value, consent_right: consentB.value, distinct: distinct.value,
         minor: minor.value, research_only: purpose.value,
       }, signal)
-      if (signal.aborted) return
+      if (signal.aborted || cancelling.value || !scan.accept(data)) return
       const date = new Date()
       chipSummary(data, verified.value[0], verified.value[1], en.value, date, format)
       done.value = { data, date, format }
     }
   } catch (e) {
-    if (signal.aborted) return
+    if (signal.aborted || cancelling.value) return
     verified.value = []
+    checkpoint.value = false
     error.value = e instanceof ApiError ? l(e.body.message_zh, e.body.message_en) :
       l('无法读取或核对结果，请检查文件和本地服务后重新预检。', 'Could not verify the result. Check the files and local service, then repeat the review.')
   } finally {
-    if (ticket === generation) {
+    if (ticket === generation && !cancelling.value) {
+      scan.detach()
       task.value = ''
       controller = undefined
       await nextTick()
@@ -380,17 +405,41 @@ async function download() {
           </label>
         </fieldset>
       </div>
+      <div v-if="fromReads" class="checkpoint">
+        <label class="check">
+          <input type="checkbox" id="chip-checkpoint" v-model="checkpoint" :disabled="!canRun || !!paused || !!confirm"/>
+          <span>{{ l('可选 · 双方授权在本机或 NAS 保存和恢复断点', 'Optional · Both people authorize local checkpoints and resume on this device or NAS') }}</span>
+        </label>
+        <small class="muted">{{ l('预检并完成授权后可启用。需额外读取和校验大文件。仅保存敏感的分染色体统计，不含路径或原始分型。离开、清空或更换输入会中止等待，已保存的断点仍保留；完成或主动取消时清理本次断点。', 'Available after review and consent. Extra reads verify large files. Only sensitive chromosome summaries are saved, without paths or raw calls. Leaving, clearing or changing inputs stops waiting but keeps checkpoints. Completing or cancelling removes this scan’s checkpoint.') }}</small>
+        <button v-if="!busy && !confirm" id="chip-purge" class="btn sm" @click="confirm = 'purge'">
+          <Trash2 :size="14" />{{ l('清理全部断点…', 'Clear all checkpoints…') }}
+        </button>
+      </div>
+      <ChipScanProgress v-if="running || paused" :progress="progress" :paused="paused" :stale="stale" :pausing="pausing" :cancelling="cancelling" />
       <div class="controls row wrap">
-        <button id="chip-preview" class="btn" :disabled="!canPreview" @click="execute('preview')">
+        <button v-if="!paused" id="chip-preview" class="btn" :disabled="!canPreview || !!confirm" @click="execute('preview')">
           <ScanLine :size="17" />{{ previewed ? l('重新预检', 'Review again') : l('预检芯片', 'Review chip data') }}
         </button>
-        <button id="chip-run" class="btn primary" :disabled="!canRun" @click="execute('compare')">
-          <Play :size="16" />{{ l('比较共有位点', 'Compare shared sites') }}
+        <button id="chip-run" class="btn primary" :disabled="!canRun || !!confirm" @click="execute('compare')">
+          <Play :size="16" />{{ paused ? l('继续扫描', 'Resume scan') : l('比较共有位点', 'Compare shared sites') }}
         </button>
-        <button id="chip-stop" class="btn" v-if="busy" @click="invalidate"><X :size="16"/>{{ l('停止等待', 'Stop waiting') }}</button>
+        <button id="chip-pause" v-if="running && checkpoint" class="btn" :disabled="!mayPause" @click="scan.pause"><Pause :size="16" />{{ l('暂停', 'Pause') }}</button>
+        <button id="chip-stop" class="btn" v-if="busy && !deleting" :disabled="cancelling" @click="stop"><X :size="16"/>{{ running ? l('取消扫描', 'Cancel scan') : l('停止等待', 'Stop waiting') }}</button>
+        <button id="chip-discard" class="btn" v-if="paused && !busy && !confirm" @click="confirm = 'discard'"><Trash2 :size="16" />{{ l('删除本次断点…', 'Delete this checkpoint…') }}</button>
         <small role="status" class="muted">{{ guidance }}</small>
       </div>
-      <small v-if="busy" class="muted">{{ l('停止等待会丢弃本次结果，本地计算可能短暂继续。', 'Stopping discards this response. Local processing may continue briefly.') }}</small>
+      <div v-if="confirm" class="tip stack" role="group" aria-labelledby="chip-confirm-note">
+        <div id="chip-confirm-note">{{ confirm === 'purge'
+          ? l('确认有权删除本机或同一 NAS 服务上所有未完成的芯片比对断点？这可能影响其他使用者，删除不可恢复。', 'Are you authorized to permanently delete all unfinished chip comparison checkpoints on this device or shared NAS service? This may affect other users.')
+          : l('删除本次断点后，已扫描的染色体需要重新计算。', 'Deleting this checkpoint means completed chromosomes must be scanned again.') }}</div>
+        <div class="row wrap">
+          <button id="chip-keep" class="btn" @click="confirm = ''">{{ l('保留', 'Keep') }}</button>
+          <button id="chip-delete" class="btn" :disabled="busy" @click="scan.remove">{{ confirm === 'purge' ? l('已获授权，全部删除', 'Authorized, delete all') : l('确认删除', 'Delete checkpoint') }}</button>
+        </div>
+      </div>
+      <small v-if="issue" role="alert" class="tip">{{ issue }}</small>
+      <small v-if="message" role="status">{{ message }}</small>
+      <small v-if="busy && !running && !deleting" class="muted">{{ l('停止等待会丢弃本次结果，本地计算可能短暂继续。', 'Stopping discards this response. Local processing may continue briefly.') }}</small>
     </article>
 
     <div class="stack feedback" ref="feedback" tabindex="-1">
@@ -408,6 +457,7 @@ async function download() {
         </div>
         <div class="tip" role="status"><b v-if="report.warning">{{ report.warning }}</b>{{ report.limits }}</div>
         <p>{{ report.method }}</p>
+        <ChipCoverage v-if="done" :result="done.data" />
         <div class="scroll" tabindex="0">
           <table class="table num-table">
             <thead><tr><th scope="col" v-for="label in report.labels" :key="label">{{ label }}</th></tr></thead>
@@ -486,6 +536,8 @@ input { accent-color: var(--primary); margin: 4px 0 0; flex-shrink: 0; }
 fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
 legend { padding: 0 0 6px; }
 .controls { border-top: 1px solid var(--border); padding-top: 12px; }
+.checkpoint { display: grid; gap: 6px; border-top: 1px solid var(--border); padding-top: 12px; }
+.checkpoint .btn { justify-self: start; }
 .feedback { scroll-margin-top: 90px; }
 .feedback:empty { display: none; }
 .feedback:focus-visible { outline: 2px solid var(--primary); border-radius: var(--radius); }

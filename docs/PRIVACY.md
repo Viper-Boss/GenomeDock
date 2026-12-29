@@ -2,6 +2,10 @@
 
 ### 芯片数据预检与比对 / Chip review (开发预览)
 
+芯片与 BAM / CRAM 的断点默认关闭。双方同意后才可启用。服务在应用数据目录的 `.service` 中加密保存已完成的染色体汇总，不保存路径、样本名或原始分型。输入、参考、索引和工具的内容摘要参与匹配。密钥也在该目录，能读取整个目录的人可能解密汇总，请限制访问和备份权限。完成或主动取消会清除本次已关联的断点。关闭页面、异常退出或尚未匹配时取消可能留下断点，直到恢复完成或手动删除。「清理全部断点」作用于整个服务，保留密钥。
+
+Chip + BAM/CRAM checkpoints are off by default and require both participants’ permission. The service stores encrypted chromosome summaries without paths, names or raw calls under `.service`. Matching uses content digests of inputs, references, indexes and tools. Protect this directory and its backups. Anyone who can read the entire directory may also access the key. Completion or explicit cancellation removes the attached checkpoint. Closing the page, interruptions or early cancellation can leave saved summaries until a successful resume or manual deletion. Clearing all checkpoints affects the entire service and retains the key.
+
 BAM / CRAM 直读在本机或自管 NAS 上运行 samtools 与 bcftools。目标坐标和中间分型通过进程管道传递，不保存中间 VCF。为限制到已核对的样本，程序在本地应用数据的 `local-analysis` 目录短暂写入读组 ID 列表，结束或取消时自动清理。异常断电可能留下临时文件，读组 ID 也可能含身份信息。请保护整个应用数据目录。原件和索引保持只读，系统进程列表可能显示工具使用的本地文件路径。
 
 Direct BAM/CRAM review runs samtools and bcftools locally. Pipes carry target coordinates and intermediate calls. A temporary list of approved read group IDs in the service's private `local-analysis` directory is removed on completion or cancellation. A crash can leave a file behind. Protect the application data directory because read group IDs may identify people. Local process listings may show file paths. No intermediate VCF is saved.

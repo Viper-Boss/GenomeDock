@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added live chip + BAM/CRAM scan progress, an estimated time remaining, optional encrypted chromosome checkpoints and pause/resume across restarts. The results view now shows how many direct chip targets were comparable and where coverage was lost.
+
 - Compare a raw WeGene-style chip directly with a registered BAM or CRAM. The local service uses bcftools at eligible target positions, including supported reference calls. Missing and low-quality sites remain unknown. Added direct-read quality controls, summary PDF and an offline GRCh38 chr21 browser test.
 
 - Added local review of WeGene Basic-style raw genotype tables, 23andMe and AncestryDNA. Compare confirmed direct chip calls with an indexed single-sample WGS VCF or another chip on the same assembly. Includes quality exclusions, chromosome summaries, an opt-in marker viewer and a local summary PDF. Research preview with synthetic fixtures only. No parentage decision or probability.

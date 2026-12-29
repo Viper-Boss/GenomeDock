@@ -219,6 +219,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/kinship", post(h::kinship))
         .route("/kinship/chip/preview", post(h::chip_preview))
         .route("/kinship/chip/compare", post(h::chip_compare))
+        .route("/kinship/chip/control", post(h::chip_control))
         .route("/kinship/chip/markers", post(h::chip_markers))
         .route("/genes", get(h::gene_list))
         .route("/genes/gencode/{rid}", get(h::gencode))

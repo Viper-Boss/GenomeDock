@@ -98,6 +98,8 @@ Open `http://<host>:17878` on a trusted network. Consider mounting the originals
 
 ### WeGene and 30× WGS comparison (development preview)
 
+Direct chip + BAM/CRAM scans show [live progress and a time estimate](docs/media/incremental/chip-progress.png). With both participants’ permission, enable local checkpoints to resume after a restart. The [coverage chart](docs/media/incremental/chip-coverage.png) shows how many direct chip targets can be compared and explains gaps such as low quality or missing records.
+
 Open **WeGene / other chips → Chip + BAM / CRAM** in the kinship workspace. Review direct calls from a WeGene Basic-style export and confirm the build and forward strand. Select another person's registered, indexed single-sample alignment and verified reference. GenomeDock calls the chip targets locally without creating a VCF. An existing WGS VCF or a second chip can also be used. Review shared sites by chromosome and export a summary PDF. Tested on synthetic samples only. These counts cannot establish or exclude parentage. [Requirements and example](docs/USER_GUIDE.md#微基因与全基因组比对)
 
 ## AI autopilot

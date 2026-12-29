@@ -555,6 +555,9 @@ pub async fn chip_preview(State(s): State<ApiState>, PrivateJson(q): PrivateJson
 pub async fn chip_compare(State(s): State<ApiState>, PrivateJson(q): PrivateJson<chip::Pair>) -> Response {
     chip_reply(chip::compare(&s.app, q).await)
 }
+pub async fn chip_control(State(s): State<ApiState>, PrivateJson(q): PrivateJson<chip::Control>) -> Response {
+    chip_reply(chip::control(&s.app, q).await)
+}
 pub async fn chip_markers(State(s): State<ApiState>, PrivateJson(q): PrivateJson<chip::Markers>) -> Response {
     chip_reply(chip::markers(&s.app, q).await)
 }

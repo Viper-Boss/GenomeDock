@@ -1,5 +1,7 @@
 # 本地端到端检查
 
+设置 `GD_QA_PROGRESS=1` 后运行下方 `chip-alignment.mjs` 可额外生成约 50 万个合成候选位点，检查实时进度、剩余秒数、暂停期间无报告、继续和最终统计。仅含 chr21，暂停会重扫该条。另运行下方 Rust 芯片测试，验证两条染色体间暂停、服务重启、内容变化和断点损坏。
+
 `node scripts/qa/chip-alignment.mjs` 另需本地 bcftools 和 `GD_QA_CHR21`。后者须指向 [Broad GRCh38 v0](https://storage.googleapis.com/gcp-public-data--broad-references/hg38/v0/Homo_sapiens_assembly38.fasta) 的公开 chr21 单序列 FASTA（首行为 `>chr21`，100 列，LF，SHA-256 为 `d30a2fa4477d7dac982a9bf071be94f6036128d3e5c1202c3fb584b19c49ffb2`）。脚本不联网，核对文件和序列摘要后只在临时目录中生成模拟读段、芯片、索引并执行比对。可将 `GD_QA_SHOTS` 设为尚不存在的输出目录保存合成截图与 PDF。
 
 运行 `node scripts/qa/chip-review.mjs` 可验证两份合成芯片数据的离线预检、目录和授权限制、监护确认、按需查看分型、共有位点统计、PDF、清空和原件 SHA-256。设置 `GD_QA_LARGE_CHIP=1` 可扩至每份 66 万行，A 另加一个合成特征位点。使用下表中的本地工具配置。芯片与 WGS 的入口测试请将 bcftools、samtools 加入 PATH 后执行 `cargo test --locked -p genome-service --lib genome::kinship::chip`。若在本地强制检查 bcftools 可用性，请设置 `CI=true`。

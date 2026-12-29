@@ -18,7 +18,7 @@ afterEach(() => vi.unstubAllGlobals())
 it.each([false, true])('protects local paths and kinship requests, desktop=%s', async (desktop) => {
   vi.mocked(isTauri).mockReturnValue(desktop)
   const { api } = await import('./client')
-  const endpoints = ['fs/browse', 'fs/discover', 'kinship', 'kinship/chip/preview', 'kinship/chip/markers', 'kinship/chip/compare']
+  const endpoints = ['fs/browse', 'fs/discover', 'kinship', 'kinship/chip/preview', 'kinship/chip/markers', 'kinship/chip/compare', 'kinship/chip/control']
   const path = '/synthetic/demo.txt'
   server.mockRejectedValue(new TypeError('Redirect blocked ' + path))
   for (const endpoint of endpoints) {

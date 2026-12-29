@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Local research preview. Only explicit calls at authorized chip targets are counted.
 //! BCFtools performs the calling. No intermediate VCF, BCF or target list on disk.
+mod checkpoint;
 mod source;
+pub(super) use checkpoint::{purge, remove_saved};
 #[cfg(test)]
 mod tests;
 use super::{chip::Report, chip_input::Chip, *};
@@ -9,9 +11,35 @@ use source::Source;
 use std::io::Write;
 use tokio::io::AsyncWriteExt;
 
-#[derive(Serialize)]
+#[cfg(test)]
+static PAUSE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+#[cfg(test)]
+fn pause_after_first(id: &str) {
+    PAUSE.lock().unwrap().push(id.to_owned())
+}
+#[cfg(test)]
+pub(super) fn should_pause(id: &str) -> bool {
+    let mut ids = PAUSE.lock().unwrap();
+    if let Some(i) = ids.iter().position(|v| v == id) {
+        ids.swap_remove(i);
+        true
+    } else {
+        false
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Coverage {
+    chrom: u8,
+    targets: u64,
+    eligible: u64,
+    comparable: u64,
+    uncovered: u64,
+}
+
+#[derive(Serialize, Deserialize)]
 pub(super) struct Summary {
-    format: &'static str,
+    format: String,
     uncovered: u64,
 }
 
@@ -140,6 +168,7 @@ async fn parse_calls(
     chip: &Chip,
     report: &mut Report,
     stats: &mut Stats,
+    tracking: Tracking<'_>,
 ) -> AppResult<Vec<(u64, u8)>> {
     let n = autosome(&chr.name).ok_or_else(mismatch)?;
     let mut stream = BufReader::with_capacity(65536, reader);
@@ -148,6 +177,7 @@ async fn parse_calls(
     let mut header_size = 0;
     let mut refs = Vec::new();
     let mut last = 0;
+    let mut scanned = 0;
     loop {
         line.clear();
         let bytes = (&mut stream)
@@ -186,6 +216,10 @@ async fn parse_calls(
             return Err(failed());
         }
         last = pos;
+        while tracking.positions.get(scanned).is_some_and(|&target| target <= pos) {
+            scanned += 1;
+        }
+        tracking.run.update(n, scanned, false)?;
         let pair = *chip.calls.get(&(n, pos)).ok_or_else(failed)?;
         let [r] = fields[3].as_bytes() else {
             return Err(mismatch());
@@ -199,16 +233,22 @@ async fn parse_calls(
     Ok(refs)
 }
 
+struct Tracking<'a> {
+    run: &'a chip::Run<'a>,
+    positions: &'a [u64],
+}
+
 async fn run_chromosome(
     src: &Source,
     groups: &Path,
     chr: &ContigDigest,
     chip: &Chip,
-    positions: &[u64],
+    tracking: Tracking<'_>,
     report: &mut Report,
     stats: &mut Stats,
 ) -> AppResult<Vec<(u64, u8)>> {
     // Stream across a chromosome with -T rather than hundreds of thousands of index seeks.
+    let positions = tracking.positions;
     let Some((&first, &last)) = positions.first().zip(positions.last()) else {
         return Err(failed());
     };
@@ -291,7 +331,7 @@ async fn run_chromosome(
         pipe,
         diagnostics(err1),
         diagnostics(err2),
-        parse_calls(result, chr, chip, report, stats)
+        parse_calls(result, chr, chip, report, stats, tracking)
     )?;
     if !pile.wait().await?.success() || !caller.wait().await?.success() {
         return Err(failed());
@@ -299,20 +339,47 @@ async fn run_chromosome(
     Ok(refs)
 }
 
-pub(super) async fn scan(app: &App, id: &str, reference_id: &str, chip: &Chip) -> AppResult<Report> {
+pub(super) async fn scan(
+    app: &App,
+    id: &str,
+    reference_id: &str,
+    chip: &Chip,
+    run: &chip::Run<'_>,
+    identity: (&[u8], &[u8; 32]),
+) -> AppResult<Report> {
     let _guard = app.tool_lock.read().await;
     let src = source::inspect(app, id, reference_id, &chip.summary.assembly).await?;
     let offsets = chip_wgs::offsets(&src.fasta, &src.rows).await?;
     let mut fasta = tokio::fs::File::open(&src.fasta).await?;
-    let mut report = Report::default();
-    let mut stats = Stats {
-        records: chip.summary.eligible,
-        ..Default::default()
-    };
+    let store = checkpoint::Store::open(app, &src, run, identity).await?;
+    let (mut report, mut stats) = store
+        .as_ref()
+        .map(|s| s.restore())
+        .transpose()?
+        .flatten()
+        .unwrap_or_default();
+    if store.is_some() && source::inspect(app, id, reference_id, &chip.summary.assembly).await? != src {
+        return Err(AppError::new(ErrorCode::Conflict));
+    }
+    report.resumed = report.coverage.len();
     let mut targets = BTreeMap::<u8, Vec<u64>>::new();
     for &(chrom, pos) in chip.calls.keys() {
         targets.entry(chrom).or_default().push(pos)
     }
+    let chromosomes = targets.len();
+    for row in &report.coverage {
+        if targets.remove(&row.chrom).map(|v| v.len() as u64) != Some(row.targets) {
+            return Err(failed());
+        }
+    }
+    let skipped = report.coverage.iter().map(|r| r.targets).sum();
+    run.begin(
+        chip.summary.eligible,
+        chromosomes,
+        store.as_ref().map(|s| s.path.as_path()),
+        skipped,
+        report.resumed,
+    )?;
     // The only side file contains read group IDs. It is unlinked on drop.
     let dir = app.cfg.private_dir();
     if dir.is_symlink() || !dir.is_dir() {
@@ -323,16 +390,45 @@ pub(super) async fn scan(app: &App, id: &str, reference_id: &str, chip: &Chip) -
         writeln!(groups, "{id}")?;
     }
     groups.flush()?;
-    let mut seen = 0;
     for chr in &src.chromosomes {
         let chrom = autosome(&chr.name).ok_or_else(mismatch)?;
         let Some(mut positions) = targets.remove(&chrom) else {
             continue;
         };
         positions.sort_unstable();
-        let refs = run_chromosome(&src, groups.path(), chr, chip, &positions, &mut report, &mut stats).await?;
+        run.update(chrom, 0, false)?;
+        let (eligible, comparable) = (stats.eligible, report.comparable);
+        let refs = run_chromosome(
+            &src,
+            groups.path(),
+            chr,
+            chip,
+            Tracking {
+                run,
+                positions: &positions,
+            },
+            &mut report,
+            &mut stats,
+        )
+        .await?;
+        run.update(chrom, positions.len(), true)?;
         chip_wgs::verify_ref(&mut fasta, *offsets.get(&chrom).ok_or_else(mismatch)?, chr, &refs).await?;
-        seen += refs.len() as u64;
+        let uncovered = (positions.len() - refs.len()) as u64;
+        stats.missing += uncovered;
+        report.coverage.push(Coverage {
+            chrom,
+            targets: positions.len() as u64,
+            eligible: stats.eligible - eligible,
+            comparable: report.comparable - comparable,
+            uncovered,
+        });
+        if store.is_some() {
+            src.check_snapshot(app)?;
+        }
+        run.commit(|| match &store {
+            Some(s) => s.save(&report, &stats),
+            None => Ok(()),
+        })?;
     }
     if !targets.is_empty() {
         return Err(mismatch());
@@ -341,12 +437,12 @@ pub(super) async fn scan(app: &App, id: &str, reference_id: &str, chip: &Chip) -
     if source::inspect(app, id, reference_id, &chip.summary.assembly).await? != src {
         return Err(AppError::new(ErrorCode::Conflict));
     }
-    let uncovered = stats.records.checked_sub(seen).ok_or_else(failed)?;
-    stats.missing += uncovered;
+    let uncovered = report.coverage.iter().map(|r| r.uncovered).sum();
+    stats.records = chip.summary.eligible;
     stats.unpaired = stats.eligible - report.comparable;
     report.wgs = Some(stats);
     report.alignment = Some(Summary {
-        format: src.format,
+        format: src.format.to_owned(),
         uncovered,
     });
     Ok(report)

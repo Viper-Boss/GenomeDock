@@ -16,6 +16,10 @@ use tokio_util::sync::CancellationToken;
 mod tests;
 const LIMIT: u64 = 160 * 1024 * 1024;
 static PARSE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+mod progress;
+pub(crate) use progress::Registry;
+pub(super) use progress::Run;
+pub use progress::{control, Control};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -39,6 +43,9 @@ pub struct Preview {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pair {
+    run_id: Option<String>,
+    #[serde(default)]
+    checkpoint: bool,
     left: InputFile,
     right: Option<InputFile>,
     vcf_id: Option<String>,
@@ -287,15 +294,15 @@ async fn load(app: &Arc<App>, req: InputFile, preview: bool) -> AppResult<Loaded
     .map_err(|_| interrupted())?
 }
 
-#[derive(Default, Serialize)]
-struct Row {
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct Row {
     chrom: u8,
     comparable: u64,
     ibs0: u64,
     ibs1: u64,
     ibs2: u64,
 }
-#[derive(Default, Serialize)]
+#[derive(Default, Serialize, Deserialize)]
 pub(super) struct Report {
     pub(super) comparable: u64,
     ibs0: u64,
@@ -305,8 +312,12 @@ pub(super) struct Report {
     pub(super) wgs: Option<Stats>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) alignment: Option<chip_alignment::Summary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) coverage: Vec<chip_alignment::Coverage>,
     #[serde(skip)]
-    by_chr: BTreeMap<u8, Row>,
+    pub(super) resumed: usize,
+    #[serde(skip)]
+    pub(super) by_chr: BTreeMap<u8, Row>,
 }
 impl Report {
     pub(super) fn record(&mut self, chr: u8, mut a: [u8; 2], mut b: [u8; 2]) {
@@ -331,6 +342,9 @@ impl Report {
     }
     fn output(&self, left: &Chip, right: Option<&Chip>) -> Value {
         let mut result = json!(self);
+        if self.alignment.is_some() {
+            result["resumed"] = json!(self.resumed);
+        }
         result["left"] = json!(left.summary);
         result["right"] = json!(right.map(|c| &c.summary));
         result["assembly"] = json!(left.summary.assembly);
@@ -364,8 +378,7 @@ async fn bounded(
     seconds: u64,
     work: impl std::future::Future<Output = AppResult<Value>>,
 ) -> AppResult<Value> {
-    static CHIP_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-    let _slot = tokio::time::timeout(Duration::from_secs(10), CHIP_SLOTS.acquire())
+    let _slot = tokio::time::timeout(Duration::from_secs(10), app.chip_runs.slot.acquire())
         .await
         .map_err(|_| AppError::new(ErrorCode::Conflict))?
         .map_err(|_| interrupted())?;
@@ -392,10 +405,33 @@ pub async fn compare(app: &Arc<App>, req: Pair) -> AppResult<Value> {
         req.minor,
         req.research_only,
     )?;
-    let timeout = if req.alignment_id.is_some() { 7200 } else { 600 };
+    if req.alignment_id.is_none() && (req.run_id.is_some() || req.checkpoint) {
+        return Err(invalid());
+    }
+    if let Some(id) = req.alignment_id {
+        let reference = req.reference_id.filter(|s| !s.is_empty()).ok_or_else(invalid)?;
+        if req.right.is_some() || req.vcf_id.is_some() || id.is_empty() {
+            return Err(invalid());
+        }
+        return bounded(app, 7200, async {
+            let run = Run::new(&app.chip_runs, req.run_id, req.checkpoint)?;
+            run.execute(async {
+                let config = serde_json::to_vec(&req.left)?;
+                let left = load(app, req.left, false).await?;
+                let report =
+                    chip_alignment::scan(app, &id, &reference, &left.chip, &run, (&config, &left.digest)).await?;
+                left.recheck(app)?;
+                run.finish()?;
+                Ok(report.output(&left.chip, None))
+            })
+            .await
+        })
+        .await;
+    }
+    let timeout = 600;
     bounded(app, timeout, async {
-        let (left, right, report) = match (req.right, req.vcf_id, req.reference_id, req.alignment_id) {
-            (Some(other), None, None, None) => {
+        let (left, right, report) = match (req.right, req.vcf_id, req.reference_id) {
+            (Some(other), None, None) => {
                 if req.left.assembly != other.assembly {
                     return Err(mismatch());
                 }
@@ -407,14 +443,9 @@ pub async fn compare(app: &Arc<App>, req: Pair) -> AppResult<Value> {
                 let report = compare_chips(&left.chip, &right.chip).await?;
                 (left, Some(right), report)
             }
-            (None, Some(id), Some(reference), None) if !id.is_empty() && !reference.is_empty() => {
+            (None, Some(id), Some(reference)) if !id.is_empty() && !reference.is_empty() => {
                 let left = load(app, req.left, false).await?;
                 let report = chip_wgs::scan_wgs(app, &id, &reference, &left.chip).await?;
-                (left, None, report)
-            }
-            (None, None, Some(reference), Some(id)) if !id.is_empty() && !reference.is_empty() => {
-                let left = load(app, req.left, false).await?;
-                let report = chip_alignment::scan(app, &id, &reference, &left.chip).await?;
                 (left, None, report)
             }
             _ => {

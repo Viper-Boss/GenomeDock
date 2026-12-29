@@ -18,12 +18,21 @@ const wgsFields = ['records', 'eligible', 'missing', 'unsupported', 'filtered', 
 type WgsStats = Record<(typeof wgsFields)[number], number>
 const counts = ['comparable', 'ibs0', 'ibs1', 'ibs2'] as const
 type Counts = Record<(typeof counts)[number], number>
+export type ChipCoverageRow = {
+  chrom: number
+  targets: number
+  eligible: number
+  comparable: number
+  uncovered: number
+}
 export type ChipResult = Counts & {
   assembly: Build
   left: ChipStats
   right: ChipStats | null
   wgs: WgsStats | null
   alignment?: { format: AlignmentFormat; uncovered: number } | null
+  coverage?: ChipCoverageRow[] | null
+  resumed?: number
   incompatible: number
   represented: number
   per_chromosome: (Counts & { chrom: number })[]
@@ -64,6 +73,29 @@ function checkCounts(r: Counts) {
   check(counts.every((k) => validCount(r[k])) && r.comparable === r.ibs0 + r.ibs1 + r.ibs2)
 }
 
+function checkCoverage(r: ChipResult) {
+  const rows = r.coverage
+  if (r.resumed !== undefined) {
+    check(!!r.alignment && Array.isArray(rows) && validCount(r.resumed) && r.resumed <= rows.length)
+  }
+  // Older reports have totals only. Never synthesize chromosome coverage
+  // from per_chromosome, which omits targets with no comparable calls.
+  if (rows == null) return
+  check(!!r.alignment && !!r.wgs && Array.isArray(rows) && rows.length <= 22)
+  const compared = new Map(r.per_chromosome.map((row) => [row.chrom, row.comparable]))
+  const seen = new Set<number>()
+  for (const row of rows) {
+    check(validCount(row.chrom) && row.chrom >= 1 && row.chrom <= 22 && !seen.has(row.chrom))
+    seen.add(row.chrom)
+    check(validCount(row.targets) && row.targets > 0 && validCount(row.eligible) && row.eligible <= row.targets)
+    check(validCount(row.comparable) && row.comparable <= row.eligible && row.comparable === (compared.get(row.chrom) ?? 0))
+    check(validCount(row.uncovered) && row.uncovered <= row.targets - row.eligible)
+  }
+  const sum = (k: Exclude<keyof ChipCoverageRow, 'chrom'>) => rows.reduce((n, row) => n + row[k], 0)
+  check(sum('targets') === r.wgs!.records && sum('eligible') === r.wgs!.eligible &&
+    sum('comparable') === r.comparable && sum('uncovered') === r.alignment!.uncovered)
+}
+
 // Validate against both previews before rendering. Only numbers and fixed
 // labels reach the shared PDF renderer. No tokens, paths, sample or marker IDs.
 export function chipSummary(
@@ -98,6 +130,7 @@ export function chipSummary(
   }
   check(r.per_chromosome.filter((c) => c.comparable > 0).length === r.represented)
   for (const k of counts) check(r.per_chromosome.reduce((sum, c) => sum + c[k], 0) === r[k])
+  checkCoverage(r)
 
   const l = (zh: string, english: string) => en ? english : zh
   const fmt = (n: number) => n.toLocaleString(en ? 'en-US' : 'zh-CN')

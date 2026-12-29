@@ -13,7 +13,7 @@ use sha2::Sha256;
 use std::{
     fmt::Write as _,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime},
 };
@@ -61,12 +61,22 @@ fn sequence() -> String {
         .collect()
 }
 
-fn write_sam(seq: &str, sam: &Path) {
+fn write_sam(seq: &str, sam: &Path, second: Option<&str>) {
     let mut reads = format!(
-        "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:{}\tM5:{}\n@RG\tID:r1\tSM:synthetic_private_sample\n",
+        "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:{}\tM5:{}\n",
         seq.len(),
         hex::encode(Md5::digest(seq))
     );
+    if let Some(chr2) = second {
+        writeln!(
+            reads,
+            "@SQ\tSN:chr2\tLN:{}\tM5:{}",
+            chr2.len(),
+            hex::encode(Md5::digest(chr2))
+        )
+        .unwrap();
+    }
+    reads.push_str("@RG\tID:r1\tSM:synthetic_private_sample\n");
     for site in 0..9 {
         let start = site * 150;
         let depth = match site {
@@ -92,17 +102,35 @@ fn write_sam(seq: &str, sam: &Path) {
             .unwrap();
         }
     }
+    if let Some(chr2) = second {
+        for read in 0..30 {
+            writeln!(
+                reads,
+                "synthetic_private_chr2_{read}\t{}\tchr2\t1\t60\t100M\t*\t0\t0\t{}\t{}\tRG:Z:r1",
+                (read % 2) * 16,
+                &chr2[..100],
+                "I".repeat(100)
+            )
+            .unwrap();
+        }
+    }
     fs::write(sam, reads).unwrap();
 }
 
-async fn preview_chip(app: &Arc<App>, path: &Path, first_three: [&str; 3]) -> Value {
+fn write_chip(path: &Path, first_three: [&str; 3], second: bool) {
     let mut calls = String::from("# rsid\tchromosome\tposition\tgenotype\tsource\n");
     for site in 0..9 {
         let source = if site == 8 { "imputed" } else { "measured" };
         let gt = first_three.get(site).copied().unwrap_or("AA");
         writeln!(calls, "rs9000{site}\t1\t{}\t{gt}\t{source}", site * 150 + 51).unwrap();
     }
+    if second {
+        calls.push_str("rs91001\t2\t51\tAA\tmeasured\nrs91002\t2\t201\tCC\tmeasured\n");
+    }
     fs::write(path, calls).unwrap();
+}
+
+async fn preview_chip(app: &Arc<App>, path: &Path, eligible: usize) -> Value {
     let mut left = json!({"path":path, "format":"wegene", "assembly":"sandbox", "measured":false, "forward":true});
     let preview = chip::preview(
         app,
@@ -114,7 +142,7 @@ async fn preview_chip(app: &Arc<App>, path: &Path, first_three: [&str; 3]) -> Va
     .await
     .unwrap();
     assert_eq!(preview["source"], "labeled");
-    assert_eq!(preview["eligible"], 8);
+    assert_eq!(preview["eligible"], eligible);
     assert_eq!(preview["imputed"], 1);
     left["token"] = preview["token"].clone();
     left
@@ -217,8 +245,7 @@ fn check_report(report: &Value, format: &str, request: &Value) {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn offline_wegene_against_indexed_bam_and_cram() {
+fn samtools() -> Option<PathBuf> {
     let (Some((samtools, _)), Some(_)) = (
         genome_tools::engine::locate("samtools", &[]),
         genome_tools::engine::locate("bcftools", &[]),
@@ -227,14 +254,16 @@ async fn offline_wegene_against_indexed_bam_and_cram() {
             std::env::var_os("CI").is_none(),
             "CI must install SAMtools and BCFtools"
         );
-        return;
+        return None;
     };
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().join("public");
-    let app = App::start_offline_by_default(AppConfig {
+    Some(samtools)
+}
+
+async fn start(tmp: &Path) -> Arc<App> {
+    App::start_offline_by_default(AppConfig {
         mode: Mode::Desktop,
-        data_dir: tmp.path().join("db"),
-        public_dir: dir.clone(),
+        data_dir: tmp.join("db"),
+        public_dir: tmp.join("public"),
         engine_dirs: vec![],
         allowed_roots: vec![],
         allow_private_downloads: false,
@@ -242,7 +271,37 @@ async fn offline_wegene_against_indexed_bam_and_cram() {
         usage_optout_markers: vec![],
     })
     .await
-    .unwrap();
+    .unwrap()
+}
+
+async fn index_alignment(samtools: &Path, fasta: &Path, sam: &Path, alignment: &Path) {
+    assert!(Command::new(samtools)
+        .args(["view", "-T"])
+        .arg(fasta)
+        .arg("-o")
+        .arg(alignment)
+        .arg(sam)
+        .status()
+        .await
+        .unwrap()
+        .success());
+    assert!(Command::new(samtools)
+        .arg("index")
+        .arg(alignment)
+        .status()
+        .await
+        .unwrap()
+        .success());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn offline_wegene_against_indexed_bam_and_cram() {
+    let Some(samtools) = samtools() else {
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("public");
+    let app = start(tmp.path()).await;
     let fasta = dir.join("synthetic_private_ref.fa");
     let seq = sequence();
     let reference_id = reference(&app, &fasta, &seq).await;
@@ -253,31 +312,17 @@ async fn offline_wegene_against_indexed_bam_and_cram() {
     let sam = dir.join("synthetic_private_reads.sam");
     let path = dir.join("synthetic_private_chip.txt");
     let control = dir.join("synthetic_private_control.txt");
-    write_sam(&seq, &sam);
-    let left = preview_chip(&app, &path, ["AA", "AA", "AA"]).await;
-    let matched = preview_chip(&app, &control, ["AA", "CA", "CC"]).await;
+    write_sam(&seq, &sam, None);
+    write_chip(&path, ["AA", "AA", "AA"], false);
+    write_chip(&control, ["AA", "CA", "CC"], false);
+    let left = preview_chip(&app, &path, 8).await;
+    let matched = preview_chip(&app, &control, 8).await;
     let originals = [digest(&fasta), digest(&sam), digest(&path), digest(&control)];
 
     for (format, suffix) in [("bam", "bai"), ("cram", "crai")] {
         let alignment = dir.join(format!("synthetic_private_reads.{format}"));
         let index = dir.join(format!("synthetic_private_reads.{format}.{suffix}"));
-        assert!(Command::new(&samtools)
-            .args(["view", "-T"])
-            .arg(&fasta)
-            .arg("-o")
-            .arg(&alignment)
-            .arg(&sam)
-            .status()
-            .await
-            .unwrap()
-            .success());
-        assert!(Command::new(&samtools)
-            .arg("index")
-            .arg(&alignment)
-            .status()
-            .await
-            .unwrap()
-            .success());
+        index_alignment(&samtools, &fasta, &sam, &alignment).await;
         let original = [digest(&alignment), digest(&index)];
         let id = files::register(&app, &alignment.to_string_lossy(), true)
             .await
@@ -311,6 +356,132 @@ async fn offline_wegene_against_indexed_bam_and_cram() {
         originals,
         [digest(&fasta), digest(&sam), digest(&path), digest(&control)]
     );
+    assert!(app.offline());
+    app.stop().await;
+}
+
+async fn control(app: &Arc<App>, run: &str, action: &str) -> Value {
+    let req = serde_json::from_value(json!({"run_id":run,"action":action})).unwrap();
+    chip::control(app, req).await.unwrap()
+}
+
+fn run_request(left: &Value, alignment: &str, reference: &str) -> Value {
+    json!({
+        "left":left, "alignment_id":alignment, "reference_id":reference, "consent_left":true,
+        "consent_right":true, "minor":"none", "distinct":true, "research_only":true,
+        "run_id":uuid::Uuid::new_v4().simple().to_string(), "checkpoint":true,
+    })
+}
+
+async fn pause_first(app: &Arc<App>, request: Value) -> String {
+    let run = request["run_id"].as_str().unwrap().to_owned();
+    super::pause_after_first(&run);
+    let paused = compare(app, request).await.unwrap();
+    assert_eq!(paused["paused"], true);
+    assert_eq!(paused["completed"], 1);
+    assert_eq!(paused["chromosomes"], 2);
+    let status = control(app, &run, "status").await;
+    assert_eq!(status["phase"], "paused");
+    assert_eq!(status["completed"], 1);
+    assert_eq!(status["chromosomes"], 2);
+    assert_eq!(status["processed"], 8);
+    assert_eq!(status["total"], 10);
+    assert_eq!(status["resumed"], 0);
+    for field in ["chrom", "elapsed_seconds", "eta_seconds"] {
+        assert!(status.get(field).is_some());
+    }
+    for response in [paused, status] {
+        assert!(response.get("ibs0").is_none());
+        assert!(!response.to_string().contains("synthetic_private"));
+    }
+    run
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn offline_alignment_restart_resumes_verified_chromosomes_only() {
+    let Some(samtools) = samtools() else {
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("public");
+    let app = start(tmp.path()).await;
+    let fasta = dir.join("synthetic_private_ref.fa");
+    let sam = dir.join("synthetic_private_reads.sam");
+    let path = dir.join("synthetic_private_chip.txt");
+    let bam = dir.join("synthetic_private_reads.bam");
+    let seq = sequence();
+    let second = &seq[150..450];
+    let rid = reference(&app, &fasta, &format!("{seq}\n>chr2\n{second}")).await;
+    write_sam(&seq, &sam, Some(second));
+    write_chip(&path, ["AA", "AA", "AA"], true);
+    index_alignment(&samtools, &fasta, &sam, &bam).await;
+    let id = files::register(&app, &bam.to_string_lossy(), true).await.unwrap().id;
+    let left = preview_chip(&app, &path, 10).await;
+    let original = [digest(&fasta), digest(&bam), digest(&path)];
+    let baseline = compare(&app, run_request(&left, &id, &rid)).await.unwrap();
+    assert_eq!(baseline["resumed"], 0);
+    assert_eq!(baseline["comparable"], 4);
+    assert_eq!(baseline["ibs2"], 2);
+    let uncovered = baseline["alignment"]["uncovered"].as_u64().unwrap();
+    assert_eq!(
+        baseline["coverage"],
+        json!([
+            {"chrom":1, "targets":8, "eligible":3, "comparable":3, "uncovered":uncovered-1},
+            {"chrom":2, "targets":2, "eligible":1, "comparable":1, "uncovered":1}
+        ])
+    );
+    pause_first(&app, run_request(&left, &id, &rid)).await;
+    app.stop().await;
+    drop(app);
+
+    // Use only the registered IDs and original files. A fresh preview and a
+    // different run ID must find the durable chromosome, without double counting.
+    let app = start(tmp.path()).await;
+    let left = preview_chip(&app, &path, 10).await;
+    let resumed = compare(&app, run_request(&left, &id, &rid)).await.unwrap();
+    assert_eq!(resumed["resumed"], 1);
+    for key in [
+        "left",
+        "wgs",
+        "alignment",
+        "coverage",
+        "per_chromosome",
+        "represented",
+        "comparable",
+        "incompatible",
+        "ibs0",
+        "ibs1",
+        "ibs2",
+    ] {
+        assert_eq!(resumed[key], baseline[key], "{key}");
+    }
+    assert_eq!(original, [digest(&fasta), digest(&bam), digest(&path)]);
+
+    // Keep both file length and timestamp unchanged. A previous preview must
+    // fail, and even after a new preview the old chr1 counts must not leak in.
+    pause_first(&app, run_request(&left, &id, &rid)).await;
+    let stamp = path.metadata().unwrap().modified().unwrap();
+    write_chip(&path, ["AA", "AC", "CC"], true);
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    let stale = compare(&app, run_request(&left, &id, &rid)).await.unwrap_err();
+    assert_eq!(stale.code, ErrorCode::Conflict);
+    let changed = preview_chip(&app, &path, 10).await;
+    let fresh = compare(&app, run_request(&changed, &id, &rid)).await.unwrap();
+    assert_eq!(fresh["resumed"], 0);
+    assert_eq!(fresh["comparable"], 4);
+    assert_eq!(fresh["ibs2"], 4);
+    assert_eq!(fresh["coverage"], baseline["coverage"]);
+
+    let run = pause_first(&app, run_request(&changed, &id, &rid)).await;
+    assert_eq!(control(&app, &run, "discard").await["discarded"], true);
+    let after_discard = compare(&app, run_request(&changed, &id, &rid)).await.unwrap();
+    assert_eq!(after_discard["resumed"], 0);
+    assert_eq!(after_discard["per_chromosome"], fresh["per_chromosome"]);
     assert!(app.offline());
     app.stop().await;
 }

@@ -100,6 +100,8 @@ docker compose -f packaging/docker/compose.yaml up -d --build
 
 ### 微基因与 30× 全基因组比对（开发版预览）
 
+芯片与 BAM / CRAM 直接比对时，可查看[扫描进度和预计剩余时间](docs/media/incremental/chip-progress.png)。双方授权保存断点后，重启也能接着已完成的染色体继续。结果页的[候选位点可比率](docs/media/incremental/chip-coverage.png)展示双方能比较多少位点，以及哪些位点因质量不足或没有记录而被排除。
+
 打开「亲子比对 → 微基因 / 其他芯片 → 芯片 + BAM / CRAM」。预检微基因基础版原始分型表，核对参考版本、正链和实测来源，选择另一人的已登记单样本比对文件和已验证参考。无需先生成 VCF。也可改用已有 VCF 或第二份芯片。按染色体查看共有位点、核对过滤原因，在本地导出汇总 PDF。合成样本已验证，不能据此确认或排除亲子关系。[文件要求与示例](docs/USER_GUIDE.md#微基因与全基因组比对)
 
 ## AI 接管模式

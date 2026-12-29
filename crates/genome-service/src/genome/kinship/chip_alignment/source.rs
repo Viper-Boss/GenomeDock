@@ -75,6 +75,30 @@ impl ToolStamp {
     }
 }
 
+impl Source {
+    pub(super) fn check_snapshot(&self, app: &App) -> AppResult<()> {
+        if HtsSnapshot::alignment(app, &self.path, &self.index, &self.fasta)? != self.snapshot
+            || self
+                .tools
+                .iter()
+                .any(|t| ToolStamp::read(&t.path).as_ref().ok() != Some(t))
+        {
+            return Err(AppError::new(ErrorCode::Conflict));
+        }
+        Ok(())
+    }
+    pub(super) fn verified_inputs(&self) -> [&Path; 6] {
+        [
+            &self.path,
+            &self.index,
+            &self.fasta,
+            &self.snapshot.fai.path,
+            &self.tools[0].resolved,
+            &self.tools[1].resolved,
+        ]
+    }
+}
+
 fn invalid() -> AppError {
     AppError::invalid(
         "请选择按坐标排序的单样本 BAM 或 CRAM，每个读组都需要唯一 ID 和相同的有效样本名。",

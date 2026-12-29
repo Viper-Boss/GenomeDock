@@ -30,6 +30,23 @@ await run('chip and alignment', async () => {
   step('synthetic 30-read targets')
   const records = ['@HD\tVN:1.6\tSO:coordinate', '@SQ\tSN:chr21\tLN:' + seq.length + '\tM5:' + md5, '@RG\tID:lane\tSM:synthetic']
   const calls = ['# WeGene synthetic GRCh38 plus strand', '# rsid\tchromosome\tposition\tgenotype\tsource']
+  // An optional larger batch makes real pause controls and the local clock observable.
+  const slow = process.env.GD_QA_PROGRESS === '1'
+  let extra = 0
+  if (slow) {
+    for (let i = 0; i < 5000; i++) {
+      const start = 20000000 + i * 250
+      const chunk = seq.slice(start, start + 100)
+      if (!/^[ACGT]{100}$/.test(chunk)) continue
+      for (let j = 0; j < 30; j++)
+        records.push(['control' + i + '_' + j, 16 * (j % 2), 'chr21', start + 1, 60, '100M', '*', 0, 0, chunk, 'I'.repeat(100), 'RG:Z:lane'].join('\t'))
+      for (let j = 0; j < 100; j++) {
+        calls.push(['control' + extra, 21, start + j + 1, chunk[j].repeat(2), 'direct'].join('\t'))
+        extra++
+      }
+    }
+    assert(extra > 400000)
+  }
   for (let i = 0; i < 6; i++) {
     const start = 30000000 + i * 300
     const original = seq.slice(start, start + 101)
@@ -61,7 +78,7 @@ await run('chip and alignment', async () => {
   const { registered } = await api('/files/register', { paths: inputs })
   assert.equal(registered.length, 2)
   const page = await ctx.newPage()
-  page.setDefaultTimeout(30000)
+  page.setDefaultTimeout(slow ? 120000 : 30000)
   await page.goto(base + '/kinship', { waitUntil: 'domcontentloaded' })
   await page.click('#kin-mode-chip')
   for (const { format, id } of registered) {
@@ -80,6 +97,23 @@ await run('chip and alignment', async () => {
     await page.click('#chip-preview')
     await page.locator('#chip-checked').waitFor()
     if (shots) await page.locator('.chip-session > .card').first().screenshot({ path: join(shots, format + '-input.png') })
+    if (format === 'bam') await page.check('#chip-checkpoint')
+    if (slow && format === 'bam') {
+      step('live progress and pause')
+      await page.click('#chip-run')
+      await page.locator('#chip-pause:enabled').waitFor()
+      await page.waitForFunction(() => {
+        const bar = document.querySelector('#chip-progress [role=progressbar]')
+        const n = Number(bar?.getAttribute('aria-valuenow'))
+        return n > 0 && n < Number(bar?.getAttribute('aria-valuemax')) &&
+          /\d/.test(document.querySelector('#chip-eta')?.textContent ?? '')
+      })
+      if (shots) await page.locator('#chip-progress').screenshot({ path: join(shots, 'progress.png') })
+      await page.click('#chip-pause')
+      await page.locator('#chip-discard').waitFor()
+      assert.equal(await page.locator('#chip-report').count(), 0)
+      console.log('PASS live progress, estimated time and pause without partial report')
+    }
     step(format + ' compare')
     const pending = page.waitForResponse(r => r.url().endsWith('/kinship/chip/compare'))
     await page.click('#chip-run')
@@ -88,11 +122,18 @@ await run('chip and alignment', async () => {
     assert.match(response.headers()['cache-control'], /no-store/)
     const data = await response.json()
     assert.deepEqual(data.alignment, { format, uncovered: 1 })
-    assert.deepEqual([data.left.imputed, data.wgs.records, data.wgs.low_quality, data.wgs.missing], [1, 5, 1, 1])
-    assert.deepEqual([data.comparable, data.ibs0, data.ibs1, data.ibs2], [3, 1, 1, 1])
+    assert.deepEqual([data.left.imputed, data.wgs.records, data.wgs.low_quality, data.wgs.missing], [1, extra + 5, 1, 1])
+    assert.deepEqual([data.comparable, data.ibs0, data.ibs1, data.ibs2], [extra + 3, 1, 1, extra + 1])
+    assert.equal(data.resumed, 0)
+    assert.deepEqual(data.coverage, [{ chrom: 21, targets: extra + 5, eligible: extra + 3, comparable: extra + 3, uncovered: 1 }])
     assert(!/synthetic|demo-|token|genotype|30000051/.test(JSON.stringify(data)))
     step(format + ' report')
     await page.locator('#chip-report').waitFor()
+    const coverage = page.locator('#chip-report .coverage')
+    if (!slow) assert((await coverage.innerText()).includes('60%'))
+    await coverage.locator('summary').click()
+    assert.equal(await coverage.locator('.chromosomes li').count(), 1)
+    if (shots) await coverage.screenshot({ path: join(shots, format + '-coverage.png') })
     assert((await page.locator('#chip-report').innerText()).includes(format.toUpperCase()))
     if (shots) await page.locator('#chip-report').screenshot({ path: join(shots, format + '-report.png') })
     const download = page.waitForEvent('download')

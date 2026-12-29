@@ -152,7 +152,7 @@ fn sample<'a>(bytes: &'a [u8], autosomes: &[&ContigDigest]) -> AppResult<&'a str
         .ok_or_else(invalid)
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct Stats {
     records: u64,
     eligible: u64,

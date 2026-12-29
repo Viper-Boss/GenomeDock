@@ -5,6 +5,7 @@ import ChipKinship from './ChipKinship.vue'
 import KinshipView from '../views/KinshipView.vue'
 import { i18n } from '../i18n'
 import { chipSummary, verifyPreview, type ChipResult, type Preview } from './chipReport'
+import { validProgress } from './useChipScan'
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), pdf: vi.fn() }))
 vi.mock('../api/client', () => ({ api: mocks, ApiError: class extends Error {} }))
@@ -68,6 +69,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   w.unmount()
+  vi.useRealTimers()
   vi.restoreAllMocks()
 })
 it('reviews just the chip with authorization, sends only approved inputs, and drops report on change', async () => {
@@ -233,6 +235,7 @@ it.each(['bam', 'cram'] as const)('compares a chip directly to registered %s and
   await click('chip-run')
   expect(mocks.post).toHaveBeenLastCalledWith('/api/v1/kinship/chip/compare', {
     left: { ...chip, token: sample.token }, alignment_id: 'local-' + format, reference_id: 'ref',
+    checkpoint: false, run_id: expect.stringMatching(/^[a-f0-9]{32}$/),
     consent_left: true, consent_right: true, distinct: true, minor: 'none', research_only: true,
   }, expect.any(AbortSignal))
   const report = w.get('#chip-report').text()
@@ -258,6 +261,8 @@ it('stops a scan and rejects a late response after switching back to VCF', async
   await click('chip-run')
   expect(w.get('[role=status]').text()).toMatch(/2 小时|2 hours/)
   await click('chip-stop')
+  expect(mocks.post).toHaveBeenLastCalledWith('/api/v1/kinship/chip/control',
+    { action: 'cancel', run_id: mocks.post.mock.calls[1][1].run_id }, expect.any(AbortSignal))
   expect(mocks.post.mock.calls[1][2].aborted).toBe(true)
   await w.get('#chip-pair').setValue('wgs')
   resolve(aligned('bam'))
@@ -266,6 +271,137 @@ it('stops a scan and rejects a late response after switching back to VCF', async
   expect(w.text()).not.toContain('private.bam')
   expect((w.get('#chip-vcf').element as HTMLSelectElement).value).toBe('')
   expect(disabled('chip-preview')).toBe(true)
+})
+const progress = { phase: 'scanning', completed: 1, chromosomes: 2, chrom: 7, processed: 4, total: 6,
+  resumed: 1, elapsed_seconds: 12, eta_seconds: 62 } as const
+const stopped = { paused: true, completed: 1, chromosomes: 2 }
+const control = '/api/v1/kinship/chip/control'
+
+it('polls only this run, shows real byte and site progress, pauses then resumes under a new ID', async () => {
+  await chooseReads('cram')
+  await w.get('#chip-checkpoint').setValue(true)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  let resolve!: (x: typeof stopped) => void
+  mocks.post.mockReturnValueOnce(new Promise<typeof stopped>(r => { resolve = r }))
+    .mockResolvedValueOnce({ ...progress, phase: 'checking', check_bytes: 1024, checked_bytes: 512, eta_seconds: null })
+    .mockResolvedValueOnce(progress)
+    .mockRejectedValueOnce(new Error('private'))
+    .mockResolvedValueOnce(progress)
+    .mockResolvedValueOnce({ ...progress, phase: 'pausing' })
+  await click('chip-run')
+  const { run_id, checkpoint } = mocks.post.mock.calls[1][1]
+  expect(checkpoint).toBe(true)
+  expect(w.find('[role=progressbar]').exists()).toBe(false)
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(mocks.post).toHaveBeenLastCalledWith(control, { run_id, action: 'status' }, expect.any(AbortSignal))
+  expect(w.get('#chip-progress').text()).toContain('512 B / 1.0 KiB')
+  expect(disabled('chip-pause')).toBe(true)
+  expect(w.get('#chip-eta').text()).toBe('—')
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(w.get('#chip-progress').text()).toContain('4 / 6')
+  expect(w.get('#chip-eta').text()).toBe('01:02')
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(w.get('#chip-progress [role=alert]').text()).not.toContain('private')
+  expect(w.find('#chip-eta').exists()).toBe(false)
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(disabled('chip-pause')).toBe(false)
+  await click('chip-pause')
+  expect(mocks.post).toHaveBeenLastCalledWith(control, { run_id, action: 'pause' }, expect.any(AbortSignal))
+  expect(disabled('chip-run')).toBe(true)
+  resolve(stopped)
+  await flushPromises()
+  expect(w.find('#chip-report').exists()).toBe(false)
+  expect(w.get('#chip-progress').text()).toContain('1 / 2')
+  expect(disabled('chip-checkpoint')).toBe(true)
+  mocks.post.mockResolvedValueOnce(aligned('cram'))
+  await click('chip-run')
+  const resumed = mocks.post.mock.calls[7][1]
+  expect(resumed.run_id).not.toBe(run_id)
+  expect(resumed.checkpoint).toBe(true)
+  expect(w.find('#chip-progress').exists()).toBe(false)
+  expect(w.find('#chip-report').exists()).toBe(true)
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(mocks.post).toHaveBeenCalledTimes(8)
+})
+it('deletes only the paused checkpoint after explicit confirmation and preserves it on failure', async () => {
+  await chooseReads('bam')
+  await w.get('#chip-checkpoint').setValue(true)
+  mocks.post.mockResolvedValueOnce(stopped).mockRejectedValueOnce(new Error('private')).mockResolvedValueOnce({ discarded: true })
+  await click('chip-run', 'chip-discard')
+  expect(mocks.post).toHaveBeenCalledTimes(2)
+  await click('chip-delete')
+  expect(mocks.post).toHaveBeenLastCalledWith(control,
+    { action: 'discard', run_id: mocks.post.mock.calls[1][1].run_id }, expect.any(AbortSignal))
+  expect(w.get('[role=alert]').text()).not.toContain('private')
+  await click('chip-discard', 'chip-delete')
+  expect(w.find('#chip-progress').exists()).toBe(false)
+})
+it('requires confirmation for a service-wide purge and never sends file information', async () => {
+  await chooseReads('bam')
+  await click('chip-purge')
+  expect(w.get('#chip-confirm-note').text()).toContain('NAS')
+  expect(disabled('chip-run')).toBe(true)
+  await click('chip-keep')
+  expect(mocks.post).toHaveBeenCalledTimes(1)
+  mocks.post.mockResolvedValueOnce({ deleted: 7 })
+  await click('chip-purge', 'chip-delete')
+  expect(mocks.post).toHaveBeenLastCalledWith(control, { action: 'purge' }, expect.any(AbortSignal))
+  expect(w.text()).toMatch(/断点数 7|removed 7/)
+})
+it('aborts waiting and forgets the run without cancelling checkpoints on input changes', async () => {
+  await chooseReads('bam')
+  await w.get('#chip-checkpoint').setValue(true)
+  mocks.post.mockReturnValueOnce(new Promise(() => {}))
+  await click('chip-run')
+  await w.get('#chip-reference').setValue('')
+  expect(mocks.post.mock.calls[1][2].aborted).toBe(true)
+  expect(w.find('#chip-progress').exists()).toBe(false)
+  expect((w.get('#chip-checkpoint').element as HTMLInputElement).checked).toBe(false)
+  expect(mocks.post).toHaveBeenCalledTimes(2)
+})
+it('waits for cancel acknowledgment before aborting and suppresses a racing comparison', async () => {
+  await chooseReads('cram')
+  let finish!: (data: ChipResult) => void
+  let acknowledge!: (data: unknown) => void
+  mocks.post.mockReturnValueOnce(new Promise<ChipResult>(resolve => { finish = resolve }))
+    .mockReturnValueOnce(new Promise(resolve => { acknowledge = resolve }))
+  await click('chip-run', 'chip-stop')
+  const signal = mocks.post.mock.calls[1][2]
+  expect(signal.aborted).toBe(false)
+  expect(disabled('chip-stop')).toBe(true)
+  finish(aligned('cram'))
+  await flushPromises()
+  expect(w.find('#chip-report').exists()).toBe(false)
+  expect(disabled('chip-run')).toBe(true)
+  acknowledge({ ...progress, phase: 'cancelling' })
+  await flushPromises()
+  expect(signal.aborted).toBe(true)
+  expect(w.find('#chip-report').exists()).toBe(false)
+  expect(disabled('chip-run')).toBe(false)
+})
+it('drops authorization and stops polling when the tab is hidden for navigation', async () => {
+  await chooseReads('bam')
+  await w.get('#chip-checkpoint').setValue(true)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  mocks.post.mockReturnValueOnce(new Promise(() => {})).mockReturnValueOnce(new Promise(() => {}))
+  await click('chip-run')
+  await vi.advanceTimersByTimeAsync(1000)
+  window.dispatchEvent(new Event('pagehide'))
+  await flushPromises()
+  await vi.advanceTimersByTimeAsync(10000)
+  expect(mocks.post).toHaveBeenCalledTimes(3)
+  expect(mocks.post.mock.calls[1][2].aborted).toBe(true)
+  expect(mocks.post.mock.calls[2][2].aborted).toBe(true)
+  expect(w.find('#chip-progress').exists()).toBe(false)
+  expect(w.find('#chip-checkpoint').exists()).toBe(false)
+  expect(w.text()).not.toContain('private.bam')
+})
+it('rejects impossible progress replies', () => {
+  expect(validProgress(progress)).toBe(true)
+  expect(validProgress({ ...progress, chrom: 0 })).toBe(false)
+  expect(validProgress({ ...progress, eta_seconds: -1 })).toBe(false)
+  expect(validProgress({ ...progress, processed: 7 })).toBe(false)
+  expect(validProgress({ ...progress, checked_bytes: 2, check_bytes: 1 })).toBe(false)
 })
 it('rejects wrong source types and impossible coverage summaries', () => {
   const summary = (r: ChipResult) => chipSummary(r, sample, undefined, true, new Date(0), 'bam')
