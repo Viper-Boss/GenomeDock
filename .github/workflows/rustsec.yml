@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: RustSec
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Audit Rust dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify cargo-audit 0.23.0
+        working-directory: ${{ runner.temp }}
+        run: |
+          archive=cargo-audit-x86_64-unknown-linux-gnu-v0.23.0
+          curl --fail --location --retry 3 --proto '=https' --proto-redir '=https' \
+            --output audit.tgz "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/$archive.tgz"
+          echo 'b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  audit.tgz' | sha256sum --check
+          tar -xzf audit.tgz --strip-components=1 "$archive/cargo-audit"
+      - name: Check Cargo.lock against current RustSec advisories
+        run: '"$RUNNER_TEMP/cargo-audit" audit --file Cargo.lock --deny unsound'
