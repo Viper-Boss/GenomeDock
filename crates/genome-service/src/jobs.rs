@@ -1334,7 +1334,7 @@ pub async fn recover(app: &Arc<App>) -> AppResult<()> {
     Ok(())
 }
 
-pub fn spawn_monitor_loop(app: &Arc<App>) {
+pub fn spawn_monitor_loop(app: &Arc<App>) -> tokio::task::JoinHandle<()> {
     let app = app.clone();
     tokio::spawn(async move {
         let mut was_active = false;
@@ -1361,7 +1361,7 @@ pub fn spawn_monitor_loop(app: &Arc<App>) {
                 app.emit(Event::MonitorIdle);
             }
         }
-    });
+    })
 }
 
 // --------------------------------------------------------------- execution

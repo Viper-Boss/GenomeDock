@@ -23,6 +23,25 @@ fn config(root: &Path) -> AppConfig {
 }
 
 #[tokio::test]
+async fn idle_stop_drains_service_loops_before_immediate_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = config(tmp.path());
+    let app = App::start_offline_by_default(cfg.clone()).await.unwrap();
+    let weak = std::sync::Arc::downgrade(&app);
+    let owner = app.clone();
+    tokio::join!(app.stop(), app.stop());
+    drop(app);
+    // A live owner must still exclude a competing instance, even after stop.
+    assert_eq!(weak.strong_count(), 1, "background tasks still own the service");
+    assert_eq!(App::start(cfg.clone()).await.err().unwrap().code, ErrorCode::InUse);
+    drop(owner);
+    assert!(weak.upgrade().is_none());
+    let restarted = App::start(cfg).await.unwrap();
+    assert!(restarted.offline());
+    restarted.stop().await;
+}
+
+#[tokio::test]
 async fn second_start_cannot_interrupt_active_work_or_reset_offline_mode() {
     let tmp = tempfile::tempdir().unwrap();
     let cfg = config(tmp.path());
