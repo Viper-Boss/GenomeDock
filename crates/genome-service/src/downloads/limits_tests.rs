@@ -119,6 +119,15 @@ async fn live_protection_restarts_and_midnight_only_resume_eligible_tasks() {
         let gid = row.aria_gid.as_deref().unwrap();
         session.push_str(&format!("http://{addr}/{gid}.test\n gid={gid}\n pause=false\n"));
     }
+    // A legacy auto-follow may have left a torrent under a web registration.
+    // Even an unlimited setting must not allow an implicit protocol switch.
+    let legacy = registration(&app, "http", "f000000000000004", false).await;
+    let torrent =
+        genome_download::torrent::create_from_reader(b"local".as_slice(), 5, "unplanned.bin", &[], &[], |_| true)
+            .unwrap();
+    let path = tmp.path().join("legacy.torrent");
+    std::fs::write(&path, torrent.torrent).unwrap();
+    session.push_str(&format!("{}\n gid=f000000000000004\n pause=false\n", path.display()));
     std::fs::create_dir_all(app.cfg.aria2_state_dir()).unwrap();
     std::fs::write(app.cfg.aria2_state_dir().join("aria2.session"), &session).unwrap();
     let today = quota::now_local();
@@ -142,6 +151,8 @@ async fn live_protection_restarts_and_midnight_only_resume_eligible_tasks() {
     };
     assert_eq!(status(&active).await, "paused");
     assert!(get_rec(&app, &active.id).await.unwrap().quota_paused);
+    assert_eq!(status(&legacy).await, "paused");
+    assert_eq!(get_rec(&app, &legacy.id).await.unwrap().status, "error");
     assert_eq!(status(&manual).await, "paused");
     assert!(!get_rec(&app, &manual.id).await.unwrap().quota_paused);
     assert_ne!(status(&http).await, "paused");
@@ -182,6 +193,8 @@ async fn live_protection_restarts_and_midnight_only_resume_eligible_tasks() {
     s.auto_resume_next_day = false;
     apply_settings(&app, &s).await.unwrap();
     a.rpc.verify_speed_limits(2_097_152, 0).await.unwrap();
+    assert_eq!(resume(&app, &legacy.id).await.unwrap_err().code, ErrorCode::Conflict);
+    assert_eq!(status(&legacy).await, "paused");
     *app.downloads.last_date.lock().unwrap() = Some("2000-01-01".into());
     sample_once(&app).await.unwrap();
     assert_eq!(status(&active).await, "paused");

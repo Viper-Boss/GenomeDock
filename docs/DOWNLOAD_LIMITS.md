@@ -3,7 +3,7 @@
 ## 在下载管理中设置
 
 1. 在「下载管理 → 下载设置」指定全局下载和 BT 上传速度。速度的 `0` 表示不限速。**每日上传额度的 0 B 则禁止 BT 传输**，普通 HTTPS / FTP 下载可继续。只希望从发布方下载时，保留默认的“优先 BT”关闭状态并选择 HTTPS。
-2. 仅当参考资源有通过校验的种子、设置允许、这次请求明确许可、未指定强制 HTTP 且当日预算可用时，参考下载才走 BT。其余情况走官方 HTTPS。用户直接添加的磁力链接和 .torrent 仍单独受每日额度约束。普通 HTTP 响应包含种子或 Metalink 时不会自动加入分发。
+2. 仅当参考资源有通过校验的种子、设置允许、这次请求明确许可、未指定强制 HTTP 且当日预算可用时，参考下载才走 BT。其余情况走官方 HTTPS。用户直接添加的磁力链接和 .torrent 仍单独受每日额度约束。普通 HTTP 响应包含种子或 Metalink 时不会自动加入分发。若旧版将普通链接关联到 BT 子任务，恢复时将保持暂停。请保留原文件，移除旧记录后重新选择下载方式。
 3. 查看「今日上传统计」中的采样用量、剩余、引擎限速、服务端本地时区和下次重置。有限额度下，上传速度上限取用户设置与可用字节除以 8 秒的较小值，用户未设置速度时只按预算计算。保留最后 16 KiB，余量不足则暂停整个 BT 任务。这段保护余量不会算作已用。上传速度与每日额度均明确不限时才允许 aria2 不限速。
 4. 提高额度后可手动继续。只有开启次日自动恢复才会在服务端本地日期向前变化时尝试恢复因额度暂停的任务。手动暂停的任务、已移除任务、未知会话条目不自动继续。重新上线前先核对设置、目录和原件。
 5. DHT 节点发现和“优先 BT”在新安装中均默认关闭。升级时保留已保存的开关，若当前引擎允许 DHT，下载页会提醒。DHT 和端口在下次启动下载引擎时生效。关闭前先保存设置，需要立即停止联网时启用完全离线。LPD 局域网广播与 IPv6 DHT 始终关闭。
@@ -84,7 +84,7 @@ ip netns exec gd-transfer tc qdisc del dev eth0 root handle 7d01:
 ```sh
 cargo test -p genome-download -- --nocapture
 cargo test -p genome-storage --lib downloads::
-cargo test -p genome-service --lib downloads:: --nocapture
+cargo test -p genome-service --lib -- downloads:: settings::tests::defaults_are_safe --nocapture
 ```
 
 No administrator policies were applied during QA. Windows QoS, Linux traffic shaping, real peer throughput and ISP billing remain unverified. A daily limit of zero blocks BT transfers. A rate of zero means unlimited speed. Near the daily cap, GenomeDock reduces the aggregate aria2 upload rate and pauses BT with 16 KiB reserved. HTTP downloads remain available. Automatic next-day resume applies only to quota-paused transfers. Do not rely on the sampled counter as a guaranteed network billing cap.

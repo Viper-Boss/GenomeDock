@@ -202,6 +202,20 @@ async fn restore(app: &App, a: &Aria2, quota: &QuotaStatus, automatic: bool) -> 
         if rec.status == "paused" && !from_quota {
             continue;
         }
+        if !rec.is_bt() {
+            let checked = a
+                .rpc
+                .tell_status(&gid)
+                .await
+                .map_err(engine_error)
+                .and_then(|st| check_transfer_type(&rec, &st));
+            if let Err(e) = checked {
+                rec.status = "error".into();
+                rec.error_message = Some(format!("{} / {}", e.message_zh, e.message_en));
+                save(app, &rec).await?;
+                continue;
+            }
+        }
         if rec.is_bt() && quota.bt_blocked {
             quota_pause(&mut rec);
         } else if a.rpc.unpause(&gid).await.is_ok() {
@@ -223,6 +237,19 @@ async fn restore(app: &App, a: &Aria2, quota: &QuotaStatus, automatic: bool) -> 
 }
 
 const LAST_QUOTA_DAY: &str = "downloads_quota_day";
+
+// Older releases followed torrent metadata in ordinary HTTP responses and
+// stored the child GID without changing the source type. A legacy web row
+// must never silently authorize peer traffic after a restart or retry.
+fn check_transfer_type(rec: &DownloadRecord, status: &Status) -> AppResult<()> {
+    if !rec.is_bt() && (status.info_hash.is_some() || status.bittorrent.is_some() || !status.followed_by.is_empty()) {
+        return Err(AppError::new(ErrorCode::Conflict).with_messages(
+            "原链接关联了 BT 任务。请移除旧记录并重新选择下载方式。",
+            "This URL was linked to a BT task. Remove the old entry and choose the source again.",
+        ));
+    }
+    Ok(())
+}
 
 async fn begin(app: &App, binary: PathBuf) -> AppResult<Aria2> {
     let s: DownloadSettings = app.get_setting(KEY_DOWNLOADS).await?;
@@ -586,11 +613,15 @@ pub async fn resume(app: &Arc<App>, id: &str) -> AppResult<DownloadRecord> {
         // A timeout is ambiguous. Never create a second transfer when
         // aria2 might already have accepted a resume.
         Some(g) => match a.rpc.tell_status(g).await {
-            Ok(st) if st.status == "paused" => {
-                a.rpc.unpause(g).await.map_err(engine_error)?;
-                true
+            Ok(st) => {
+                check_transfer_type(&rec, &st)?;
+                if st.status == "paused" {
+                    a.rpc.unpause(g).await.map_err(engine_error)?;
+                    true
+                } else {
+                    matches!(st.status.as_str(), "waiting" | "active")
+                }
             }
-            Ok(st) => matches!(st.status.as_str(), "waiting" | "active"),
             Err(e) if e.0.contains("is not found") => false,
             Err(e) => return Err(engine_error(e)),
         },
