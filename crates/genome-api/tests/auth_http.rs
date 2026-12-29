@@ -42,11 +42,18 @@ async fn test_app(offline: bool) -> (axum::Router, tempfile::TempDir, Arc<App>) 
     let a = App::start(cfg).await.unwrap();
     let r = router(ApiState {
         app: a.clone(),
-        auth: AuthMode::Session,
+        auth: AuthMode::Session(Arc::new(
+            genome_api::auth::ServerPolicy::new(&a.cfg.data_dir, true, false, None).unwrap(),
+        )),
         limiter: Default::default(),
     })
     .layer(MockConnectInfo(SocketAddr::from(([10, 0, 0, 9], 5555))));
     (r, tmp, a)
+}
+
+fn setup_body(tmp: &tempfile::TempDir) -> Body {
+    let code = std::fs::read_to_string(tmp.path().join("data/.service/setup-code")).unwrap();
+    Body::from(json!({"username":"admin","password":"correct-horse","setup_code":code.trim()}).to_string())
 }
 
 fn post(path: &str) -> axum::http::request::Builder {
@@ -81,26 +88,49 @@ async fn auth_and_csrf() {
     assert_eq!(s, StatusCode::UNAUTHORIZED);
 
     // mutating requests need the CSRF header
-    let (s, b, _) = send(&r, post("/api/v1/auth/setup").body(Body::from(creds)).unwrap()).await;
+    let (s, b, _) = send(&r, post("/api/v1/auth/setup").body(setup_body(&_tmp)).unwrap()).await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
 
     // ...and a same-origin Origin when present
     let req = post("/api/v1/auth/setup")
         .header("x-genomedock", "1")
         .header(header::ORIGIN, "http://evil.example")
-        .body(Body::from(creds))
+        .body(setup_body(&_tmp))
         .unwrap();
     assert_eq!(send(&r, req).await.0, StatusCode::FORBIDDEN);
+
+    for payload in [
+        creds,
+        r#"{"username":"admin","password":"correct-horse","setup_code":"wrong"}"#,
+    ] {
+        let req = post("/api/v1/auth/setup")
+            .header("x-genomedock", "1")
+            .body(Body::from(payload))
+            .unwrap();
+        let (status, _, cookie) = send(&r, req).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(cookie.is_none());
+    }
+    let res = r
+        .clone()
+        .oneshot(Request::get("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert!(res.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap()
+        .contains("script-src 'self'"));
 
     // first-run setup creates the admin and a session cookie
     let req = post("/api/v1/auth/setup")
         .header("x-genomedock", "1")
         .header(header::ORIGIN, "http://nas:17878")
-        .body(Body::from(creds))
+        .body(setup_body(&_tmp))
         .unwrap();
     let (s, b, cookie) = send(&r, req).await;
     assert_eq!(s, StatusCode::OK, "{b}");
     let cookie = cookie.expect("session cookie");
+    assert!(!_tmp.path().join("data/.service/setup-code").exists());
     assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
     let session = cookie.split(';').next().unwrap().to_string();
 
@@ -234,7 +264,7 @@ async fn reference_import_snapshots_and_events_are_private_but_retry_still_works
     let (r, tmp, service) = app().await;
     let req = post("/api/v1/auth/setup")
         .header("x-genomedock", "1")
-        .body(Body::from(r#"{"username":"admin","password":"correct-horse"}"#))
+        .body(setup_body(&tmp))
         .unwrap();
     let session = send(&r, req).await.2.unwrap();
     let cookie = session.split(';').next().unwrap();
@@ -361,7 +391,7 @@ async fn assistant_requires_session_csrf_and_online_permission_even_for_local_mo
     );
     let setup = post("/api/v1/auth/setup")
         .header("x-genomedock", "1")
-        .body(Body::from(r#"{"username":"admin","password":"correct-horse"}"#))
+        .body(setup_body(&_tmp))
         .unwrap();
     let cookie = send(&r, setup).await.2.unwrap();
     let session = cookie.split(';').next().unwrap();
@@ -447,7 +477,7 @@ async fn manual_reprobe_conflicts_and_cancelled_request_leaves_no_partial_cache(
     let (r, _tmp, app) = test_app(true).await;
     let setup = post("/api/v1/auth/setup")
         .header("x-genomedock", "1")
-        .body(Body::from(r#"{"username":"admin","password":"correct-horse"}"#))
+        .body(setup_body(&_tmp))
         .unwrap();
     let cookie = send(&r, setup).await.2.unwrap();
     let request = || {
@@ -517,7 +547,7 @@ async fn delivery_checks_expose_only_public_results_in_snapshots_and_events() {
         .unwrap();
     let setup = post("/api/v1/auth/setup")
         .header("x-genomedock", "1")
-        .body(Body::from(r#"{"username":"admin","password":"correct-horse"}"#))
+        .body(setup_body(&tmp))
         .unwrap();
     let session = send(&r, setup).await.2.unwrap();
     let cookie = session.split(';').next().unwrap();
@@ -696,7 +726,7 @@ async fn reads_zip_lookup_is_private_authenticated_post_only_and_read_only() {
     service.set_offline(true).await.unwrap();
     let setup = post("/api/v1/auth/setup")
         .header("x-genomedock", "1")
-        .body(Body::from(r#"{"username":"admin","password":"correct-horse"}"#))
+        .body(setup_body(&tmp))
         .unwrap();
     let cookie = send(&r, setup).await.2.unwrap();
     let cookie = cookie.split(';').next().unwrap();
@@ -778,7 +808,7 @@ async fn rejected_json_preserves_status_without_echoing_private_values() {
     let (r, _tmp, _service) = app().await;
     let setup = post("/api/v1/auth/setup")
         .header("x-genomedock", "1")
-        .body(Body::from(r#"{"username":"admin","password":"correct-horse"}"#))
+        .body(setup_body(&_tmp))
         .unwrap();
     let cookie = send(&r, setup).await.2.unwrap();
     let cookie = cookie.split(';').next().unwrap();
