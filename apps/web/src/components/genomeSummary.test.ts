@@ -38,6 +38,20 @@ it('weights all reference bases and counts both QC groups', () => {
     length: null,
   })
 })
+it('states the depth basis and never presents older bins as duplicate-free', () => {
+  const jobs = sample()
+  // 32 × 100 bases over 80 covered positions, next to 8× over all 400.
+  expect(summarize(jobs)).toMatchObject({ depth: 8, covered_depth: 40, same_reads: false })
+  expect(report(summarize(jobs)!, true).notes.join()).toContain('older result includes duplicates')
+  jobs[2].result.depth_filter = '0x700'
+  const s = summarize(jobs)!
+  expect(s.same_reads).toBe(true)
+  const notes = report(s, true).notes.join()
+  expect(notes).toContain('like the mean depth, duplicate reads')
+  expect(notes).toContain('covered positions: 40×')
+  jobs[3].result.rows[0].cov_bases = jobs[3].result.rows[0].mean_depth = 0
+  expect(summarize(jobs)).toMatchObject({ depth: 0, covered_depth: null })
+})
 it('does not fabricate ratios or claim that duplicates are absent', () => {
   const jobs = sample()
   jobs[1].result = { 'QC-passed reads': { primary: 0 }, 'QC-failed reads': { primary: 0 } }

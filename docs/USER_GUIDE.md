@@ -283,7 +283,7 @@ Before replacing a manifest, select **Keep current results**. Load the corrected
 2. 默认选「原文件质控」。核对步骤和预计磁盘占用，点「开始分析」。程序执行结构检查，缺少索引时在源文件旁建立索引，然后用 samtools flagstat、stats 和 coverage 多次扫描全文件。请预留时间、索引和本地数据库空间。已有异常或过期索引需人工复核，程序不会覆盖。
 3. 仅在需要时选择不同目标参考。核对输出盘和内存预算，另行确认后开始。详见[重新比对限制](#跨参考重新比对)。新 BAM 和 CSI 会写入配置的输出目录，未配置则使用源文件目录。随后检查新 BAM，页面同时展示重新比对前后对比。已完成的独立输出会在后续步骤取消或失败时保留。
 4. 在「分析记录」中选择一次运行，点击步骤打开任务详情。可以取消或从未完成步骤继续，已完成步骤保留。如果选择保留分段，失败的重新比对也会尝试从已校验分段恢复。运行及恢复期间不要替换文件、索引或参考。工作台显示最近 50 条工作流中的相关记录。
-5. 「导出摘要」保存 GenomeDock-WGS-QC.json，逐序列行使用原顺序编号。报告按所有头部序列长度加权，含零覆盖序列。文件详情的旧摘要可能只统计主染色体。平均深度表示每个位置平均有多少读段覆盖，覆盖广度表示至少被覆盖一次的比例。读段比对率与重复标记率合计通过及未通过 QC 的主读段。未标记重复时切勿将 0% 解释为没有重复。深度图来自 stats 的 COV 计数，排除零深度，和 coverage 的过滤口径有差异。结构检查仅验证基本结构，无法确认全文件无损。
+5. 「导出摘要」保存 GenomeDock-WGS-QC.json，逐序列行使用原顺序编号。报告按所有头部序列长度加权，含零覆盖序列。文件详情的旧摘要可能只统计主染色体。平均深度表示每个位置平均有多少读段覆盖，覆盖广度表示至少被覆盖一次的比例。读段比对率与重复标记率合计通过及未通过 QC 的主读段。未标记重复时切勿将 0% 解释为没有重复。深度图来自 stats 的 COV 计数，排除零深度，与平均深度一样不计重复、质控失败和次要比对。旧版结果的深度图计入了重复读段，页面会注明，重新运行质控即可更新。平均深度除以参考全长，包括 N 区、未覆盖位置，以及女性样本的 Y 染色体，所以低于常说的“30×”。报告另列只算已覆盖位置的平均深度。结构检查仅验证基本结构，无法确认全文件无损。
 
 ### 本地查看区间
 
@@ -500,7 +500,7 @@ v0.1.7 研究预览。两份样本必须来自不同的人，并分别取得知�
 2. 没有逐行来源时，只在检测方确认全文件均为实测时勾选「仅含实测」。不能确认也可以预检。含推算标记但无法分离的文件会被拦下。不要拿扩展数据、解读报告、截图或改过表头的文件替代原始数据。参见微基因社区的[历史文件头](https://www.wegene.com/question/1145)和[核心与扩展数据说明](https://www.wegene.com/question/7439)。当前基础版的不同批次尚未用真实样本验证。
 3. 确认授权并预检。核对实测、缺失、重复、推算及来源不明的数量。同坐标重复记录全部排除。另有特征查看授权时，可单独展开 A 的部分分型和文献来源。未覆盖、无法表示的插缺或未通过筛选均不能用于推断个人特征。
 4. 在「基因组文件」登记 B 的单样本文件，在「参考基因组」导入同版本已验证 FASTA 并备好 `.fai`。BAM / CRAM 需要坐标排序、唯一且有效的配套索引，以及读组 ID、统一的样本名 SM 和逐条序列名称、长度、M5。若 CRAM 头包含 UR，须与所选本地参考路径相同。请向检测方核实缺失的参考信息，不要改标签或伪造校验值。若选已有 VCF，需未经填充、排序且有索引的单样本 BGZF `.vcf.gz`，含 GT、整数型 GQ 和 DP 以及与参考对应的常染色体长度与 md5 或 M5。若另一人也是芯片用户，切换到「芯片 + 芯片」后分别预检。
-5. 确认 B 的授权和来源后开始。BAM / CRAM 模式仅在 A 的候选位置调用本地 bcftools 做分型，保留有充分证据的纯参考型，不输出中间 VCF。30× 是平均测序深度，未覆盖、质量不符或不确定均保留为未知。此模式要求 MAPQ 和 BQ 至少 20、DP 为 10–250、所报分型的 PL 最优且与次优相差至少 20，非参考型另需 GQ 至少 20。已有 VCF 模式要求 PASS、二倍体、GQ ≥ 20、DP ≥ 10。仅记录变异的 VCF 会偏向变异位点。两种方式都会核对参与比较的参考序列和 REF。
+5. 确认 B 的授权和来源后开始。BAM / CRAM 模式仅在 A 的候选位置调用本地 bcftools 做分型，保留有充分证据的纯参考型，不输出中间 VCF。30× 是平均测序深度，未覆盖、质量不符或不确定均保留为未知。此模式要求 MAPQ 和 BQ 至少 20、DP 为 10–250、所报分型的 PL 最优且与次优相差至少 20，非参考型另需 GQ 至少 20。已有 VCF 模式要求 FILTER 为 PASS 或 `.`（未做过滤）、二倍体、GQ ≥ 20、DP ≥ 10。仅记录变异的 VCF 会偏向变异位点，几乎没有 0/0 记录时报告会提示 IBS0 偏低。两种方式都会核对参与比较的参考序列和 REF。
 6. 查看常染色体单碱基位点的统计。IBS0、IBS1、IBS2 分别表示两份分型共享 0、1、2 个等位基因，不能折算成亲子概率。若全相同，优先检查是否重复选样。PDF 只含汇总，保存后请妥善保管。切换文件或撤销授权后需要重新确认相关输入。BAM / CRAM 模式逐条染色体扫描，耗时取决于文件和磁盘，服务端上限 2 小时，其他芯片操作 10 分钟。可停止等待，失败或超时不返回部分报告。
 
 [直接选择 CRAM](media/incremental/cram-input.png) · [比对报告](media/incremental/cram-report.png)（公开 GRCh38 chr21 参考和合成样本，真实本地服务）
@@ -516,15 +516,15 @@ rs1	1	101	AC
 rs2	2	202	--
 ```
 
-**Other inputs.** Use a verified forward-strand, one-based raw genotype table. Confirm the assembly and direct-call provenance separately. Mixed exports need per-row labels. B can also be a second chip or a sorted, indexed single-sample BGZF VCF with PASS diploid calls, GQ ≥ 20, DP ≥ 10 and matching contig lengths and sequence digests. Variant-only VCFs bias the observed overlap. Confirm independent consent and any required guardian authorization. The optional marker view requires separate permission. Neither the shared-allele counts nor the local PDF establish or exclude parentage.
+**Other inputs.** Use a verified forward-strand, one-based raw genotype table. Confirm the assembly and direct-call provenance separately. Mixed exports need per-row labels. B can also be a second chip or a sorted, indexed single-sample BGZF VCF with diploid calls, FILTER PASS or `.`, GQ ≥ 20, DP ≥ 10 and matching contig lengths and sequence digests. Variant-only VCFs bias the observed overlap. Confirm independent consent and any required guardian authorization. The optional marker view requires separate permission. Neither the shared-allele counts nor the local PDF establish or exclude parentage.
 
 ## 亲子比对与本地 PDF
 
 本功能用于查看已获授权样本的位点共享和遗传一致性。不能确认或排除生物学亲子关系，不出具司法鉴定意见。不要秘密采样。涉及未成年人时，须具备合法授权，尊重其意愿、隐私与最佳利益。身份或授权存疑请停止。需要正式结论应联系有资质的鉴定机构。
 
-1. 在「亲子比对」选择子代 A 和待比较的父或母 B，可选已知另一方 C。选择同一已验证的 GRCh37 或 GRCh38 参考。使用不同样本编号、排序且已建索引的单样本 BGZF VCF。需要参考所含常染色体的准确名称、长度及 MD5，且具备 GT 和整数型 GQ、DP。索引过期、样本标识重复、参考不符或扫描出错不生成报告。仅含短常染色体的自定义参考可作合成练习。
+1. 在「亲子比对」选择子代 A 和待比较的父或母 B，可选已知另一方 C。选择同一已验证的 GRCh37 或 GRCh38 参考。使用不同样本编号、排序且已建索引的单样本 BGZF VCF。需要参考所含常染色体的准确名称、长度及 MD5，且具备 GT 和整数型 GQ、DP。多数流程不会在 VCF 文件头写 MD5，遇到这种提示时，先在「VCF 工作台」用同一参考运行「变异归一化」，再选用生成的副本。索引过期、样本标识重复、参考不符或扫描出错不生成报告。仅含短常染色体的自定义参考可作合成练习。
 2. 逐一确认知情同意，选择是否涉及未成年人，按需确认监护授权和研究限定后再开始。更换选择会清除旧授权。清空页面会撤销当前请求并丢弃迟到结果。仅返回统计，不创建任务历史，服务端三分钟超时。大文件或慢速 NAS 可能超时，不输出部分统计。
-3. 先看质量表和可比位点数。仅保留 PASS、二倍体、单碱基双等位且 GQ ≥ 20、DP ≥ 10 的常染色体位点，重复坐标整体剔除。阈值是本预览的质控设置。按染色体、位置、REF 和 ALT 相同求交集，默认模式核验字典，不逐位重新核对 FASTA。缺失或只在一份文件出现的记录不能当作 0/0。只含变异的 VCF 可能严重偏向共有变异，无法补齐未报告的参考型。
+3. 先看质量表和可比位点数。仅保留 FILTER 为 PASS 或 `.`（未做过滤）、二倍体、单碱基双等位且 GQ ≥ 20、DP ≥ 10 的常染色体位点，报告列出未做过滤的数量，重复坐标整体剔除。阈值是本预览的质控设置。按染色体、位置、REF 和 ALT 相同求交集，默认模式核验字典，不逐位重新核对 FASTA。缺失或只在一份文件出现的记录不能当作 0/0。只含变异的 VCF 可能严重偏向共有变异，无法补齐未报告的参考型。此时看不到一方 0/0、另一方 1/1 的位点。若某份文件的 0/0 不足合格记录的 1%，报告会提示 IBS0 偏低，计数为 0 时显示「—」，不能当作没有不共享的位点。要得到有意义的 IBS0，请向测序方索取含参考型记录的全位点 VCF（不是 gVCF）。
 4. 双人列中 IBS0、IBS1、IBS2 分别是 A/B 共享 0、1、2 个等位基因的位点数。加入 C 后，另用三者共同可比的位点核对 A 是否可从 B、C 各继承一个等位基因。三人不一致总数已包含该范围内 A/C 不共享的位点，不可相加。双人和三人的分母可能不同。没有可比位点时无从判断，零不一致也不能证明亲子关系。
 5. 展开逐染色体明细或点击「导出 PDF」。本机生成两页图像型报告，可访问的文本表格保留在网页。PDF 不含输入文件名、路径、样本编号或单个位点。导出文件仍属敏感资料，清空页面不会删除下载副本。
 

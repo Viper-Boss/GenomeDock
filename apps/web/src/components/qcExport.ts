@@ -40,14 +40,23 @@ export function report(s: Summary, en: boolean) {
           }))
         : [],
     notes: [
-      l(
-        '分布按碱基数统计，不含未覆盖位点。各命令过滤规则可能不同。',
-        'Counts exclude uncovered bases. Filters may differ across commands.',
-      ),
+      s.same_reads
+        ? l(
+            '分布按碱基数统计，不含未覆盖位点。与平均深度一样不计重复读段。',
+            'Counts exclude uncovered bases and, like the mean depth, duplicate reads.',
+          )
+        : l(
+            '分布按碱基数统计，不含未覆盖位点。旧版结果计入了重复读段，比平均深度偏高。',
+            'Counts exclude uncovered bases. This older result includes duplicates, unlike the mean depth.',
+          ),
       l(
         '结构检查不能保证文件完整，平均深度不能说明每个位点都可靠。',
         'Quickcheck cannot prove integrity. Mean depth cannot establish reliability at each site.',
       ),
+      l(
+        '平均深度除以参考全长（含 N 区和未覆盖位置）。只算已覆盖位置时为 ',
+        'Mean depth is divided by the full reference length, N runs included. Over covered positions: ',
+      ) + num(s.covered_depth, '×'),
       l(
         '序列按原报告顺序编号，缺失值以 — 表示。仅供研究，请谨慎分享。',
         'Sequences use report order. A dash marks unavailable data. Research only. Share with care.',

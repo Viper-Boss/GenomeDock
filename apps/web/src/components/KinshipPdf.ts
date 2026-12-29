@@ -76,6 +76,13 @@ export async function pdf(r: Summary) {
     const img = await doc.embedPng(canvas.toDataURL('image/png'))
     doc.addPage([595, 842]).drawImage(img, { x: 0, y: 0, width: 595, height: 842 })
   }
+  // One line each, up to two. Keep them clear of the boxes above and below.
+  function warn(value: string, y: number) {
+    const lines = value.split('\n')
+    lines.forEach((line, i) =>
+      text(line, 40, lines.length > 1 ? y - 5 + i * 13 : y, lines.length > 1 ? 10 : 11, '#904200'),
+    )
+  }
   start()
   text('A + B', 40, 142, 10, accent)
   r.counts.forEach(([label, n], i) => {
@@ -84,7 +91,7 @@ export async function pdf(r: Summary) {
     text(label, x + 9, 169, 9, muted, 107)
     text(n, x + 9, 195, 17, ink, 107, true)
   })
-  if (r.warning) text(r.warning, 40, 227, 11, '#904200')
+  if (r.warning) warn(r.warning, 227)
   if (r.trioCounts.length) {
     text('A + B + C', 40, 253, 10, accent)
     r.trioCounts.forEach(([label, n], i) => {

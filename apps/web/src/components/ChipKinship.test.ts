@@ -181,6 +181,21 @@ it('keeps private inputs and chromosome-specific values out of downloaded summar
   expect(w.find('#chip-report').exists()).toBe(false)
   expect(w.text()).not.toContain('private.txt')
 })
+it('never presents a missing IBS0 in a variant-only VCF as zero', () => {
+  const summary = (r: ChipResult) => chipSummary(r, sample, undefined, true, new Date(0))
+  const row = result.per_chromosome[0]
+  const none = { ibs0: 0, ibs1: result.ibs1, ibs2: result.ibs2 + result.ibs0 }
+  const r: ChipResult = { ...result, ...none, per_chromosome: [{ ...row, ...none }, ...result.per_chromosome.slice(1)] }
+  expect(summary(r).counts[1][1]).toBe('0')
+  const limited = summary({ ...r, wgs_calls: { reference: 0, unfiltered: 4 } })
+  expect(limited.counts[1][1]).toBe('—')
+  expect(limited.warning).toContain('Almost no 0/0 records in B')
+  expect(limited.notes.join()).toContain('4 records were never filtered')
+  const complete = summary({ ...r, wgs_calls: { reference: 2, unfiltered: 0 } })
+  expect(complete.counts[1][1]).toBe('0')
+  expect(complete.warning).not.toContain('0/0')
+  expect(() => summary({ ...r, wgs_calls: { reference: 5, unfiltered: 0 } })).toThrow()
+})
 it('does not imply normal results with no overlap or accept inconsistent counts', () => {
   const summary = (r: ChipResult) => chipSummary(r, sample, undefined, true, new Date(0))
   const empty = summary({ ...result, comparable: 0, ibs0: 0, ibs1: 0, ibs2: 0, represented: 0,

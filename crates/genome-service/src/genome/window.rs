@@ -144,10 +144,18 @@ impl<'a> VcfHeader<'a> {
             .into_iter()
             .filter_map(|key| crate::transform::field(line, key))
             .peekable();
-        if crate::transform::field(line, "length").and_then(|v| v.parse().ok()) != Some(length)
-            || digests.peek().is_none()
-            || !digests.all(|s| s.eq_ignore_ascii_case(md5))
-        {
+        if crate::transform::field(line, "length").and_then(|v| v.parse().ok()) != Some(length) {
+            return Err(mismatch());
+        }
+        // Still refused, but most callers never write MD5s to VCF headers.
+        // Say so instead of claiming that the reference is a different one.
+        if digests.peek().is_none() {
+            return Err(AppError::new(ErrorCode::ReferenceMismatch).with_messages(
+                "VCF 文件头没有序列 MD5，无法确认参考版本。请先在「VCF 工作台」用同一参考运行「变异归一化」，再选用生成的副本",
+                "The VCF header has no sequence MD5, so its reference cannot be confirmed. Run Normalize variants in the VCF workbench with the same reference, then use the new copy",
+            ));
+        }
+        if !digests.all(|s| s.eq_ignore_ascii_case(md5)) {
             return Err(mismatch());
         }
         Ok(())
@@ -162,6 +170,20 @@ fn contradictory_dictionary_is_rejected() {
             .check("chr1", "abc", 42)
             .is_err())
     }
+}
+#[test]
+fn a_missing_digest_is_refused_with_a_way_forward() {
+    let message = |line: &str| {
+        VcfHeader::parse(line.as_bytes())
+            .unwrap()
+            .check("chr1", "abc", 42)
+            .unwrap_err()
+            .message_en
+    };
+    assert!(message("##contig=<ID=chr1,length=42>").contains("Normalize variants"));
+    // A wrong length or digest is a real conflict. Normalizing cannot fix it.
+    assert_eq!(message("##contig=<ID=chr1,length=41>"), mismatch().message_en);
+    assert_eq!(message("##contig=<ID=chr1,length=42,md5=abd>"), mismatch().message_en);
 }
 async fn variants(
     app: &App,

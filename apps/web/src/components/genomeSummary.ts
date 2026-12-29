@@ -49,6 +49,8 @@ export function summarize(jobs: Job[]) {
   const percent = (n: number | null) => (n === null || !primary || n > primary ? null : (n * 100) / primary)
   const value = (key: string): number | null =>
     Number.isFinite(stats.result[key]) && stats.result[key] >= 0 ? stats.result[key] : null
+  const total = rows.reduce((n, r) => n + r.mean_depth * r.end, 0)
+  const covered = rows.reduce((n, r) => n + r.cov_bases, 0)
   return {
     schema: 'genomedock-wgs-v1',
     samtools: coverage.tool_versions?.samtools?.version ?? null,
@@ -61,8 +63,12 @@ export function summarize(jobs: Job[]) {
     duplicate_percent: percent(count('primary duplicates')),
     quality: value('average quality'),
     length: value('average length'),
-    depth: rows.reduce((n, r) => n + r.mean_depth * r.end, 0) / bases,
-    breadth_percent: (rows.reduce((n, r) => n + r.cov_bases, 0) * 100) / bases,
+    // Divided by the full length, including N runs and uncovered positions.
+    depth: total / bases,
+    covered_depth: covered ? total / covered : null,
+    breadth_percent: (covered * 100) / bases,
     histogram: observedCounts(stats.result.depth_bins)?.counts ?? null,
+    // Older results counted duplicate reads here, but not in the mean depth.
+    same_reads: stats.result.depth_filter === '0x700',
   }
 }

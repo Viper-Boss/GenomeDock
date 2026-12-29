@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- 格式转换不再把本机路径写进结果文件。BAM / SAM / CRAM 互转不记录命令行（`@PG CL`），新生成的 CRAM 按已验证的 MD5 标识参考，不含参考文件路径（`@SQ UR`）。源文件头里原有的 `@PG` 内容会保留。旧版生成的文件不会自动改写，分享前可用新版重新转换。旧版 CRAM 转成 BAM 时仍会带着原来的路径。
+- 亲子比对和芯片比对会识别仅记录变异的 VCF。缺少 0/0 记录时提示 IBS0 偏低，IBS0 为 0 则显示为无法判断。
+- 亲子比对接受 FILTER 为 `.`（未做过滤）的记录，仍要求 GQ ≥ 20、DP ≥ 10，并在报告中列出这类记录的数量。明确未通过过滤的记录照旧排除。
+- VCF 文件头缺少序列 MD5 时仍会拒绝，但会说明原因，并提示先运行「变异归一化」。
+- 质控报告的深度分布与平均深度改用相同的读段，不计重复、质控失败和次要比对。注明平均深度的分母，另列已覆盖位置的平均深度。旧结果会标明口径不同，重新运行即可更新。测序统计摘要同样不再计入这些读段，总量请看 Flagstat。
+
+- Converted files no longer contain local paths. SAM, BAM and CRAM conversions skip the `@PG` command line, and a new CRAM identifies its reference by verified MD5 without `@SQ UR`. Existing `@PG` lines from the source are kept, and files made by older versions are not rewritten. Converting an older CRAM to BAM keeps the paths it already has.
+- Kinship and chip comparisons detect variant-only VCFs. Without 0/0 records the report warns that IBS0 is understated and shows a dash instead of zero.
+- Kinship comparisons accept records whose FILTER is `.` (never filtered) with GQ ≥ 20 and DP ≥ 10, and state how many were used. Records that failed a filter are still excluded.
+- A VCF header without sequence MD5s is still refused, with an explanation and a pointer to Normalize variants.
+- The QC depth distribution and mean depth now use the same reads, without duplicates, QC failures and secondary alignments. Reports state the denominator and add the mean over covered positions. Older results are labelled. The stats summary follows the same filter, see Flagstat for totals.
+
 ## 0.1.7 — 2026-12-29
 
 - 支持微基因基础版格式、23andMe 和 AncestryDNA 的原始分型表预检。可将实测位点与同参考版本的单样本 VCF、BAM、CRAM 或另一份芯片在本地比对。

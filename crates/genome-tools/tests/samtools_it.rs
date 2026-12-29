@@ -62,9 +62,18 @@ async fn cram_roundtrip_and_reference_mismatch() {
 
     // SAM -> CRAM
     let cram = d.join("s.cram");
-    ok(vec![t.to_cram(&sam, &fa, &cram, 2)]).await;
+    let clean = d.join("header.sam");
+    let source = ok(vec![t.view_header(&sam)]).await.stdout_text();
+    let md5 = |name: &str| digests.iter().find(|c| c.name == name).map(|c| c.md5.as_str());
+    std::fs::write(&clean, genome_tools::samtools::cram_header(&source, md5).unwrap()).unwrap();
+    ok(t.to_cram(&sam, &fa, &clean, &cram, 2)).await;
     ok(vec![t.quickcheck(&cram)]).await;
-    let hdr = SamHeader::parse(&ok(vec![t.view_header(&cram)]).await.stdout_text());
+    let text = ok(vec![t.view_header(&cram)]).await.stdout_text();
+    assert!(
+        !text.contains("UR:") && !text.contains("@PG"),
+        "no local path or command line: {text}"
+    );
+    let hdr = SamHeader::parse(&text);
     assert_eq!(hdr.sequences.len(), 2);
     assert!(hdr.has_md5());
 
@@ -74,6 +83,7 @@ async fn cram_roundtrip_and_reference_mismatch() {
     ok(vec![t.quickcheck(&bam)]).await;
     ok(vec![t.index(&bam, &d.join("s.bam.bai"), false, 1)]).await;
     assert!(d.join("s.bam.bai").exists());
+    assert!(!ok(vec![t.view_header(&bam)]).await.stdout_text().contains("@PG"));
     let fs: serde_json::Value = serde_json::from_str(&ok(t.flagstat(&bam, None, 1)).await.stdout_text()).unwrap();
     assert_eq!(fs["QC-passed reads"]["total"], 800);
 
@@ -81,6 +91,40 @@ async fn cram_roundtrip_and_reference_mismatch() {
     let cov = ok(vec![t.coverage(&bam, None)]).await.stdout_text();
     let summary = genome_tools::samtools::parse_coverage(&cov).unwrap();
     assert!(summary.mean_depth > 0.0);
+
+    // Mark some reads as duplicates. The depth distribution must describe the
+    // same bases as the mean depth, not the larger set including duplicates.
+    let marked: String = std::fs::read_to_string(&sam)
+        .unwrap()
+        .lines()
+        .enumerate()
+        .map(|(i, l)| {
+            let mut f: Vec<String> = l.split('\t').map(String::from).collect();
+            if !l.starts_with('@') && i % 3 == 0 {
+                f[1] = (f[1].parse::<u32>().unwrap() | 0x400).to_string();
+            }
+            f.join("\t") + "\n"
+        })
+        .collect();
+    let (dup_sam, dup) = (d.join("dup.sam"), d.join("dup.bam"));
+    std::fs::write(&dup_sam, marked).unwrap();
+    ok(vec![t.sam_to_bam(&dup_sam, &dup, 1)]).await;
+    let cov = genome_tools::samtools::parse_coverage(&ok(vec![t.coverage(&dup, None)]).await.stdout_text()).unwrap();
+    let stats = ok(vec![t.stats(&dup, None, 1)]).await.stdout_text();
+    let positions: u64 = genome_tools::samtools::depth_bins(&stats).unwrap().iter().sum();
+    assert_eq!(positions, cov.rows.iter().map(|r| r.cov_bases).sum::<u64>());
+    let bases: f64 = stats
+        .lines()
+        .filter_map(|l| l.strip_prefix("COV\t"))
+        .map(|l| {
+            l.split('\t')
+                .skip(1)
+                .map(|n| n.parse::<f64>().unwrap())
+                .product::<f64>()
+        })
+        .sum();
+    let mean: f64 = cov.rows.iter().map(|r| r.mean_depth * r.end as f64).sum();
+    assert!((bases - mean).abs() / mean < 1e-3, "{bases} {mean}");
 
     // BAM -> FASTQ via collate pipeline
     let fq = FastqOutputs {

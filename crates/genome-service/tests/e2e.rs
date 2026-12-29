@@ -68,14 +68,16 @@ async fn cram_workflow_end_to_end() {
         ref_cache: tmp.path().join("rc"),
     };
     let cram = data.join("WGS_30x_sample.cram");
-    let out = genome_tools::run(
-        vec![tools.to_cram(&sam, &good_fa, &cram, 1)],
-        Default::default(),
-        vec![],
-        |_| {},
-    )
-    .await
-    .unwrap();
+    // A plain samtools CRAM, as another program would write it.
+    let encode = genome_tools::ToolCommand::new(&tools.samtools)
+        .args(["view", "--no-PG", "-C", "-T"])
+        .arg(&good_fa)
+        .arg("-o")
+        .arg(&cram)
+        .arg(&sam);
+    let out = genome_tools::run(vec![encode], Default::default(), vec![], |_| {})
+        .await
+        .unwrap();
     assert!(out.success(), "{:?}", out.stderr_tail);
     // same names/lengths, different content
     let mut bad = contigs.clone();
@@ -346,6 +348,65 @@ async fn cram_workflow_end_to_end() {
         assert!(data.join(index).exists());
         assert!(!root.exists());
     }
+    // Neither route may write local directories or commands into the result.
+    // A vendor header with a comment that is not UTF-8, and a path of its own.
+    let mut bytes = b"@CO\tnote \xb2\xe2\xca\xd4\n".to_vec();
+    let sam_text = std::fs::read_to_string(&sam).unwrap();
+    let sam_text = sam_text.replacen("\tM5:", "\tUR:/vendor/ref.fa\tM5:", 1);
+    let split = sam_text.find("@SQ").unwrap();
+    bytes.splice(0..0, sam_text.as_bytes()[..split].iter().copied());
+    bytes.extend_from_slice(&sam_text.as_bytes()[split..]);
+    std::fs::write(&sam, bytes).unwrap();
+    let vendor = data.join("vendor.bam");
+    let out = genome_tools::run(
+        vec![tools.sam_to_bam(&sam, &vendor, 1)],
+        Default::default(),
+        vec![],
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert!(out.success(), "{:?}", out.stderr_tail);
+    let vendor = files::register(&app, &vendor.to_string_lossy(), true).await.unwrap();
+    let direct = jobs::create(
+        &app,
+        CreateJobRequest {
+            kind: JobKind::BamToCram,
+            file_id: Some(vendor.id.clone()),
+            reference_id: Some(good_ref.id.clone()),
+            output_name: Some("direct.cram".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let direct = wait_job(&app, &direct.id).await;
+    assert_eq!(direct.state, JobState::Completed, "{:?}", direct.error_message);
+    for name in ["direct.cram", "segments.cram"] {
+        let out = genome_tools::run(
+            vec![tools.view_header(&data.join(name))],
+            Default::default(),
+            vec![],
+            |_| {},
+        )
+        .await
+        .unwrap();
+        if name == "direct.cram" {
+            let comment = b"note \xb2\xe2\xca\xd4\n";
+            assert!(out.stdout.windows(comment.len()).any(|w| w == comment));
+        }
+        let text = out.stdout_text();
+        assert!(!text.contains("UR:") && !text.contains("@PG"), "{name}: {text}");
+        assert!(!text.contains(tmp.path().to_str().unwrap()), "{name}: {text}");
+        assert!(md5s.iter().all(|m| text.contains(&format!("M5:{m}"))), "{name}: {text}");
+    }
+    assert!(
+        !std::fs::read_dir(app.cfg.private_dir())
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with(".tmp")),
+        "temporary headers are removed"
+    );
     let cov = jobs::create(
         &app,
         CreateJobRequest {

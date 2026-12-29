@@ -357,6 +357,39 @@ it('warns on empty or identical samples, omits unobserved sharing metrics, and r
   expect(() => summary({ ...pair, ibs0: 0 }, false, date)).toThrow()
 })
 
+it('marks IBS0 as unknown when a file lists only variants, and keeps observed mismatches', () => {
+  const date = new Date(0)
+  const all = { reference: 4, unfiltered: 0 }
+  const none = { reference: 0, unfiltered: 4 }
+  const zero = { ibs0: 0, ibs1: 1, ibs2: 2 }
+  const same = { ...pair, ...zero, per_chromosome: [{ ...pair.per_chromosome[0], ...zero }] }
+  expect(summary(same, true, date).counts[1][1]).toBe('0')
+  expect(summary({ ...same, calls: [all, all] }, true, date).counts[1][1]).toBe('0')
+  const limited = summary({ ...same, calls: [none, all] }, true, date)
+  expect(limited.counts[1][1]).toBe('—')
+  expect(limited.chromRows[0][2]).toBe('—')
+  expect(limited.warning).toContain('Almost no 0/0 records in A. ')
+  expect(limited.notes.join()).toContain('A 4 · B 0')
+  expect(summary({ ...pair, calls: [none, none] }, true, date).counts[1][1]).toBe('1')
+  // C only affects the A/C column and the inheritance check.
+  const clean = { trio_comparable: 2, mendel_errors: 0, known_ibs0: 0 }
+  const three = summary(
+    {
+      ...trio,
+      ...zero,
+      ...clean,
+      calls: [all, all, none],
+      per_chromosome: [{ ...trio.per_chromosome[0], ...zero, ...clean }],
+    },
+    true,
+    date,
+  )
+  expect(three.counts[1][1]).toBe('0')
+  expect(three.trioCounts[2][1]).toBe('—')
+  expect(three.trioWarning).toContain('Zero does not show consistency')
+  expect(() => summary({ ...pair, calls: [all] }, true, date)).toThrow()
+  expect(() => summary({ ...pair, calls: [all, { reference: 5, unfiltered: 0 }] }, true, date)).toThrow()
+})
 it('renders two PDF pages for a full 22-autosome trio without exposing private identifiers', async () => {
   const fake = {
     scale: vi.fn(),

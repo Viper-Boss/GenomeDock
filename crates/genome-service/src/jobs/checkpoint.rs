@@ -274,7 +274,14 @@ pub(crate) fn save(path: &Path, bytes: &[u8]) -> AppResult<()> {
     Ok(())
 }
 
-pub(super) async fn convert(ctx: &Ctx, tools: &Tools, input: &Path, reference: &Path, part: &Path) -> FResult<Session> {
+pub(super) async fn convert(
+    ctx: &Ctx,
+    tools: &Tools,
+    input: &Path,
+    reference: &Path,
+    clean_header: Option<&Path>,
+    part: &Path,
+) -> FResult<Session> {
     let mut cp = Session::open(&ctx.app, &ctx.job)?;
     let reference = ctx.app.policy.check_existing(reference)?;
     let mut fai = reference.as_os_str().to_owned();
@@ -402,7 +409,12 @@ pub(super) async fn convert(ctx: &Ctx, tools: &Tools, input: &Path, reference: &
         files.push('\n');
     }
     save(&list, files.as_bytes())?;
-    let cmd = tools.sam().args(["cat", "--no-PG", "-o"]).arg(part).arg("-b").arg(list);
+    let mut cmd = tools.sam().args(["cat", "--no-PG"]);
+    if let Some(header) = clean_header {
+        // CRAM segments carry the FASTA path in @SQ UR. The output must not.
+        cmd = cmd.arg("-h").arg(header);
+    }
+    let cmd = cmd.arg("-o").arg(part).arg("-b").arg(list);
     ctx.run_tools(vec![cmd], "checkpoint_join", None, vec![part.into()])
         .await?;
     cp.records = count(ctx, tools, input, &reference).await?;
