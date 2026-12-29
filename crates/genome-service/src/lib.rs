@@ -16,6 +16,7 @@ pub mod genes;
 pub mod genome;
 mod instance;
 pub mod jobs;
+pub mod library;
 pub mod monitor;
 pub mod references;
 pub mod reports;
@@ -62,6 +63,8 @@ pub struct App {
     pub(crate) workflow_tasks: std::sync::Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
     pub(crate) network: Arc<RwLock<()>>,
     assistant_slot: Arc<tokio::sync::Mutex<()>>,
+    library_slot: Arc<tokio::sync::Mutex<()>>,
+    library_revision: std::sync::atomic::AtomicU64,
     offline: std::sync::atomic::AtomicBool,
     pub(crate) tool_lock: RwLock<()>,
     events: broadcast::Sender<Event>,
@@ -166,6 +169,8 @@ impl App {
             workflow_tasks: Default::default(),
             network: Arc::new(RwLock::new(())),
             assistant_slot: Arc::new(tokio::sync::Mutex::new(())),
+            library_slot: Arc::new(tokio::sync::Mutex::new(())),
+            library_revision: std::sync::atomic::AtomicU64::new(0),
             offline: std::sync::atomic::AtomicBool::new(offline),
             tool_lock: RwLock::new(()),
             events: tx,
@@ -205,6 +210,9 @@ impl App {
     }
 
     pub fn emit(&self, e: Event) {
+        if matches!(e, Event::FilesChanged) {
+            self.library_revision.fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
         let _ = self.events.send(e);
     }
 

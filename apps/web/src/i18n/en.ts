@@ -90,7 +90,7 @@ const en: Shape<typeof zh> = {
     title: 'Genome files', subtitle: 'Register files from local disks or authorized NAS folders. Originals are read-only and never copied or modified.',
     import: 'Import files', scanDir: 'Scan folder', filterFormat: 'All formats', filterRef: 'Reference', refMatched: 'Linked', refUnmatched: 'Not linked',
     sortCreated: 'Newest first', sortName: 'By name', sortSize: 'By size', format: 'Format', reference: 'Reference', index: 'Index',
-    quickcheck: 'Quickcheck', depth: 'Depth', declared: 'declared', computed: 'measured', missing: 'File missing', registered: 'Registered {n} file(s)',
+    quickcheck: 'Quickcheck', depth: 'Depth', declared: 'declared', computed: 'measured', missing: 'Unavailable or changed', registered: 'Registered {n} file(s)',
     extMismatch: 'Extension does not match the actual format', removeConfirm: 'Only the GenomeDock record is removed; the original file is not deleted. Continue?',
     removed: 'Removed from the list; the original file was not deleted', empty: 'No files yet. Click "Import files" to register your CRAM / BAM / VCF.',
     detail: { basic: 'Basics', seq: 'Sequencing', tech: 'Technical', verify: 'Integrity' },

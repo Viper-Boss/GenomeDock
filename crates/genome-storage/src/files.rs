@@ -171,7 +171,7 @@ pub fn list(conn: &Connection, q: &FileQuery) -> AppResult<(Vec<FileRecord>, u64
     let offset = q.page.saturating_sub(1) as i64 * page_size as i64;
     let mut stmt = conn
         .prepare(&format!(
-            "SELECT {COLS} FROM files WHERE {w} ORDER BY {order} LIMIT {page_size} OFFSET {offset}"
+            "SELECT {COLS} FROM files WHERE {w} ORDER BY {order}, id ASC LIMIT {page_size} OFFSET {offset}"
         ))
         .map_err(db_err)?;
     let rows = stmt
@@ -180,6 +180,71 @@ pub fn list(conn: &Connection, q: &FileQuery) -> AppResult<(Vec<FileRecord>, u64
         .collect::<Result<Vec<_>, _>>()
         .map_err(db_err)?;
     Ok((rows, total as u64))
+}
+
+/// Internal inputs for a user-requested registration review. In particular,
+/// do not parse every file's SAM header and statistics for a library scan.
+pub struct ReviewInput {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub format: FileFormat,
+    pub bytes: u64,
+    pub mtime: Option<String>,
+    pub sha256: Option<String>,
+    pub extension_mismatch: bool,
+    pub quickcheck_failed: bool,
+    pub checksum_conflict: bool,
+}
+
+/// A failed checksum conflict leaves the old digest intact for recovery.
+/// It must not be presented as current evidence. Use the order of committed
+/// terminal events, not submission times (jobs can overlap). Cancellation,
+/// quick checks and retryable read failures cannot clear the warning.
+pub fn checksum_conflicts(conn: &Connection, id: Option<&str>) -> AppResult<std::collections::HashSet<String>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT j.input_file_id
+         FROM jobs j JOIN job_events e ON e.job_id=j.id AND e.new_state=j.state
+         WHERE j.type='sha256' AND j.input_file_id IS NOT NULL
+           AND (?1 IS NULL OR j.input_file_id=?1)
+           AND (j.state='completed' OR (j.state='failed' AND j.error_code='CONFLICT'))
+         GROUP BY j.input_file_id
+         HAVING MAX(CASE WHEN j.state='failed' THEN e.id ELSE 0 END)
+              > MAX(CASE WHEN j.state='completed' THEN e.id ELSE 0 END)",
+        )
+        .map_err(db_err)?;
+    let rows = stmt.query_map([id], |r| r.get(0)).map_err(db_err)?;
+    rows.collect::<Result<_, _>>().map_err(db_err)
+}
+
+pub fn review_inputs(conn: &Connection, limit: u32) -> AppResult<Vec<ReviewInput>> {
+    let conflicts = checksum_conflicts(conn, None)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, display_name, canonical_path, format, byte_size, mtime, sha256,
+                    extension_mismatch, quickcheck_status
+             FROM files ORDER BY id LIMIT ?1",
+        )
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map([limit], |r| {
+            let id: String = r.get(0)?;
+            Ok(ReviewInput {
+                checksum_conflict: conflicts.contains(&id),
+                id,
+                name: r.get(1)?,
+                path: r.get(2)?,
+                format: FileFormat::parse(&r.get::<_, String>(3)?).unwrap_or(FileFormat::Unknown),
+                bytes: r.get(4)?,
+                mtime: r.get(5)?,
+                sha256: r.get(6)?,
+                extension_mismatch: r.get(7)?,
+                quickcheck_failed: r.get::<_, String>(8)? == "failed",
+            })
+        })
+        .map_err(db_err)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
 }
 
 pub fn count(conn: &Connection) -> AppResult<u64> {

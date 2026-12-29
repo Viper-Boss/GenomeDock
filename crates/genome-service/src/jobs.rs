@@ -1883,6 +1883,9 @@ async fn run(app: Arc<App>, id: String) -> AppResult<()> {
         }
         Err(failure) => app.db.call(move |c| finish_unsuccessful(c, &jid, failure)).await?,
     };
+    if final_job.kind == JobKind::Sha256 && final_job.error_code.as_deref() == Some("CONFLICT") {
+        app.emit(Event::FilesChanged);
+    }
     app.emit(Event::JobUpdated(final_job));
     app.jobs.forget(&id);
     Ok(())
@@ -2582,6 +2585,25 @@ async fn report_progress_until<T: Send + 'static>(
 pub async fn list(app: &App, group: &str, page: u32, page_size: u32) -> AppResult<(Vec<Job>, u64)> {
     let g = group.to_string();
     app.db.call(move |c| store::list(c, &g, page, page_size)).await
+}
+
+/// Only the current registration grants a view into related tasks. Reading a
+/// history never opens the original, including when a drive is disconnected.
+pub async fn file_history(app: &App, id: String, role: &str, page: u32) -> AppResult<store::history::Page> {
+    let filter = match role {
+        "all" => store::history::Filter::All,
+        "input" => store::history::Filter::Input,
+        "output" => store::history::Filter::Output,
+        _ => return Err(AppError::new(ErrorCode::InvalidInput)),
+    };
+    if page == 0 || !delivery::identifier(&id) {
+        return Err(AppError::new(ErrorCode::InvalidInput));
+    }
+    let policy = app.policy.clone();
+    app.db
+        .call(move |c| store::history::list(c, &policy, &id, filter, page))
+        .await
+        .map_err(|e| AppError::new(e.code))
 }
 
 pub async fn events(app: &App, id: &str) -> AppResult<Vec<genome_core::model::JobEvent>> {

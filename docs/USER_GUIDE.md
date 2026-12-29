@@ -1,5 +1,25 @@
 # 用户指南 / User guide
 
+## 文件库体检与对比
+
+开发版功能，v0.1.5 安装包尚未包含。下面以复制到移动硬盘后的两份同名文件为例。
+
+1. 在「基因组文件」打开「文件库体检」。体检覆盖全部登记，包括当前搜索之外的文件。它检查目录授权、文件大小和修改时间，使用已有的摘要，不会重新读取整份数据。一次最多 10,000 份，超出时不会给出不完整结论。
+2. 先查不可用的登记。确认硬盘或 NAS 在线、目录仍获授权、原件没有被替换。通过详情分清同名文件。体检中的同名编号只用于区分当前结果。
+3. 在体检结果或文件列表各选一份，翻页或搜索后仍可继续选择。打开对比查看格式、大小、参考信息和已有校验结果。只有大小相同、缺少摘要时，仍需核验。即使摘要一致，也可能指向同一份数据的硬链接，不能据此认定有两份独立备份或删除原件。
+4. 要核实当前内容，预览将读取的总量再确认复算。先读 A，再读 B。停止后续操作不会取消已提交的任务，可去任务中心查看。连接中断后先核实任务是否已提交，避免重复读取。校验冲突后请先核对交付来源，恢复原件并成功复算后才会解除提示。
+5. 打开详情查看任务履历，按输入或输出筛选。只有任务明确记录过该登记编号才会关联。旧任务没有编号时不会用同名文件猜测。体检放置五分钟、文件库变化或连接中断后需重新检查。
+
+[查看体检示例](media/incremental/library-care-zh-CN-1280-light.png) · [对比示例](media/incremental/library-match-zh-CN-1280-light.png) · [任务履历](media/incremental/library-history-zh-CN-1280-light.png)
+
+### Library check
+
+Development preview. Open **Library check** on the files page to review all registrations, even those outside the current search. It checks permissions, size and modification time for up to 10,000 entries. Recheck after five minutes or when the connection or library changes. Use file details to tell identical names apart.
+
+Select A and B across searches or pages. Matching sizes alone cannot identify copies. Even matching stored checksums may represent hard links. Keep the originals. To check the bytes now, review the read volume and confirm. Stopping further checks leaves submitted jobs running. Check the job list after a disconnect. Resolve a checksum conflict by restoring and rechecking the original. Filter a file's history by input or output. Jobs without a recorded link to this registration are omitted.
+
+[Mobile check](media/incremental/library-care-en-320-dark.png) · [Comparison](media/incremental/library-match-en-320-dark.png) · [History](media/incremental/library-history-en-320-dark.png)
+
 [中文首页](../README.md) · [English quick start](../README.en.md)
 
 ## 本地工作台

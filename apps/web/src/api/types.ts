@@ -86,6 +86,7 @@ export interface VersionEvidence {
   release: string; source: string; exact: boolean; matched: number; total: number; conflicts: number; unknown: number
 }
 export interface FileDetail {
+  checksum_conflict?: boolean
   versions?: VersionEvidence[]
   file: FileRecord
   matches: FileReferenceMatch[]
